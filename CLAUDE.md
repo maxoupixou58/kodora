@@ -28,17 +28,19 @@ Planned building blocks:
 
 ## Commands
 
-> To be confirmed once the repository skeleton exists.
-
 ```bash
-cargo build                        # build the Rust workspace
-cargo test                         # Rust tests
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all
-uv run maturin develop             # build the Python package into the venv
-uv run pytest                      # Python tests
+cargo fmt --all                                    # format Rust
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --exclude kodora-py         # Rust tests (kodora-py is tested via pytest)
+uv sync                                            # build the Rust extension + install the package in .venv
+uv run pytest                                      # Python tests
 uv run ruff check . && uv run ruff format --check .
+uv run kd --help                                   # try the CLI
 ```
+
+`uv sync` rebuilds the extension automatically when Rust files change
+(`[tool.uv] cache-keys` in `pyproject.toml`). CI runs all of the above on
+Windows and Linux (`.github/workflows/ci.yml`).
 
 ## Working rules
 

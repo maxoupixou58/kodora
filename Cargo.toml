@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/kodora-core", "crates/kodora-cli", "crates/kodora-py"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/maxoupixou58/kodora"
+homepage = "https://github.com/maxoupixou58/kodora"
+
+[workspace.dependencies]
+kodora-core = { path = "crates/kodora-core", version = "0.0.1" }
+kodora-cli = { path = "crates/kodora-cli", version = "0.0.1" }
+clap = { version = "4.6", features = ["derive"] }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

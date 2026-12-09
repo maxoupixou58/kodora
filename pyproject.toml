@@ -1,0 +1,61 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "kodora"
+description = "Robotics made simple."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+dependencies = []
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Robotics",
+]
+
+[project.scripts]
+kodora = "kodora._cli:main"
+kd = "kodora._cli:main"
+
+[project.urls]
+Repository = "https://github.com/maxoupixou58/kodora"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.maturin]
+manifest-path = "crates/kodora-py/Cargo.toml"
+python-source = "python"
+module-name = "kodora._core"
+features = ["pyo3/extension-module"]
+
+[tool.uv]
+# Rebuild the Rust extension when Rust sources change.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "crates/**/Cargo.toml" },
+    { file = "crates/**/*.rs" },
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# Lint and format Python only (not the code samples in Markdown docs).
+include = ["*.py", "*.pyi"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]

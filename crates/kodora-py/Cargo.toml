@@ -1,0 +1,24 @@
+[package]
+name = "kodora-py"
+description = "Python bindings of Kodora (the `kodora._core` module)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+kodora-core.workspace = true
+kodora-cli.workspace = true
+pyo3.workspace = true
+
+# PyO3's macros expand to `unsafe` code, so the workspace `unsafe_code` lint
+# is not inherited here.
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

@@ -1,0 +1,22 @@
+[package]
+name = "kodora-cli"
+description = "The `kodora` command line tool (alias `kd`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "kodora_cli"
+
+[[bin]]
+name = "kodora"
+path = "src/main.rs"
+
+[dependencies]
+kodora-core.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true
