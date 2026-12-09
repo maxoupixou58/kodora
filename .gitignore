@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+*.so
+*.pyd
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
