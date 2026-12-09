@@ -1,0 +1,74 @@
+name: Wheels
+
+# Builds the installable kodora package (wheels) for Windows and Linux, then
+# installs each one like a user would and runs a robot with it.
+# Nothing is published: the wheels are only uploaded as workflow artifacts.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x64
+          - os: ubuntu-latest
+            target: x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: auto
+          sccache: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist/*.whl
+
+  try:
+    name: Try as a user (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the kd command
+        run: |
+          uv tool install "$(ls dist/*.whl)"
+          echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+      - name: Create and run a robot
+        run: |
+          wheel="$(cd dist && pwd)/$(ls dist | grep '\.whl$')"
+          cd "$RUNNER_TEMP"
+          kd new hello --kodora-source "$wheel"
+          cd hello
+          kd run --exit-after 8 | tee run.log
+          grep -q "received  Chatter" run.log
+          kd doctor
