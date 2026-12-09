@@ -4,9 +4,15 @@
 //! normally do not depend on it directly.
 
 pub mod codec;
+pub mod error;
+mod meta;
+pub mod names;
+pub mod node;
 pub mod schema;
 
 pub use codec::{CodecError, Value, decode, encode};
+pub use error::{Error, Result};
+pub use node::{DEFAULT_ENDPOINT, ENDPOINT_ENV, Node, Publisher, Router, Subscriber};
 pub use schema::{Field, FieldType, Schema, SchemaError};
 
 /// Version of the Kodora core, taken from `Cargo.toml`.
