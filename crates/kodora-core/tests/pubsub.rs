@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kodora_core::{Field, FieldType, Node, Router, Schema, Value};
+use kodora_core::{Field, FieldType, Inbox, Node, Received, Router, Schema, Value};
 
 fn chatter() -> Arc<Schema> {
     Arc::new(
@@ -32,7 +32,8 @@ fn two_nodes_exchange_messages() {
     let listener = Node::connect("listener", router.endpoint()).unwrap();
 
     let publisher = talker.publisher("chatter", chatter()).unwrap();
-    let subscriber = listener.subscriber("/chatter", chatter()).unwrap();
+    let inbox = Inbox::new();
+    let subscriber = listener.subscriber("/chatter", chatter(), &inbox).unwrap();
     assert_eq!(publisher.topic(), "/chatter");
     assert_eq!(subscriber.topic(), "/chatter");
 
@@ -44,8 +45,9 @@ fn two_nodes_exchange_messages() {
         assert!(Instant::now() < deadline, "no message received in 10 s");
         count += 1;
         publisher.publish(&chatter_value(count)).unwrap();
-        if let Some(value) = subscriber.recv_timeout(Duration::from_millis(100)).unwrap() {
-            break value;
+        if let Some(received) = inbox.recv_timeout(Duration::from_millis(100)) {
+            assert_eq!(received.subscriber, subscriber.id());
+            break received.result.unwrap();
         }
     };
     let Value::Message(fields) = first else {
@@ -55,8 +57,8 @@ fn two_nodes_exchange_messages() {
 
     publisher.publish(&chatter_value(1000)).unwrap();
     let mut last = None;
-    while let Some(value) = subscriber.recv_timeout(Duration::from_secs(2)).unwrap() {
-        last = Some(value);
+    while let Some(Received { result, .. }) = inbox.recv_timeout(Duration::from_secs(2)) {
+        last = Some(result.unwrap());
         if last == Some(chatter_value(1000)) {
             break;
         }
@@ -105,16 +107,23 @@ fn type_mismatch_is_reported_once_with_both_types() {
     let publisher = talker.publisher("chatter", chatter()).unwrap();
     let other =
         Arc::new(Schema::new("Chatter", vec![Field::new("text", FieldType::String)]).unwrap());
-    let subscriber = listener.subscriber("chatter", other).unwrap();
+    let inbox = Inbox::new();
+    let _subscriber = listener.subscriber("chatter", other, &inbox).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let err = loop {
         assert!(Instant::now() < deadline, "no mismatch reported in 10 s");
         publisher.publish(&chatter_value(1)).unwrap();
-        match subscriber.recv_timeout(Duration::from_millis(100)) {
-            Ok(None) => continue,
-            Ok(Some(value)) => panic!("a message of the wrong type was returned: {value:?}"),
-            Err(err) => break err,
+        match inbox.recv_timeout(Duration::from_millis(100)) {
+            None => continue,
+            Some(Received {
+                result: Ok(value), ..
+            }) => {
+                panic!("a message of the wrong type was returned: {value:?}")
+            }
+            Some(Received {
+                result: Err(err), ..
+            }) => break err,
         }
     };
     assert_eq!(err.code(), "KD0401");
@@ -129,10 +138,35 @@ fn type_mismatch_is_reported_once_with_both_types() {
     for count in 0..5 {
         publisher.publish(&chatter_value(count)).unwrap();
     }
-    assert!(
-        subscriber
-            .recv_timeout(Duration::from_millis(500))
-            .unwrap()
-            .is_none()
-    );
+    assert!(inbox.recv_timeout(Duration::from_millis(500)).is_none());
+}
+
+#[test]
+fn one_inbox_collects_several_topics() {
+    let router = Router::start_on_free_port().unwrap();
+    let node = Node::connect("multi", router.endpoint()).unwrap();
+    let inbox = Inbox::new();
+    let sub_a = node.subscriber("a", chatter(), &inbox).unwrap();
+    let sub_b = node.subscriber("b", chatter(), &inbox).unwrap();
+    let pub_a = node.publisher("a", chatter()).unwrap();
+    let pub_b = node.publisher("b", chatter()).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (mut seen_a, mut seen_b) = (false, false);
+    while !(seen_a && seen_b) {
+        assert!(Instant::now() < deadline, "a: {seen_a}, b: {seen_b}");
+        pub_a.publish(&chatter_value(1)).unwrap();
+        pub_b.publish(&chatter_value(2)).unwrap();
+        while let Some(received) = inbox.recv_timeout(Duration::from_millis(50)) {
+            let value = received.result.unwrap();
+            if received.subscriber == sub_a.id() {
+                assert_eq!(value, chatter_value(1));
+                seen_a = true;
+            } else {
+                assert_eq!(received.subscriber, sub_b.id());
+                assert_eq!(value, chatter_value(2));
+                seen_b = true;
+            }
+        }
+    }
 }

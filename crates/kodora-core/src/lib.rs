@@ -12,7 +12,10 @@ pub mod schema;
 
 pub use codec::{CodecError, Value, decode, encode};
 pub use error::{Error, Result};
-pub use node::{DEFAULT_ENDPOINT, ENDPOINT_ENV, Node, Publisher, Router, Subscriber};
+pub use node::{
+    DEFAULT_ENDPOINT, ENDPOINT_ENV, Inbox, Node, Publisher, Received, Router, Subscriber,
+    endpoint_from_env,
+};
 pub use schema::{Field, FieldType, Schema, SchemaError};
 
 /// Version of the Kodora core, taken from `Cargo.toml`.

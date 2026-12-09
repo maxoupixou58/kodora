@@ -6,11 +6,11 @@
 
 use std::collections::HashSet;
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use zenoh::Wait;
-use zenoh::handlers::FifoChannelHandler;
 use zenoh::sample::Sample;
 
 use crate::codec::{self, Value};
@@ -155,15 +155,38 @@ impl Node {
         })
     }
 
-    /// Creates a subscriber to `schema` messages on `topic`.
-    pub fn subscriber(&self, topic: &str, schema: Arc<Schema>) -> Result<Subscriber> {
-        let topic = normalize_topic(topic)?;
-        let inner = self.session.declare_subscriber(topic_key(&topic)).wait()?;
-        Ok(Subscriber {
-            topic,
+    /// Subscribes to `schema` messages on `topic`. Received messages are
+    /// delivered to `inbox`, tagged with the returned subscriber's id.
+    ///
+    /// One inbox can collect the messages of several subscribers, so a node
+    /// can wait for "the next message on any topic" in a single call.
+    pub fn subscriber(
+        &self,
+        topic: &str,
+        schema: Arc<Schema>,
+        inbox: &Inbox,
+    ) -> Result<Subscriber> {
+        let topic = Arc::new(TopicCheck {
+            topic: normalize_topic(topic)?,
             schema,
-            inner,
             reported: Mutex::new(HashSet::new()),
+        });
+        let id = NEXT_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
+        let sender = inbox.sender.clone();
+        let check = topic.clone();
+        let inner = self
+            .session
+            .declare_subscriber(topic_key(&topic.topic))
+            .callback(move |sample| {
+                // The inbox may be gone if the node is shutting down: the
+                // message is then simply dropped.
+                let _ = sender.send((id, check.clone(), sample));
+            })
+            .wait()?;
+        Ok(Subscriber {
+            id,
+            topic,
+            _inner: inner,
         })
     }
 }
@@ -203,62 +226,107 @@ impl Publisher {
 }
 
 // ---------------------------------------------------------------------------
-// Subscriber
+// Subscriber and inbox
 // ---------------------------------------------------------------------------
 
-/// Receives messages of one type on one topic.
-///
-/// Messages are queued as they arrive; read them with
-/// [`Subscriber::recv_timeout`] or [`Subscriber::try_recv`].
+static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A subscription to one topic. Messages go to the [`Inbox`] given when it
+/// was created. Dropping the subscriber ends the subscription.
 pub struct Subscriber {
+    id: u64,
+    topic: Arc<TopicCheck>,
+    _inner: zenoh::pubsub::Subscriber<()>,
+}
+
+impl Subscriber {
+    /// Identifier of this subscriber, found in [`Received::subscriber`].
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The normalized topic name (for example `/chatter`).
+    pub fn topic(&self) -> &str {
+        &self.topic.topic
+    }
+
+    /// The message type expected.
+    pub fn schema(&self) -> &Arc<Schema> {
+        &self.topic.schema
+    }
+}
+
+/// A message (or a problem) delivered to an [`Inbox`].
+#[derive(Debug)]
+pub struct Received {
+    /// Id of the [`Subscriber`] it was received for.
+    pub subscriber: u64,
+    /// The decoded message, or why it could not be used.
+    pub result: Result<Value>,
+}
+
+type Delivery = (u64, Arc<TopicCheck>, Sample);
+
+/// Collects the messages of one or more subscribers, in arrival order.
+pub struct Inbox {
+    sender: mpsc::Sender<Delivery>,
+    // `Receiver` cannot be shared between threads; the mutex makes `Inbox`
+    // shareable (needed by the Python bindings).
+    receiver: Mutex<mpsc::Receiver<Delivery>>,
+}
+
+impl Default for Inbox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Inbox {
+    pub fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self {
+            sender,
+            receiver: Mutex::new(receiver),
+        }
+    }
+
+    /// Waits up to `timeout` for the next message. Returns `None` on
+    /// timeout.
+    ///
+    /// A message of the wrong type is never returned as a message: the first
+    /// one from a given publisher is returned as an [`Error::TypeMismatch`],
+    /// the next ones are dropped silently.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<Received> {
+        let deadline = Instant::now() + timeout;
+        let receiver = self
+            .receiver
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let (subscriber, topic, sample) = receiver.recv_timeout(remaining).ok()?;
+            if let Some(result) = topic.check(&sample) {
+                return Some(Received { subscriber, result });
+            }
+        }
+    }
+
+    /// Returns the next message if one is already waiting, without blocking.
+    pub fn try_recv(&self) -> Option<Received> {
+        self.recv_timeout(Duration::ZERO)
+    }
+}
+
+/// What a subscriber needs to check incoming samples.
+struct TopicCheck {
     topic: String,
     schema: Arc<Schema>,
-    inner: zenoh::pubsub::Subscriber<FifoChannelHandler<Sample>>,
     /// Publishers already reported for a type mismatch (node name and
     /// fingerprint), so each problem is reported once, not per message.
     reported: Mutex<HashSet<(String, u64)>>,
 }
 
-impl Subscriber {
-    /// The normalized topic name (for example `/chatter`).
-    pub fn topic(&self) -> &str {
-        &self.topic
-    }
-
-    /// The message type expected.
-    pub fn schema(&self) -> &Arc<Schema> {
-        &self.schema
-    }
-
-    /// Waits up to `timeout` for a message. Returns `Ok(None)` on timeout.
-    ///
-    /// A message of the wrong type is never returned: the first one from a
-    /// given publisher gives an [`Error::TypeMismatch`], the next ones are
-    /// dropped silently.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Option<Value>> {
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            match self.inner.recv_deadline(deadline)? {
-                None => return Ok(None),
-                Some(sample) => {
-                    if let Some(result) = self.check(&sample) {
-                        return result.map(Some);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Returns a message if one is already waiting, without blocking.
-    pub fn try_recv(&self) -> Result<Option<Value>> {
-        while let Some(sample) = self.inner.try_recv()? {
-            if let Some(result) = self.check(&sample) {
-                return result.map(Some);
-            }
-        }
-        Ok(None)
-    }
-
+impl TopicCheck {
     /// Checks and decodes a sample. Returns `None` when the sample must be
     /// dropped silently.
     fn check(&self, sample: &Sample) -> Option<Result<Value>> {

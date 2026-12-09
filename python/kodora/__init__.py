@@ -1,5 +1,47 @@
-"""Kodora: robotics made simple."""
+"""Kodora: robotics made simple.
+
+::
+
+    from kodora import Node, msg
+
+    @msg
+    class Chatter:
+        text: str
+        count: int
+
+    node = Node("talker")
+    pub = node.publisher("chatter", Chatter)
+"""
 
 from kodora._core import __version__
+from kodora._errors import (
+    KodoraError,
+    MessageError,
+    RouterUnreachableError,
+    TopicError,
+    TypeMismatchError,
+)
+from kodora._msg import f32, f64, i8, i16, i32, i64, msg, u8, u16, u32, u64
+from kodora._node import Node, Publisher
 
-__all__ = ["__version__"]
+__all__ = [
+    "KodoraError",
+    "MessageError",
+    "Node",
+    "Publisher",
+    "RouterUnreachableError",
+    "TopicError",
+    "TypeMismatchError",
+    "__version__",
+    "f32",
+    "f64",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "msg",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+]
