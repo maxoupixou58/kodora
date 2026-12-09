@@ -1,0 +1,6 @@
+---
+source: crates/kodora-cli/src/config.rs
+expression: "parse_error(\"name: hello\\nnodes:\\n  talker:\\n    run: nodes/talkr.py\\n\",\n&[\"nodes/talker.py\"])"
+---
+error[KD0504]: node `talker`: file `nodes/talkr.py` not found
+  fix: check the `run:` path in robot.yaml; it is relative to the folder that contains robot.yaml

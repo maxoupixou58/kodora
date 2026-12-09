@@ -1,0 +1,272 @@
+//! `robot.yaml`: the description of a robot project.
+//!
+//! ```yaml
+//! name: hello
+//! nodes:
+//!   talker:
+//!     run: nodes/talker.py
+//!     params: { rate_hz: 2 }
+//!   listener:
+//!     run: nodes/listener.py
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use indexmap::IndexMap;
+use serde::Deserialize;
+
+use crate::error::CliError;
+
+/// Name of the project file.
+pub const FILE_NAME: &str = "robot.yaml";
+
+/// A robot project, as described by `robot.yaml`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Robot {
+    /// Project name.
+    pub name: String,
+    /// Folder containing `robot.yaml`; node paths are relative to it.
+    pub root: PathBuf,
+    /// Nodes, in the order of the file.
+    pub nodes: Vec<NodeConfig>,
+}
+
+/// One node of `robot.yaml`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeConfig {
+    pub name: String,
+    /// Script path as written in `robot.yaml` (relative to the project).
+    pub run: String,
+    /// Absolute path of the script.
+    pub script: PathBuf,
+    /// Parameters, as a JSON object.
+    pub params: serde_json::Map<String, serde_json::Value>,
+}
+
+impl NodeConfig {
+    /// Parameters encoded as JSON, as passed to the node in `KODORA_PARAMS`.
+    pub fn params_json(&self) -> String {
+        serde_json::Value::Object(self.params.clone()).to_string()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRobot {
+    name: String,
+    #[serde(default)]
+    nodes: IndexMap<String, RawNode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNode {
+    run: String,
+    #[serde(default)]
+    params: serde_json::Map<String, serde_json::Value>,
+}
+
+const EXAMPLE: &str = "name: my_robot
+nodes:
+  talker:
+    run: nodes/talker.py
+    params: { rate_hz: 2 }";
+
+impl Robot {
+    /// Finds `robot.yaml` in `dir` and loads it.
+    pub fn load_from_dir(dir: &Path) -> Result<Self, CliError> {
+        let path = dir.join(FILE_NAME);
+        if !path.is_file() {
+            return Err(
+                CliError::new("KD0501", format!("no `{FILE_NAME}` in {}", dir.display())).with_fix(
+                    "run this command from your project folder, \
+                 or create a project with `kd new <name>`",
+                ),
+            );
+        }
+        Self::load(&path)
+    }
+
+    /// Loads and checks a `robot.yaml` file.
+    pub fn load(path: &Path) -> Result<Self, CliError> {
+        let text = std::fs::read_to_string(path).map_err(|err| {
+            CliError::new("KD0501", format!("cannot read {}: {err}", path.display()))
+        })?;
+        let root = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self::parse(&text, &root)
+    }
+
+    /// Parses the content of a `robot.yaml` whose folder is `root`, and
+    /// checks it (node names, scripts exist).
+    pub fn parse(text: &str, root: &Path) -> Result<Self, CliError> {
+        let raw: RawRobot = serde_saphyr::from_str(text).map_err(|err| {
+            // Make the parser's message refer to the file by its name.
+            let details = err.to_string();
+            let details = details.strip_prefix("error: ").unwrap_or(&details);
+            let details = details.replace("<input>", FILE_NAME);
+            CliError::new("KD0502", format!("{FILE_NAME} is not valid: {details}")).with_fix(
+                format!("compare with this example:\n\n{}\n", indent(EXAMPLE)),
+            )
+        })?;
+        if raw.nodes.is_empty() {
+            return Err(
+                CliError::new("KD0505", format!("{FILE_NAME} has no nodes")).with_fix(format!(
+                    "add a `nodes:` section, for example:\n\n{}\n",
+                    indent(EXAMPLE)
+                )),
+            );
+        }
+        let mut nodes = Vec::with_capacity(raw.nodes.len());
+        for (name, node) in raw.nodes {
+            kodora_core::names::check_node_name(&name)
+                .map_err(|err| CliError::new("KD0503", format!("in {FILE_NAME}: {err}")))?;
+            if !node.run.ends_with(".py") {
+                return Err(CliError::new(
+                    "KD0506",
+                    format!("node `{name}`: `run: {}` is not a Python file", node.run),
+                )
+                .with_fix("for now, nodes are Python scripts (`.py`)"));
+            }
+            let script = root.join(&node.run);
+            if !script.is_file() {
+                return Err(CliError::new(
+                    "KD0504",
+                    format!("node `{name}`: file `{}` not found", node.run),
+                )
+                .with_fix(format!(
+                    "check the `run:` path in {FILE_NAME}; it is relative to the folder \
+                     that contains {FILE_NAME}"
+                )));
+            }
+            nodes.push(NodeConfig {
+                name,
+                run: node.run,
+                script,
+                params: node.params,
+            });
+        }
+        Ok(Self {
+            name: raw.name,
+            root: root.to_path_buf(),
+            nodes,
+        })
+    }
+}
+
+fn indent(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("    {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project folder with the given files (all empty).
+    fn project(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for file in files {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        dir
+    }
+
+    fn parse_error(yaml: &str, files: &[&str]) -> String {
+        let dir = project(files);
+        Robot::parse(yaml, dir.path()).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn parses_nodes_in_file_order_with_params() {
+        let dir = project(&["nodes/talker.py", "nodes/listener.py"]);
+        let robot = Robot::parse(
+            "name: hello
+nodes:
+  talker:
+    run: nodes/talker.py
+    params: { rate_hz: 2, label: fast, gains: [1.0, 0.5] }
+  listener:
+    run: nodes/listener.py
+",
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(robot.name, "hello");
+        let names: Vec<&str> = robot.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["talker", "listener"]);
+        assert_eq!(
+            robot.nodes[0].params_json(),
+            r#"{"gains":[1.0,0.5],"label":"fast","rate_hz":2}"#
+        );
+        assert_eq!(robot.nodes[1].params_json(), "{}");
+        assert_eq!(robot.nodes[0].script, dir.path().join("nodes/talker.py"));
+    }
+
+    #[test]
+    fn missing_file() {
+        let dir = project(&[]);
+        let err = Robot::load_from_dir(dir.path()).unwrap_err();
+        assert_eq!(err.code, "KD0501");
+        assert!(err.to_string().contains("kd new"));
+    }
+
+    #[test]
+    fn unknown_key() {
+        insta::assert_snapshot!(parse_error(
+            "name: hello\nnodes:\n  talker:\n    run: nodes/talker.py\n    param: {}\n",
+            &["nodes/talker.py"]
+        ));
+    }
+
+    #[test]
+    fn missing_run() {
+        insta::assert_snapshot!(parse_error(
+            "name: hello\nnodes:\n  talker:\n    params: {}\n",
+            &[]
+        ));
+    }
+
+    #[test]
+    fn bad_indentation() {
+        insta::assert_snapshot!(parse_error(
+            "name: hello\nnodes:\n  talker:\n  run: nodes/talker.py\n",
+            &["nodes/talker.py"]
+        ));
+    }
+
+    #[test]
+    fn no_nodes() {
+        insta::assert_snapshot!(parse_error("name: hello\n", &[]));
+    }
+
+    #[test]
+    fn invalid_node_name() {
+        insta::assert_snapshot!(parse_error(
+            "name: hello\nnodes:\n  my-node:\n    run: nodes/a.py\n",
+            &["nodes/a.py"]
+        ));
+    }
+
+    #[test]
+    fn script_not_found() {
+        insta::assert_snapshot!(parse_error(
+            "name: hello\nnodes:\n  talker:\n    run: nodes/talkr.py\n",
+            &["nodes/talker.py"]
+        ));
+    }
+
+    #[test]
+    fn not_python() {
+        insta::assert_snapshot!(parse_error(
+            "name: hello\nnodes:\n  talker:\n    run: nodes/talker.sh\n",
+            &["nodes/talker.sh"]
+        ));
+    }
+}

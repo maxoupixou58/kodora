@@ -3,6 +3,9 @@
 //! The CLI lives in a library so it can be called both from the standalone
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
+pub mod config;
+pub mod error;
+
 use clap::Parser;
 
 /// Kodora: robotics made simple.

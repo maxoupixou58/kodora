@@ -1,0 +1,18 @@
+---
+source: crates/kodora-cli/src/config.rs
+expression: "parse_error(\"name: hello\\nnodes:\\n  talker:\\n    run: nodes/talker.py\\n    param: {}\\n\",\n&[\"nodes/talker.py\"])"
+---
+error[KD0502]: robot.yaml is not valid: line 5 column 5: unknown field `param`, expected `run` or `params`
+ --> robot.yaml:5:5
+  |
+3 |   talker:
+4 |     run: nodes/talker.py
+5 |     param: {}
+  |     ^ unknown field `param`, expected `run` or `params`
+  fix: compare with this example:
+
+    name: my_robot
+    nodes:
+      talker:
+        run: nodes/talker.py
+        params: { rate_hz: 2 }

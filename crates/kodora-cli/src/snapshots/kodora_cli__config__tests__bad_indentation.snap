@@ -1,0 +1,20 @@
+---
+source: crates/kodora-cli/src/config.rs
+expression: "parse_error(\"name: hello\\nnodes:\\n  talker:\\n  run: nodes/talker.py\\n\",\n&[\"nodes/talker.py\"])"
+---
+error[KD0502]: robot.yaml is not valid: line 3 column 9: expected mapping start
+ --> robot.yaml:3:9
+  |
+1 | name: hello
+2 | nodes:
+3 |   talker:
+  |         ^ expected mapping start
+4 |   run: nodes/talker.py
+  |
+  fix: compare with this example:
+
+    name: my_robot
+    nodes:
+      talker:
+        run: nodes/talker.py
+        params: { rate_hz: 2 }

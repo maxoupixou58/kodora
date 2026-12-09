@@ -1,0 +1,6 @@
+---
+source: crates/kodora-cli/src/config.rs
+expression: "parse_error(\"name: hello\\nnodes:\\n  talker:\\n    run: nodes/talker.sh\\n\",\n&[\"nodes/talker.sh\"])"
+---
+error[KD0506]: node `talker`: `run: nodes/talker.sh` is not a Python file
+  fix: for now, nodes are Python scripts (`.py`)
