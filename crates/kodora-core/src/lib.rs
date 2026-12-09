@@ -3,6 +3,12 @@
 //! This crate is used by the `kodora` CLI and by the Python package. Users
 //! normally do not depend on it directly.
 
+pub mod codec;
+pub mod schema;
+
+pub use codec::{CodecError, Value, decode, encode};
+pub use schema::{Field, FieldType, Schema, SchemaError};
+
 /// Version of the Kodora core, taken from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
