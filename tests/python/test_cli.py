@@ -54,3 +54,13 @@ def test_run_outside_a_project_explains_what_to_do(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stderr.startswith("error[KD0501]"), result.stderr
     assert "kd new" in result.stderr
+
+
+def test_doctor_in_a_new_project(tmp_path: Path) -> None:
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    result = kd("doctor", cwd=tmp_path / "hello")
+    out = result.stdout
+    assert "robot.yaml: robot `hello`, 2 node(s)" in out, out
+    assert "local messaging works" in out, out
+    # The environment is created by the first `kd run`: only a warning.
+    assert "not created yet" in out, out

@@ -4,6 +4,7 @@
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
 pub mod config;
+pub mod doctor;
 pub mod error;
 pub mod new;
 pub mod run;
@@ -32,6 +33,11 @@ enum Command {
         /// folder) instead of PyPI. For developing Kodora itself.
         #[arg(long, value_name = "PATH", hide = true)]
         kodora_source: Option<PathBuf>,
+    },
+    /// Check that everything is ready, and explain how to fix problems
+    Doctor {
+        /// Project folder (default: current folder)
+        path: Option<PathBuf>,
     },
     /// Start every node of robot.yaml (Ctrl+C to stop)
     Run {
@@ -88,6 +94,9 @@ fn execute(command: Command) -> Result<i32, CliError> {
             println!("    kd run");
             Ok(0)
         }
+        Command::Doctor { path } => Ok(doctor::run(
+            path.as_deref().unwrap_or(std::path::Path::new(".")),
+        )),
         Command::Run {
             path,
             python,
