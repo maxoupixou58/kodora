@@ -1,0 +1,10 @@
+# Your robot: the nodes to start and their parameters.
+# Start everything with: kd run
+name: {{name}}
+nodes:
+  talker:
+    run: nodes/talker.py
+    params:
+      rate_hz: 2
+  listener:
+    run: nodes/listener.py

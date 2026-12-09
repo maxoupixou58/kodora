@@ -1,0 +1,9 @@
+[project]
+name = "{{name}}"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["kodora=={{kodora_version}}"]
+
+[tool.uv]
+# This project is a set of node scripts, not a Python package.
+package = false

@@ -5,13 +5,34 @@
 
 pub mod config;
 pub mod error;
+pub mod new;
 
-use clap::Parser;
+use std::path::PathBuf;
 
-/// Kodora: robotics made simple.
+use clap::{Parser, Subcommand};
+
+use crate::error::CliError;
+
+/// Kodora: robotics made simple
 #[derive(Debug, Parser)]
 #[command(name = "kodora", version = kodora_core::VERSION, arg_required_else_help = true)]
-struct Cli {}
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Create a new robot project
+    New {
+        /// Name (or path) of the project folder to create, e.g. `my_robot`
+        path: PathBuf,
+        /// Use this local copy of the kodora package (wheel or source
+        /// folder) instead of PyPI. For developing Kodora itself.
+        #[arg(long, value_name = "PATH", hide = true)]
+        kodora_source: Option<PathBuf>,
+    },
+}
 
 /// Runs the CLI with the given arguments (the first one is the program
 /// name) and returns the process exit code.
@@ -23,13 +44,37 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    match Cli::try_parse_from(args) {
-        Ok(_cli) => 0,
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
         Err(err) => {
             // `--help` and `--version` are reported by clap as "errors"
             // with exit code 0; real errors use exit code 2.
             let _ = err.print();
-            err.exit_code()
+            return err.exit_code();
+        }
+    };
+    match execute(cli.command) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+fn execute(command: Command) -> Result<(), CliError> {
+    match command {
+        Command::New {
+            path,
+            kodora_source,
+        } => {
+            let name = new::create(&path, kodora_source.as_deref())?;
+            println!("Created robot project `{name}` in {}", path.display());
+            println!();
+            println!("Next steps:");
+            println!("    cd {}", path.display());
+            println!("    kd run");
+            Ok(())
         }
     }
 }
