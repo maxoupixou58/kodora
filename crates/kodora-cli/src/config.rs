@@ -75,6 +75,8 @@ nodes:
 impl Robot {
     /// Finds `robot.yaml` in `dir` and loads it.
     pub fn load_from_dir(dir: &Path) -> Result<Self, CliError> {
+        // An absolute folder gives readable paths in messages (no `./`).
+        let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         let path = dir.join(FILE_NAME);
         if !path.is_file() {
             return Err(
@@ -89,6 +91,7 @@ impl Robot {
 
     /// Loads and checks a `robot.yaml` file.
     pub fn load(path: &Path) -> Result<Self, CliError> {
+        let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let text = std::fs::read_to_string(path).map_err(|err| {
             CliError::new("KD0501", format!("cannot read {}: {err}", path.display()))
         })?;

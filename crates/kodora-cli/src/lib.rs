@@ -6,6 +6,7 @@
 pub mod config;
 pub mod error;
 pub mod new;
+pub mod run;
 
 use std::path::PathBuf;
 
@@ -32,6 +33,17 @@ enum Command {
         #[arg(long, value_name = "PATH", hide = true)]
         kodora_source: Option<PathBuf>,
     },
+    /// Start every node of robot.yaml (Ctrl+C to stop)
+    Run {
+        /// Project folder or robot.yaml file (default: current folder)
+        path: Option<PathBuf>,
+        /// Use this Python interpreter instead of the project's environment.
+        #[arg(long, value_name = "PATH", hide = true)]
+        python: Option<PathBuf>,
+        /// Stop after this many seconds (for tests).
+        #[arg(long, value_name = "SECONDS", hide = true)]
+        exit_after: Option<f64>,
+    },
 }
 
 /// Runs the CLI with the given arguments (the first one is the program
@@ -54,15 +66,15 @@ where
         }
     };
     match execute(cli.command) {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(err) => {
-            eprintln!("{err}");
+            anstream::eprintln!("{err}");
             1
         }
     }
 }
 
-fn execute(command: Command) -> Result<(), CliError> {
+fn execute(command: Command) -> Result<i32, CliError> {
     match command {
         Command::New {
             path,
@@ -74,8 +86,18 @@ fn execute(command: Command) -> Result<(), CliError> {
             println!("Next steps:");
             println!("    cd {}", path.display());
             println!("    kd run");
-            Ok(())
+            Ok(0)
         }
+        Command::Run {
+            path,
+            python,
+            exit_after,
+        } => run::run(run::RunOptions {
+            path,
+            python,
+            exit_after: exit_after
+                .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok()),
+        }),
     }
 }
 
