@@ -15,16 +15,31 @@ question: **does it keep the first five minutes simple?**
 
 ## Architecture
 
-> To be completed after the MVP plan (step 4) is validated.
+```
+crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
+                     codec.rs (CDR encoding), node.rs (Router, Node, Publisher,
+                     Subscriber, Inbox over Zenoh), names.rs, meta.rs, error.rs
+crates/kodora-cli    `kodora` / `kd` command: config.rs (robot.yaml), new.rs
+                     (+ templates/hello), run.rs, doctor.rs, error.rs
+crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
+                     Python package ships the CLI)
+python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py),
+                     exceptions (_errors.py)
+tests/python         pytest: API tests and end-to-end `kd new` + `kd run`
+```
 
-Planned building blocks:
+Key decisions:
 
-- `kodora-core` (Rust): nodes, pub/sub, message serialization, transport
-  (Zenoh behind an internal interface).
-- `kodora-cli` (Rust): the `kodora` command, alias `kd` (`new`, `run`,
-  `doctor`, …).
-- `kodora-py` (Rust + PyO3): the `kodora` Python package.
-- Later: `kodora-sim` (Rust, 2D), web UI, ROS 2 interop.
+- `kd run` starts a Zenoh **router on 127.0.0.1 only**; nodes connect as
+  clients through `KODORA_ENDPOINT`. No multicast, no firewall prompt.
+- Every publication carries metadata (schema fingerprint, publisher node,
+  signature) so subscribers report type mismatches instead of failing silently.
+- Messages are encoded in little-endian **CDR** (ROS 2 wire format).
+- Errors carry stable codes: KD01xx schema, KD02xx codec, KD03xx names and
+  connection, KD04xx type checks, KD05xx robot.yaml, KD06xx `kd new`,
+  KD07xx `kd run`. Never reuse a code for a different error.
+- `node.spin()` handles timers and messages one at a time on the Python
+  thread; waits release the GIL and return every 100 ms so Ctrl+C works.
 
 ## Commands
 
