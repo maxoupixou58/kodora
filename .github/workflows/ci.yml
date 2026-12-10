@@ -59,7 +59,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             xvfb libxkbcommon-x11-0 libegl1 mesa-vulkan-drivers
       - name: pytest
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}uv run pytest -v
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}uv run pytest -v --basetemp "${{ runner.temp }}/pytest"
         env:
           KODORA_TEST_WINDOW: "1"
+      # When a window test fails, its screenshots show what it saw.
+      - name: Keep the screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots-${{ matrix.os }}-${{ matrix.python }}
+          path: ${{ runner.temp }}/pytest/**/*.png
+          if-no-files-found: ignore
       - run: uv run kd --version
