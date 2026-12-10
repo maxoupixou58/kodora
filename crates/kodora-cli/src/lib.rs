@@ -31,6 +31,9 @@ enum Command {
     New {
         /// Name (or path) of the project folder to create, e.g. `my_robot`
         path: PathBuf,
+        /// What the project starts with
+        #[arg(long, value_enum, default_value_t)]
+        template: new::Template,
         /// Use this local copy of the kodora package (wheel or source
         /// folder) instead of PyPI. For developing Kodora itself.
         #[arg(long, value_name = "PATH", hide = true)]
@@ -101,9 +104,10 @@ fn execute(command: Command) -> Result<i32, CliError> {
     match command {
         Command::New {
             path,
+            template,
             kodora_source,
         } => {
-            let name = new::create(&path, kodora_source.as_deref())?;
+            let name = new::create(&path, template, kodora_source.as_deref())?;
             println!("Created robot project `{name}` in {}", path.display());
             println!();
             println!("Next steps:");

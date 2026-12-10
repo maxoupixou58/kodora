@@ -1,38 +1,111 @@
-//! `kd new`: create a project from the built-in template.
+//! `kd new`: create a project from a built-in template.
 
 use std::path::{Path, PathBuf};
 
 use crate::error::CliError;
 
-/// Files of the template, embedded in the binary: (path, content).
-const TEMPLATE: &[(&str, &str)] = &[
-    ("robot.yaml", include_str!("../templates/hello/robot.yaml")),
+/// A project template, chosen with `kd new <name> --template <template>`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Template {
+    /// Two nodes that exchange messages
+    #[default]
+    Hello,
+    /// A simulated mobile robot with a lidar, and a node that avoids obstacles
+    MobileRobot,
+}
+
+/// The content of a template file, embedded in the binary.
+enum Content {
+    /// Text, where `{{name}}` and `{{kodora_version}}` are replaced.
+    Text(&'static str),
+    /// Bytes copied as they are (images).
+    Binary(&'static [u8]),
+}
+
+use Content::{Binary, Text};
+
+/// Files of every template: (path, content).
+const COMMON: &[(&str, Content)] = &[
     (
         "pyproject.toml",
-        include_str!("../templates/hello/pyproject.toml"),
+        Text(include_str!("../templates/common/pyproject.toml")),
     ),
-    ("README.md", include_str!("../templates/hello/README.md")),
-    (".gitignore", include_str!("../templates/hello/gitignore")),
+    (
+        ".gitignore",
+        Text(include_str!("../templates/common/gitignore")),
+    ),
+];
+
+const HELLO: &[(&str, Content)] = &[
+    (
+        "robot.yaml",
+        Text(include_str!("../templates/hello/robot.yaml")),
+    ),
+    (
+        "README.md",
+        Text(include_str!("../templates/hello/README.md")),
+    ),
     (
         "nodes/messages.py",
-        include_str!("../templates/hello/nodes/messages.py"),
+        Text(include_str!("../templates/hello/nodes/messages.py")),
     ),
     (
         "nodes/talker.py",
-        include_str!("../templates/hello/nodes/talker.py"),
+        Text(include_str!("../templates/hello/nodes/talker.py")),
     ),
     (
         "nodes/listener.py",
-        include_str!("../templates/hello/nodes/listener.py"),
+        Text(include_str!("../templates/hello/nodes/listener.py")),
     ),
 ];
+
+const MOBILE_ROBOT: &[(&str, Content)] = &[
+    (
+        "robot.yaml",
+        Text(include_str!("../templates/mobile-robot/robot.yaml")),
+    ),
+    (
+        "README.md",
+        Text(include_str!("../templates/mobile-robot/README.md")),
+    ),
+    (
+        "nodes/avoid.py",
+        Text(include_str!("../templates/mobile-robot/nodes/avoid.py")),
+    ),
+    (
+        "worlds/room.yaml",
+        Text(include_str!("../templates/mobile-robot/worlds/room.yaml")),
+    ),
+    (
+        "worlds/maze.yaml",
+        Text(include_str!("../templates/mobile-robot/worlds/maze.yaml")),
+    ),
+    (
+        "worlds/maze.png",
+        Binary(include_bytes!("../templates/mobile-robot/worlds/maze.png")),
+    ),
+];
+
+impl Template {
+    fn files(self) -> impl Iterator<Item = &'static (&'static str, Content)> {
+        let own = match self {
+            Template::Hello => HELLO,
+            Template::MobileRobot => MOBILE_ROBOT,
+        };
+        COMMON.iter().chain(own)
+    }
+}
 
 /// Creates a project in `dir`; its name is the last component of `dir`.
 ///
 /// `kodora_source`, when set, makes the project use that local copy of the
 /// `kodora` package (a wheel or a source folder) instead of the one from
 /// PyPI. It is meant for developing Kodora itself.
-pub fn create(dir: &Path, kodora_source: Option<&Path>) -> Result<String, CliError> {
+pub fn create(
+    dir: &Path,
+    template: Template,
+    kodora_source: Option<&Path>,
+) -> Result<String, CliError> {
     let name = project_name(dir)?;
     if dir.exists() && !is_empty_dir(dir) {
         return Err(CliError::new(
@@ -41,16 +114,22 @@ pub fn create(dir: &Path, kodora_source: Option<&Path>) -> Result<String, CliErr
         )
         .with_fix("choose another name, or delete or empty that folder"));
     }
-    for (path, content) in TEMPLATE {
-        let mut content = content
-            .replace("{{name}}", &name)
-            .replace("{{kodora_version}}", kodora_core::VERSION);
-        if *path == "pyproject.toml"
-            && let Some(source) = kodora_source
-        {
-            content.push_str(&local_source(source)?);
-        }
-        write(&dir.join(path), &content)?;
+    for (path, content) in template.files() {
+        let bytes = match content {
+            Binary(bytes) => bytes.to_vec(),
+            Text(text) => {
+                let mut text = text
+                    .replace("{{name}}", &name)
+                    .replace("{{kodora_version}}", kodora_core::VERSION);
+                if *path == "pyproject.toml"
+                    && let Some(source) = kodora_source
+                {
+                    text.push_str(&local_source(source)?);
+                }
+                text.into_bytes()
+            }
+        };
+        write(&dir.join(path), &bytes)?;
     }
     Ok(name)
 }
@@ -106,7 +185,7 @@ fn local_source(source: &Path) -> Result<String, CliError> {
     ))
 }
 
-fn write(path: &Path, content: &str) -> Result<(), CliError> {
+fn write(path: &Path, content: &[u8]) -> Result<(), CliError> {
     let fail = |err: std::io::Error| {
         CliError::new(
             "KD0604",
@@ -123,12 +202,14 @@ fn write(path: &Path, content: &str) -> Result<(), CliError> {
 mod tests {
     use super::*;
     use crate::config::Robot;
+    use kodora_core::msgs::{LaserScan, Twist};
+    use kodora_sim::{SimConfig, Simulation, World};
 
     #[test]
     fn creates_a_valid_project() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("my_robot");
-        assert_eq!(create(&dir, None).unwrap(), "my_robot");
+        assert_eq!(create(&dir, Template::Hello, None).unwrap(), "my_robot");
 
         let robot = Robot::load_from_dir(&dir).unwrap();
         assert_eq!(robot.name, "my_robot");
@@ -142,10 +223,85 @@ mod tests {
     }
 
     #[test]
+    fn creates_a_mobile_robot_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("rover");
+        create(&dir, Template::MobileRobot, None).unwrap();
+
+        let robot = Robot::load_from_dir(&dir).unwrap();
+        let names: Vec<&str> = robot.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["avoid"]);
+        let simulator = robot.simulator.unwrap();
+        assert_eq!(simulator.world_file, "worlds/room.yaml");
+        assert!(simulator.noise);
+        // The other world, drawn as an image, loads too.
+        let maze = World::load(&dir.join("worlds/maze.yaml")).unwrap();
+        assert!(maze.grid.is_some());
+        assert_eq!((maze.width, maze.height), (8.0, 6.0));
+    }
+
+    /// What `nodes/avoid.py` of the mobile-robot template does.
+    fn avoid(scan: &LaserScan) -> Twist {
+        let front = (0..scan.ranges.len())
+            .filter(|&i| (-0.5..=0.5).contains(&scan.angle(i)))
+            .map(|i| scan.ranges[i])
+            .fold(f64::INFINITY, f64::min);
+        if front < 0.5 {
+            Twist::drive(0.0, 1.0)
+        } else {
+            Twist::drive(0.3, 0.0)
+        }
+    }
+
+    /// The example node drives around the example worlds without ever
+    /// hitting anything, whatever the noise: a first robot that crashes into
+    /// a wall would be a bad start.
+    #[test]
+    fn example_node_never_bumps_in_example_worlds() {
+        const DT: f64 = 0.02;
+        const SECONDS: f64 = 120.0;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("rover");
+        create(&dir, Template::MobileRobot, None).unwrap();
+        for world_file in ["worlds/room.yaml", "worlds/maze.yaml"] {
+            for seed in 0..4 {
+                let world = World::load(&dir.join(world_file)).unwrap();
+                let config = SimConfig {
+                    seed: Some(seed),
+                    ..SimConfig::default()
+                };
+                let mut sim = Simulation::new(world, config).unwrap();
+                let start = sim.pose();
+                let mut farthest: f64 = 0.0;
+                // The scan is published 10 times per second; the command
+                // comes back 40 ms later (slower than the real node).
+                let mut pending: Option<(usize, Twist)> = None;
+                for step in 0..(SECONDS / DT) as usize {
+                    if step % 5 == 0 {
+                        pending = Some((step + 2, avoid(&sim.scan())));
+                    }
+                    if let Some((at, command)) = &pending
+                        && *at == step
+                    {
+                        sim.set_command(*command);
+                    }
+                    sim.step(DT);
+                    let pose = sim.pose();
+                    let moved = (pose.position.x - start.position.x)
+                        .hypot(pose.position.y - start.position.y);
+                    farthest = farthest.max(moved);
+                }
+                assert_eq!(sim.collisions(), 0, "{world_file}, seed {seed}");
+                assert!(farthest > 3.0, "{world_file}, seed {seed}: {farthest:.1} m");
+            }
+        }
+    }
+
+    #[test]
     fn local_source_is_written_as_a_literal_string() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("dev_robot");
-        create(&dir, Some(tmp.path())).unwrap();
+        create(&dir, Template::Hello, Some(tmp.path())).unwrap();
         let pyproject = std::fs::read_to_string(dir.join("pyproject.toml")).unwrap();
         assert!(pyproject.contains(&format!("kodora = {{ path = '{}' }}", tmp.path().display())));
     }
@@ -156,7 +312,7 @@ mod tests {
         let dir = tmp.path().join("robot");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), "important").unwrap();
-        let err = create(&dir, None).unwrap_err();
+        let err = create(&dir, Template::Hello, None).unwrap_err();
         assert_eq!(err.code, "KD0602");
         assert_eq!(
             std::fs::read_to_string(dir.join("keep.txt")).unwrap(),
@@ -169,7 +325,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("empty");
         std::fs::create_dir(&dir).unwrap();
-        create(&dir, None).unwrap();
+        create(&dir, Template::Hello, None).unwrap();
         assert!(dir.join("robot.yaml").is_file());
     }
 
@@ -177,7 +333,7 @@ mod tests {
     fn rejects_invalid_names() {
         let tmp = tempfile::tempdir().unwrap();
         for name in ["2robot", "my robot", "robot!", "_x"] {
-            let err = create(&tmp.path().join(name), None).unwrap_err();
+            let err = create(&tmp.path().join(name), Template::Hello, None).unwrap_err();
             assert_eq!(err.code, "KD0601", "{name}");
         }
     }

@@ -1,0 +1,5 @@
+# A world drawn as an image: dark pixels are obstacles, light pixels are free.
+# Draw your own with any paint program, and save it as PNG.
+image: maze.png
+resolution: 0.05            # meters per pixel: 160 × 120 pixels = 8 × 6 m
+start: [1.0, 1.0, 1.57]     # x, y, yaw of the robot

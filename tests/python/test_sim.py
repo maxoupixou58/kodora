@@ -3,6 +3,7 @@
 import sys
 from pathlib import Path
 
+import pytest
 from test_cli import kd, kd_run
 
 WORLD = "size: [3, 4]\nstart: [1, 2, 0]\n"
@@ -82,3 +83,41 @@ def test_world_errors_say_how_to_fix(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stderr.startswith("error[KD0805]: the robot starts inside an obstacle")
     assert "fix: change `start: [x, y, yaw]`" in result.stderr
+
+
+MOVED = """
+from kodora import Node
+from kodora.msgs import Pose
+
+node = Node("moved")
+start: list[Pose] = []
+
+
+@node.subscribe("sim/pose")
+def on_pose(pose: Pose) -> None:
+    if not start:
+        start.append(pose)
+    elif abs(pose.x - start[0].x) + abs(pose.y - start[0].y) > 1.0 and len(start) == 1:
+        start.append(pose)
+        print("moved more than 1 m")
+
+
+node.spin()
+"""
+
+
+@pytest.mark.parametrize("world", ["worlds/room.yaml", "worlds/maze.yaml"])
+def test_mobile_robot_template_avoids_obstacles(tmp_path: Path, world: str) -> None:
+    assert kd("new", "rover", "--template", "mobile-robot", cwd=tmp_path).returncode == 0
+    robot = tmp_path / "rover"
+    robot_yaml = (robot / "robot.yaml").read_text().replace("worlds/room.yaml", world)
+    (robot / "robot.yaml").write_text(robot_yaml + "  moved:\n    run: nodes/moved.py\n")
+    (robot / "nodes" / "moved.py").write_text(MOVED)
+
+    result = kd_run(robot, seconds=15)
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    assert f"[sim  ] world {world} (8 × 6 m)" in out, out
+    assert "[moved] moved more than 1 m" in out, out
+    assert "bump!" not in out, out
+    assert "error" not in out + result.stderr, out + result.stderr

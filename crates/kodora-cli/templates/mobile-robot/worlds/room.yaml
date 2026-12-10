@@ -1,0 +1,13 @@
+# The world of your robot. Units: meters and radians.
+# x goes right, y goes up; yaw 0 faces +x, and turning left is positive.
+size: [8, 6]                # walls all around
+start: [1.0, 1.0, 0.6]      # x, y, yaw of the robot
+boxes:
+  - { center: [3.5, 2.5], size: [1.2, 0.6], angle: 0.5 }
+  - { center: [6.3, 1.5], size: [1.0, 1.0] }
+  - { center: [6.5, 4.5], size: [0.5, 1.4], angle: -0.3 }
+cylinders:
+  - { center: [1.5, 4.0], radius: 0.3 }
+  - { center: [5.0, 3.8], radius: 0.4 }
+walls:
+  - [[2.8, 6.0], [2.8, 4.8]]  # a segment: from [x, y] to [x, y]
