@@ -37,8 +37,12 @@ pub fn table(nodes: &[NodeInfo], this_host: &str) -> String {
             names.join(" ")
         }
     };
+    let show_services = nodes.iter().any(|node| !node.services.is_empty());
     let show_host = nodes.iter().any(|node| node.host != this_host);
     let mut header = vec!["NODE", "PROGRAM", "PUBLISHES", "LISTENS TO"];
+    if show_services {
+        header.push("SERVICES");
+    }
     if show_host {
         header.push("COMPUTER");
     }
@@ -51,6 +55,14 @@ pub fn table(nodes: &[NodeInfo], this_host: &str) -> String {
                 topics(&node.publishers),
                 topics(&node.subscribers),
             ];
+            if show_services {
+                let names: Vec<&str> = node.services.iter().map(|s| s.name.as_str()).collect();
+                row.push(if names.is_empty() {
+                    String::from("-")
+                } else {
+                    names.join(" ")
+                });
+            }
             if show_host {
                 row.push(node.host.clone());
             }
@@ -116,6 +128,7 @@ mod tests {
             version: String::new(),
             publishers: vec![],
             subscribers: vec![],
+            services: vec![],
         }
     }
 
@@ -139,6 +152,27 @@ mod tests {
             "NODE   PROGRAM         PUBLISHES    LISTENS TO\n\
              avoid  nodes/avoid.py  /cmd_vel     /scan\n\
              sim    simulator       /scan /odom  -\n"
+        );
+    }
+
+    #[test]
+    fn services_are_shown_when_a_node_offers_one() {
+        let mut sim = node("sim", "simulator", "pc");
+        let empty = kodora_core::graph::TypeInfo {
+            type_name: "Empty".to_owned(),
+            signature: String::new(),
+        };
+        sim.services.push(kodora_core::graph::ServiceInfo {
+            name: "/sim/reset".to_owned(),
+            request: empty.clone(),
+            response: empty,
+        });
+        let text = plain(&table(&[node("avoid", "a.py", "pc"), sim], "pc"));
+        assert_eq!(
+            text,
+            "NODE   PROGRAM    PUBLISHES  LISTENS TO  SERVICES\n\
+             avoid  a.py       -          -           -\n\
+             sim    simulator  -          -           /sim/reset\n"
         );
     }
 

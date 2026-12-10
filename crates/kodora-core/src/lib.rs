@@ -11,6 +11,7 @@ pub mod msgs;
 pub mod names;
 pub mod node;
 pub mod schema;
+pub mod service;
 pub mod signature;
 pub mod text;
 
@@ -21,6 +22,7 @@ pub use node::{
     Subscriber, Tap, endpoint_from_env,
 };
 pub use schema::{Field, FieldType, Schema, SchemaError};
+pub use service::{Answer, Responder, Service};
 
 /// Version of the Kodora core, taken from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

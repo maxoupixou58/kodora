@@ -421,11 +421,12 @@ fn choose_type(
 }
 
 /// Reads the message the user typed (YAML); nothing means all zeros.
-fn parse_message(schema: &Schema, message: Option<&str>) -> Result<Value, CliError> {
+pub(crate) fn parse_message(schema: &Schema, message: Option<&str>) -> Result<Value, CliError> {
     let example = || {
         let zero = text::zero(&kodora_core::FieldType::Message(Arc::new(schema.clone())));
         format!(
-            "write a {} like this (missing fields are 0): \"{}\"",
+            "write {} {} like this (missing fields are 0): \"{}\"",
+            article(schema.name()),
             schema.name(),
             text::to_inline(schema, &zero)
         )
@@ -439,6 +440,15 @@ fn parse_message(schema: &Schema, message: Option<&str>) -> Result<Value, CliErr
     };
     text::from_json(schema, &json)
         .map_err(|err| CliError::new(err.code(), err.to_string()).with_fix(example()))
+}
+
+/// "a" or "an", to go before `word`.
+fn article(word: &str) -> &'static str {
+    let vowel = word
+        .chars()
+        .next()
+        .is_some_and(|c| "AEIOUaeiou".contains(c));
+    if vowel { "an" } else { "a" }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -476,6 +486,7 @@ mod tests {
             version: String::new(),
             publishers: infos(publishes),
             subscribers: infos(listens),
+            services: vec![],
         }
     }
 
@@ -534,6 +545,8 @@ mod tests {
             "write a Twist like this (missing fields are 0): \
              \"{linear: {x: 0.0, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}\""
         );
+        let err = parse_message(&msgs::Empty::schema(), Some("{x: 1}")).unwrap_err();
+        assert!(err.fix.unwrap().starts_with("write an Empty like this"));
     }
 
     #[test]

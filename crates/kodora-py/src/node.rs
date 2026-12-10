@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use kodora_core::{Inbox, Node, Publisher, Router, Subscriber};
+use kodora_core::{Inbox, Node, Publisher, Responder, Router, Service, Subscriber};
 use pyo3::prelude::*;
 
 use crate::errors::core_error;
@@ -38,8 +38,16 @@ impl PyRouter {
     }
 }
 
-/// What `PyNode::recv` returns: `(subscription_id, message, error)`.
-type Delivery = (u64, Option<Py<PyAny>>, Option<Py<PyAny>>);
+/// What `PyNode::recv` returns: `(id, message, error, responder)`.
+type Delivery = (
+    u64,
+    Option<Py<PyAny>>,
+    Option<Py<PyAny>>,
+    Option<Py<PyResponder>>,
+);
+
+/// A service with its request and response types.
+type Offered = (Service, Py<PySchema>, Py<PySchema>);
 
 /// The low-level node. The user-facing `kodora.Node` wraps it.
 #[pyclass(name = "Node", module = "kodora._core", frozen)]
@@ -47,6 +55,7 @@ pub struct PyNode {
     node: Node,
     inbox: Inbox,
     subscribers: Mutex<HashMap<u64, (Subscriber, Py<PySchema>)>>,
+    services: Mutex<HashMap<u64, Offered>>,
 }
 
 #[pymethods]
@@ -68,6 +77,7 @@ impl PyNode {
             node,
             inbox: Inbox::new(),
             subscribers: Mutex::new(HashMap::new()),
+            services: Mutex::new(HashMap::new()),
         })
     }
 
@@ -100,10 +110,61 @@ impl PyNode {
         Ok(id)
     }
 
-    /// Waits up to `timeout` seconds for the next message on any topic.
+    /// Offers the service `name`; returns the id used by `recv`.
+    fn serve(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        request: Py<PySchema>,
+        response: Py<PySchema>,
+    ) -> PyResult<u64> {
+        let service = self
+            .node
+            .service(
+                name,
+                request.get().schema.clone(),
+                response.get().schema.clone(),
+                &self.inbox,
+            )
+            .map_err(|err| core_error(py, &err))?;
+        let id = service.id();
+        self.lock_services()
+            .insert(id, (service, request, response));
+        Ok(id)
+    }
+
+    /// Calls the service `name` with `message` (a `request` message) and
+    /// returns its answer (a `response` message), waiting up to `timeout`
+    /// seconds.
+    fn call(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        request: Py<PySchema>,
+        message: &Bound<'_, PyAny>,
+        response: Py<PySchema>,
+        timeout: f64,
+    ) -> PyResult<Py<PyAny>> {
+        let timeout = Duration::try_from_secs_f64(timeout.max(0.0)).unwrap_or(Duration::ZERO);
+        let value = request.get().to_value(message)?;
+        let request = request.get().schema.clone();
+        let response_schema = response.get().schema.clone();
+        // Wait for the answer without holding the GIL.
+        let answer = py
+            .detach(|| {
+                let answer = self.node.call(name, &request, &value, timeout)?;
+                answer.decode_as(&response_schema)
+            })
+            .map_err(|err| core_error(py, &err))?;
+        response.get().to_object(py, &answer)
+    }
+
+    /// Waits up to `timeout` seconds for the next message or service
+    /// request.
     ///
-    /// Returns `None` on timeout, else `(subscription_id, message, error)`
-    /// where exactly one of `message` and `error` is not `None`.
+    /// Returns `None` on timeout, else `(id, message, error, responder)`
+    /// where exactly one of `message` and `error` is not `None`, and
+    /// `responder` answers a service request (it is `None` for a message).
     fn recv(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<Delivery>> {
         let timeout = Duration::try_from_secs_f64(timeout.max(0.0)).unwrap_or(Duration::ZERO);
         // Wait without holding the GIL so other Python threads keep running.
@@ -111,12 +172,31 @@ impl PyNode {
             return Ok(None);
         };
         let id = received.subscriber;
+        let error = |err: &kodora_core::Error| core_error(py, err).into_value(py).into_any();
+        if let Some(responder) = received.reply {
+            let (request, response) = match self.lock_services().get(&id) {
+                Some((_, request, response)) => (request.clone_ref(py), response.clone_ref(py)),
+                // Withdrawn while the request was in flight: dropping the
+                // responder tells the caller.
+                None => return Ok(None),
+            };
+            let responder = Py::new(
+                py,
+                PyResponder {
+                    responder: Mutex::new(Some(responder)),
+                    schema: response,
+                },
+            )?;
+            return match received.result {
+                Err(err) => Ok(Some((id, None, Some(error(&err)), Some(responder)))),
+                Ok(value) => {
+                    let message = request.get().to_object(py, &value)?;
+                    Ok(Some((id, Some(message), None, Some(responder))))
+                }
+            };
+        }
         match received.result {
-            Err(err) => Ok(Some((
-                id,
-                None,
-                Some(core_error(py, &err).into_value(py).into_any()),
-            ))),
+            Err(err) => Ok(Some((id, None, Some(error(&err)), None))),
             Ok(value) => {
                 let schema = match self.lock_subscribers().get(&id) {
                     Some((_, schema)) => schema.clone_ref(py),
@@ -124,13 +204,19 @@ impl PyNode {
                     None => return Ok(None),
                 };
                 let message = schema.get().to_object(py, &value)?;
-                Ok(Some((id, Some(message), None)))
+                Ok(Some((id, Some(message), None, None)))
             }
         }
     }
 }
 
 impl PyNode {
+    fn lock_services(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Offered>> {
+        self.services
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn lock_subscribers(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<u64, (Subscriber, Py<PySchema>)>> {
@@ -158,5 +244,64 @@ impl PyPublisher {
         let value = self.schema.get().to_value(message)?;
         py.detach(|| self.publisher.publish(&value))
             .map_err(|err| core_error(py, &err))
+    }
+}
+
+/// Answers one service request. Answering twice does nothing.
+#[pyclass(name = "Responder", module = "kodora._core", frozen)]
+pub struct PyResponder {
+    // `None` once answered. The mutex lets a shared (`frozen`) Python
+    // object give the responder away when answering.
+    responder: Mutex<Option<Responder>>,
+    schema: Py<PySchema>,
+}
+
+#[pymethods]
+impl PyResponder {
+    /// The name of the service called (for example `/sim/reset`).
+    #[getter]
+    fn service(&self) -> String {
+        self.lock()
+            .as_ref()
+            .map(|responder| responder.service().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Sends `message` back to the caller. If it is not a message of the
+    /// response type, the caller is told that the service failed, and the
+    /// error is raised.
+    fn reply(&self, py: Python<'_>, message: &Bound<'_, PyAny>) -> PyResult<()> {
+        let Some(responder) = self.lock().take() else {
+            return Ok(());
+        };
+        match self.schema.get().to_value(message) {
+            Ok(value) => py
+                .detach(|| responder.reply(&value))
+                .map_err(|err| core_error(py, &err)),
+            Err(err) => {
+                let reason = err
+                    .value(py)
+                    .str()
+                    .map(|text| text.to_string())
+                    .unwrap_or_default();
+                responder.fail(&format!("it answered a wrong message: {reason}"));
+                Err(err)
+            }
+        }
+    }
+
+    /// Tells the caller that the service failed, and why.
+    fn fail(&self, py: Python<'_>, message: &str) {
+        if let Some(responder) = self.lock().take() {
+            py.detach(|| responder.fail(message));
+        }
+    }
+}
+
+impl PyResponder {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Responder>> {
+        self.responder
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }

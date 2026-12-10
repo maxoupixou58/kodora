@@ -43,5 +43,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<node::PyNode>()?;
     m.add_class::<node::PyPublisher>()?;
     m.add_class::<node::PyRouter>()?;
+    m.add_class::<node::PyResponder>()?;
     Ok(())
 }

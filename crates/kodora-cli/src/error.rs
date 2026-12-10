@@ -40,7 +40,12 @@ impl std::error::Error for CliError {}
 
 impl From<kodora_core::Error> for CliError {
     fn from(err: kodora_core::Error) -> Self {
-        CliError::new(err.code(), err.to_string())
+        // Core messages end with "\nFix: …"; show it as the CLI does.
+        let text = err.to_string();
+        match text.split_once("\nFix: ") {
+            Some((message, fix)) => CliError::new(err.code(), message).with_fix(fix),
+            None => CliError::new(err.code(), text),
+        }
     }
 }
 
@@ -53,5 +58,23 @@ impl From<kodora_sim::SimError> for CliError {
 impl From<kodora_core::SchemaError> for CliError {
     fn from(err: kodora_core::SchemaError) -> Self {
         CliError::new(err.code(), err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fix_of_a_core_error_is_shown_as_a_fix() {
+        let err = CliError::from(kodora_core::Error::UnknownService {
+            service: "/reset".to_owned(),
+            hint: "Fix: did you mean `/sim/reset`? (offered by `sim`)".to_owned(),
+        });
+        assert_eq!(
+            err.to_string(),
+            "error[KD0901]: no node offers the service `/reset`.\n  \
+             fix: did you mean `/sim/reset`? (offered by `sim`)"
+        );
     }
 }

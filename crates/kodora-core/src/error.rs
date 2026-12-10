@@ -62,6 +62,54 @@ pub enum Error {
     #[error("received a message without Kodora metadata on topic `{topic}`: {details}")]
     BadMetadata { topic: String, details: String },
 
+    #[error(
+        "`{service}` is not a valid service name: {reason}. \
+         Examples of valid names: `reset`, `/sim/reset`"
+    )]
+    InvalidService {
+        service: String,
+        reason: &'static str,
+    },
+
+    #[error("no node offers the service `{service}`.\n{hint}")]
+    UnknownService { service: String, hint: String },
+
+    #[error(
+        "the service `{service}` did not answer within {seconds:.1} s.\n\
+         Fix: the node that offers it may be stuck or busy in another callback; \
+         if the service is slow, allow more time."
+    )]
+    ServiceTimeout { service: String, seconds: f64 },
+
+    #[error(
+        "type mismatch on the service `{service}` of node `{node}`: its {part} is {offered}, \
+         but this call uses {used}.\n\
+         Fix: use the same message definitions on both sides (same name, same fields \
+         in the same order, same types)."
+    )]
+    ServiceTypeMismatch {
+        service: String,
+        node: String,
+        /// `request` or `response`.
+        part: &'static str,
+        offered: String,
+        used: String,
+    },
+
+    #[error("the service `{service}` of node `{node}` failed: {message}")]
+    ServiceFailed {
+        service: String,
+        node: String,
+        message: String,
+    },
+
+    #[error(
+        "node `{node}` called its own service `{service}`: it would wait for itself \
+         forever, because a node runs one callback at a time.\n\
+         Fix: call the function behind the service directly."
+    )]
+    SelfCall { node: String, service: String },
+
     #[error("transport error: {0}")]
     Transport(String),
 }
@@ -78,6 +126,12 @@ impl Error {
             Error::RouterStart { .. } => "KD0304",
             Error::TypeMismatch { .. } => "KD0401",
             Error::BadMetadata { .. } => "KD0402",
+            Error::InvalidService { .. } => "KD0305",
+            Error::UnknownService { .. } => "KD0901",
+            Error::ServiceTimeout { .. } => "KD0902",
+            Error::ServiceTypeMismatch { .. } => "KD0903",
+            Error::ServiceFailed { .. } => "KD0904",
+            Error::SelfCall { .. } => "KD0905",
             Error::Transport(_) => "KD0399",
         }
     }

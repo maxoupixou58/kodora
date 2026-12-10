@@ -26,6 +26,7 @@ pub trait Message: Sized {
 /// The schemas of every standard message, for tests and tools.
 pub fn all_schemas() -> Vec<Arc<Schema>> {
     vec![
+        Empty::schema(),
         Vector3::schema(),
         Twist::schema(),
         Pose::schema(),
@@ -33,6 +34,11 @@ pub fn all_schemas() -> Vec<Arc<Schema>> {
         LaserScan::schema(),
     ]
 }
+
+/// A message without fields: the request or the answer of a service that
+/// needs nothing (for example `/sim/reset`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Empty;
 
 /// A vector in 3D: a position in meters, a speed in m/s, or angles in
 /// radians.
@@ -140,6 +146,8 @@ fn nested(name: &str, schema: Arc<Schema>) -> Field {
     Field::new(name, FieldType::Message(schema))
 }
 
+static EMPTY: LazyLock<Arc<Schema>> = LazyLock::new(|| Arc::new(Schema::trusted("Empty", vec![])));
+
 static VECTOR3: LazyLock<Arc<Schema>> = LazyLock::new(|| {
     Arc::new(Schema::trusted(
         "Vector3",
@@ -204,6 +212,20 @@ fn as_f64(value: &Value) -> Option<f64> {
     match value {
         Value::F64(number) => Some(*number),
         _ => None,
+    }
+}
+
+impl Message for Empty {
+    fn schema() -> Arc<Schema> {
+        Arc::clone(&EMPTY)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Message(Vec::new())
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        fields(value, 0).map(|_| Self)
     }
 }
 
@@ -364,6 +386,7 @@ mod tests {
 
     #[test]
     fn every_message_survives_encoding() {
+        round_trip(Empty);
         round_trip(Vector3 {
             x: 1.0,
             y: -2.0,

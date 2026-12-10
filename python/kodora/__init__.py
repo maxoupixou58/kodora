@@ -18,6 +18,8 @@ from kodora._errors import (
     KodoraError,
     MessageError,
     RouterUnreachableError,
+    ServiceError,
+    ServiceTimeoutError,
     TopicError,
     TypeMismatchError,
 )
@@ -30,6 +32,8 @@ __all__ = [
     "Node",
     "Publisher",
     "RouterUnreachableError",
+    "ServiceError",
+    "ServiceTimeoutError",
     "TopicError",
     "TypeMismatchError",
     "__version__",

@@ -1,5 +1,5 @@
 """End-to-end tests of the commands that look at a running robot:
-`kd node list`, `kd topic list|echo|hz|pub`."""
+`kd node list`, `kd topic list|echo|hz|pub`, `kd service list|call`."""
 
 import re
 import subprocess
@@ -11,6 +11,9 @@ from pathlib import Path
 
 import pytest
 from test_cli import kd
+
+# Where the world of the mobile-robot template puts the robot.
+START = (1.0, 1.0)
 
 
 @contextmanager
@@ -75,10 +78,12 @@ def hello(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Path, Path
 def test_node_list_shows_each_node(rover: Path) -> None:
     out = wait_for(rover, "node", "list", expected="/scan")
     lines = out.splitlines()
-    assert lines[0].split() == ["NODE", "PROGRAM", "PUBLISHES", "LISTENS", "TO"], out
-    assert re.search(r"^avoid\s+nodes/avoid\.py\s+/cmd_vel\s+/scan$", out, re.M), out
+    assert lines[0].split() == ["NODE", "PROGRAM", "PUBLISHES", "LISTENS", "TO", "SERVICES"], out
+    assert re.search(r"^avoid\s+nodes/avoid\.py\s+/cmd_vel\s+/scan\s+-$", out, re.M), out
     assert re.search(
-        r"^sim\s+simulator\s+/scan /odom /sim/pose\s+/cmd_vel /cmd_vel/teleop$", out, re.M
+        r"^sim\s+simulator\s+/scan /odom /sim/pose\s+/cmd_vel /cmd_vel/teleop\s+/sim/reset$",
+        out,
+        re.M,
     ), out
     # The command's own node is hidden, unless asked for.
     assert "_kd_" not in out
@@ -171,10 +176,42 @@ def test_node_list_shows_the_program_of_each_node(hello: tuple[Path, Path]) -> N
 def test_doctor_checks_the_running_robot(rover: Path) -> None:
     out = kd("doctor", cwd=rover).stdout
     assert "The robot is running (router 127.0.0.1:" in out, out
-    assert re.search(r"^  avoid\s+nodes/avoid\.py\s+/cmd_vel\s+/scan$", out, re.M), out
+    assert re.search(r"^  avoid\s+nodes/avoid\.py\s+/cmd_vel\s+/scan\s+-$", out, re.M), out
     assert re.search(r"^  /scan\s+LaserScan\s+\d+\.\d Hz\s+sim\s+avoid$", out, re.M), out
     assert "✓ the nodes agree on their topics" in out, out
     assert out.endswith("All good!\n"), out
+
+
+def test_service_list_shows_the_simulator_reset(rover: Path) -> None:
+    out = kd("service", "list", cwd=rover).stdout
+    assert out.splitlines()[0].split() == ["SERVICE", "REQUEST", "ANSWER", "NODE"], out
+    assert re.search(r"^/sim/reset\s+Empty\s+Empty\s+sim$", out, re.M), out
+
+
+def test_service_call_resets_the_robot(rover: Path) -> None:
+    # Let the robot drive away from the start for a moment.
+    time.sleep(1.0)
+    result = kd("service", "call", "sim/reset", cwd=rover)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == "Called /sim/reset: done (`sim` answered Empty).\n"
+    log = (rover / "kd-run.log").read_text(encoding="utf-8")
+    assert re.search(r"\[sim\s*\] the robot is back at the start \(/sim/reset\)", log), log
+    # Just after the reset, the robot is still close to the start.
+    pose = kd("topic", "echo", "sim/pose", "--once", cwd=rover).stdout
+    x = float(re.search(r"^\s+x: (\S+)$", pose, re.M).group(1))  # type: ignore[union-attr]
+    y = float(re.search(r"^\s+y: (\S+)$", pose, re.M).group(1))  # type: ignore[union-attr]
+    assert abs(x - START[0]) < 0.6 and abs(y - START[1]) < 0.6, pose
+
+
+def test_service_call_explains_mistakes(rover: Path) -> None:
+    result = kd("service", "call", "sim/rest", cwd=rover)
+    assert result.returncode == 1
+    assert result.stderr.startswith("error[KD0901]: no node offers the service `/sim/rest`.")
+    assert "did you mean `/sim/reset`? (offered by `sim`)" in result.stderr
+
+    result = kd("service", "call", "sim/reset", "{x: 1}", cwd=rover)
+    assert result.returncode == 1
+    assert result.stderr.startswith("error[KD0207]: `Empty` has no field `x`"), result.stderr
 
 
 def test_commands_say_when_no_robot_runs(tmp_path: Path) -> None:

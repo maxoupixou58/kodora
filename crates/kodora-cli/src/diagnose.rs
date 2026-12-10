@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kodora_core::graph::{NodeInfo, TopicSummary, topics};
+pub use kodora_core::names::did_you_mean;
 
 use anstyle::{AnsiColor, Style};
 
@@ -228,57 +229,6 @@ fn duplicate_names(nodes: &[NodeInfo]) -> Vec<Warning> {
         .collect()
 }
 
-/// The candidate closest to `word`, if it is close enough to be a typo:
-/// one or two letters wrong, swapped, missing or extra (but not in a very
-/// short word), or the same last segment of a topic (`/robot/scan` and
-/// `/scan`).
-pub fn did_you_mean<'a>(
-    word: &str,
-    candidates: impl IntoIterator<Item = &'a str>,
-) -> Option<&'a str> {
-    let last_segment = |name: &str| name.rsplit('/').next().unwrap_or(name).to_owned();
-    candidates
-        .into_iter()
-        .filter(|candidate| *candidate != word)
-        .filter_map(|candidate| {
-            let distance = edit_distance(word, candidate);
-            let typo = distance <= 2 && distance * 3 <= word.chars().count();
-            let moved = last_segment(word) == last_segment(candidate);
-            (typo || moved).then_some((distance, candidate))
-        })
-        .min()
-        .map(|(_, candidate)| candidate)
-}
-
-/// How many single-letter changes (replace, insert, delete, or swap two
-/// neighbours) turn `a` into `b` ("optimal string alignment" distance).
-pub fn edit_distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    // rows[i][j]: distance between the first i letters of `a` and the
-    // first j letters of `b`.
-    let mut rows = vec![vec![0; b.len() + 1]; a.len() + 1];
-    for (i, row) in rows.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in rows[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=a.len() {
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut best = (rows[i - 1][j] + 1)
-                .min(rows[i][j - 1] + 1)
-                .min(rows[i - 1][j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                best = best.min(rows[i - 2][j - 2] + 1);
-            }
-            rows[i][j] = best;
-        }
-    }
-    rows[a.len()][b.len()]
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -313,6 +263,7 @@ mod tests {
             version: String::new(),
             publishers: infos(publishes),
             subscribers: infos(listens),
+            services: vec![],
         }
     }
 
@@ -473,19 +424,5 @@ mod tests {
             &[],
         );
         assert_eq!(check(&[sim(), echo, window]), []);
-    }
-
-    #[test]
-    fn close_names() {
-        let topics = ["/scan", "/odom", "/cmd_vel", "/robot/camera"];
-        assert_eq!(did_you_mean("/scna", topics), Some("/scan"));
-        assert_eq!(did_you_mean("/cmd_vell", topics), Some("/cmd_vel"));
-        assert_eq!(did_you_mean("/camera", topics), Some("/robot/camera"));
-        assert_eq!(did_you_mean("/temperature", topics), None);
-        // Too short to guess.
-        assert_eq!(did_you_mean("/a", ["/b"]), None);
-        assert_eq!(edit_distance("kitten", "sitting"), 3);
-        assert_eq!(edit_distance("scan", "scna"), 1);
-        assert_eq!(edit_distance("", "abc"), 3);
     }
 }

@@ -13,6 +13,7 @@ pub mod live;
 pub mod new;
 pub mod nodes;
 pub mod run;
+pub mod service;
 pub mod sim_node;
 pub mod topic;
 pub mod view;
@@ -74,6 +75,11 @@ enum Command {
         #[command(subcommand)]
         command: TopicCommand,
     },
+    /// See and call the services of the running robot
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
     /// Open the simulator window of a running robot (`kd run` does it)
     #[command(hide = true)]
     View {
@@ -85,6 +91,26 @@ enum Command {
         /// Save a screenshot of the window to this PNG file, then close it.
         #[arg(long, value_name = "PATH", hide = true)]
         screenshot: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceCommand {
+    /// List the services, with their request and answer types and their node
+    List {
+        /// Also show the services of the tools' hidden nodes
+        #[arg(long)]
+        all: bool,
+    },
+    /// Call a service and print its answer, for example: kd service call sim/reset
+    Call {
+        /// Service name, for example `sim/reset`
+        service: String,
+        /// The request in YAML, for example "{value: 21}" (missing fields are 0)
+        request: Option<String>,
+        /// Seconds to wait for the answer
+        #[arg(long, default_value_t = 5.0)]
+        timeout: f64,
     },
 }
 
@@ -210,6 +236,21 @@ fn execute(command: Command) -> Result<i32, CliError> {
             NodeCommand::List { all } => nodes::list(Path::new("."), all),
         },
         Command::Topic { command } => topic_command(command),
+        Command::Service { command } => match command {
+            ServiceCommand::List { all } => service::list(Path::new("."), all),
+            ServiceCommand::Call {
+                service,
+                request,
+                timeout,
+            } => service::call(
+                Path::new("."),
+                &service,
+                &service::CallOptions {
+                    request,
+                    timeout: seconds(timeout).unwrap_or(std::time::Duration::ZERO),
+                },
+            ),
+        },
         Command::View {
             path,
             exit_after,

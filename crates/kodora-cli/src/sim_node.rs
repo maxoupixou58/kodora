@@ -11,14 +11,17 @@
 //! | `/sim/pose`      | `Pose`      | 50 Hz | where the robot really is         |
 //! | `/cmd_vel`       | `Twist`     | in    | speed commands from the nodes     |
 //! | `/cmd_vel/teleop`| `Twist`     | in    | keyboard commands (they win)      |
+//!
+//! It also offers the service `/sim/reset` (`Empty` → `Empty`), which puts
+//! the robot back at the start.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kodora_core::msgs::{LaserScan, Message, Odometry, Pose, Twist};
-use kodora_core::{Inbox, Node, Publisher};
+use kodora_core::msgs::{Empty, LaserScan, Message, Odometry, Pose, Twist};
+use kodora_core::{Inbox, Node, Publisher, Received, Service};
 use kodora_sim::{SimConfig, Simulation};
 
 use crate::config::SimulatorConfig;
@@ -48,6 +51,7 @@ struct Running {
     // The node and the subscribers must stay alive while the thread runs.
     _node: Node,
     _subscribers: Vec<kodora_core::Subscriber>,
+    _reset: Service,
     inbox: Inbox,
     teleop: u64,
     scan: Publisher,
@@ -77,6 +81,7 @@ impl SimNode {
         let inbox = Inbox::new();
         let commands = node.subscriber("cmd_vel", Twist::schema(), &inbox)?;
         let teleop = node.subscriber("cmd_vel/teleop", Twist::schema(), &inbox)?;
+        let reset = node.service("sim/reset", Empty::schema(), Empty::schema(), &inbox)?;
         let running = Running {
             sim,
             scan: node.publisher("scan", LaserScan::schema())?,
@@ -84,6 +89,7 @@ impl SimNode {
             pose: node.publisher("sim/pose", Pose::schema())?,
             teleop: teleop.id(),
             _subscribers: vec![commands, teleop],
+            _reset: reset,
             _node: node,
             inbox,
             prefix,
@@ -153,6 +159,10 @@ impl Running {
 
     fn read_commands(&mut self) {
         while let Some(received) = self.inbox.try_recv() {
+            if received.reply.is_some() {
+                self.reset(received);
+                continue;
+            }
             match received.result {
                 Ok(value) => {
                     if let Some(command) = Twist::from_value(&value) {
@@ -165,6 +175,22 @@ impl Running {
                 }
                 Err(err) => self.say(&format!("error[{}]: {err}", err.code())),
             }
+        }
+    }
+
+    /// Answers `/sim/reset`.
+    fn reset(&mut self, received: Received) {
+        let Some(responder) = received.reply else {
+            return;
+        };
+        if let Err(err) = received.result {
+            responder.fail(&err.to_string());
+            return;
+        }
+        self.sim.reset();
+        self.say("the robot is back at the start (/sim/reset)");
+        if let Err(err) = responder.reply(&Empty.to_value()) {
+            self.say(&format!("error[{}]: {err}", err.code()));
         }
     }
 

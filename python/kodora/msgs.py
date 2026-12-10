@@ -18,7 +18,13 @@ from dataclasses import field
 
 from kodora._msg import msg
 
-__all__ = ["LaserScan", "Odometry", "Pose", "Twist", "Vector3"]
+__all__ = ["Empty", "LaserScan", "Odometry", "Pose", "Twist", "Vector3"]
+
+
+@msg
+class Empty:
+    """A message without fields: the request or the answer of a service that
+    needs nothing (for example ``sim/reset``)."""
 
 
 @msg

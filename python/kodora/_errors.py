@@ -35,13 +35,24 @@ class TypeMismatchError(KodoraError):
     """A publisher and a subscriber use different message types on a topic."""
 
 
+class ServiceError(KodoraError):
+    """A service call failed: unknown service, wrong types, or the service failed."""
+
+
+class ServiceTimeoutError(ServiceError, TimeoutError):
+    """A service did not answer in time."""
+
+
 _CLASSES: dict[str, type[KodoraError]] = {
     "KD01": MessageError,  # invalid message definition
     "KD02": MessageError,  # encoding / decoding
     "KD0301": TopicError,
     "KD0302": TopicError,
     "KD0303": RouterUnreachableError,
+    "KD0305": TopicError,  # invalid service name
     "KD0401": TypeMismatchError,
+    "KD09": ServiceError,
+    "KD0902": ServiceTimeoutError,
 }
 
 

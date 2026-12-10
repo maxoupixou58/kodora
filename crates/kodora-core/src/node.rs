@@ -19,6 +19,7 @@ use crate::graph::{Declared, Presence, Role};
 use crate::meta::Metadata;
 use crate::names::{check_node_name, normalize_topic, topic_key};
 use crate::schema::Schema;
+use crate::service::{Incoming, Responder};
 use crate::signature::parse_signature;
 
 /// Router address used when nothing else is configured.
@@ -193,6 +194,11 @@ impl Node {
         Ok(Tap { _inner: inner })
     }
 
+    /// What this node tells the tools about itself.
+    pub(crate) fn presence(&self) -> &Arc<Presence> {
+        &self.presence
+    }
+
     /// The Zenoh session, for the other modules of this crate.
     pub(crate) fn session(&self) -> &zenoh::Session {
         &self.session
@@ -246,7 +252,7 @@ impl Node {
             .callback(move |sample| {
                 // The inbox may be gone if the node is shutting down: the
                 // message is then simply dropped.
-                let _ = sender.send((id, check.clone(), sample));
+                let _ = sender.send(Delivery::Message(id, check.clone(), sample));
             })
             .wait()?;
         let entry = self
@@ -277,11 +283,11 @@ pub struct Publisher {
     _listed: Listed,
 }
 
-/// A publisher or subscriber listed in its node's description. Dropping it
-/// removes it from the description.
-struct Listed {
-    presence: Arc<Presence>,
-    entry: u64,
+/// A publisher, subscriber or service listed in its node's description.
+/// Dropping it removes it from the description.
+pub(crate) struct Listed {
+    pub(crate) presence: Arc<Presence>,
+    pub(crate) entry: u64,
 }
 
 impl Drop for Listed {
@@ -370,7 +376,8 @@ impl RawMessage {
 // Subscriber and inbox
 // ---------------------------------------------------------------------------
 
-static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
+/// Ids of subscribers and services, unique in the process.
+pub(crate) static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A subscription to one topic. Messages go to the [`Inbox`] given when it
 /// was created. Dropping the subscriber ends the subscription.
@@ -398,20 +405,27 @@ impl Subscriber {
     }
 }
 
-/// A message (or a problem) delivered to an [`Inbox`].
+/// A message, a service request, or a problem, delivered to an [`Inbox`].
 #[derive(Debug)]
 pub struct Received {
-    /// Id of the [`Subscriber`] it was received for.
+    /// Id of the [`Subscriber`] or [`Service`] it was received for.
     pub subscriber: u64,
-    /// The decoded message, or why it could not be used.
+    /// The decoded message or request, or why it could not be used.
     pub result: Result<Value>,
+    /// For a service request: how to answer it.
+    pub reply: Option<Responder>,
 }
 
-type Delivery = (u64, Arc<TopicCheck>, Sample);
+/// What subscribers and services put in an inbox.
+pub(crate) enum Delivery {
+    Message(u64, Arc<TopicCheck>, Sample),
+    Request(u64, Incoming),
+}
 
-/// Collects the messages of one or more subscribers, in arrival order.
+/// Collects the messages of one or more subscribers (and the requests of
+/// services), in arrival order.
 pub struct Inbox {
-    sender: mpsc::Sender<Delivery>,
+    pub(crate) sender: mpsc::Sender<Delivery>,
     // `Receiver` cannot be shared between threads; the mutex makes `Inbox`
     // shareable (needed by the Python bindings).
     receiver: Mutex<mpsc::Receiver<Delivery>>,
@@ -446,9 +460,24 @@ impl Inbox {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let (subscriber, topic, sample) = receiver.recv_timeout(remaining).ok()?;
-            if let Some(result) = topic.check(&sample) {
-                return Some(Received { subscriber, result });
+            match receiver.recv_timeout(remaining).ok()? {
+                Delivery::Message(subscriber, topic, sample) => {
+                    if let Some(result) = topic.check(&sample) {
+                        return Some(Received {
+                            subscriber,
+                            result,
+                            reply: None,
+                        });
+                    }
+                }
+                Delivery::Request(service, incoming) => {
+                    let (result, responder) = incoming.open();
+                    return Some(Received {
+                        subscriber: service,
+                        result,
+                        reply: Some(responder),
+                    });
+                }
             }
         }
     }
@@ -460,7 +489,7 @@ impl Inbox {
 }
 
 /// What a subscriber needs to check incoming samples.
-struct TopicCheck {
+pub(crate) struct TopicCheck {
     topic: String,
     schema: Arc<Schema>,
     /// Publishers already reported for a type mismatch (node name and

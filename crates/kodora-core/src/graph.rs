@@ -59,6 +59,9 @@ pub struct NodeInfo {
     pub publishers: Vec<TopicInfo>,
     #[serde(default)]
     pub subscribers: Vec<TopicInfo>,
+    /// Services the node answers.
+    #[serde(default)]
+    pub services: Vec<ServiceInfo>,
 }
 
 impl NodeInfo {
@@ -94,6 +97,36 @@ impl TopicInfo {
     /// Fingerprint of the message type, as in [`Schema::fingerprint`].
     pub fn fingerprint(&self) -> u64 {
         fnv1a_64(self.signature.as_bytes())
+    }
+}
+
+/// A service offered by a node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceInfo {
+    /// Normalized service name, for example `/sim/reset`.
+    pub name: String,
+    /// What the service expects.
+    pub request: TypeInfo,
+    /// What the service answers.
+    pub response: TypeInfo,
+}
+
+/// A message type, as published in a description.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TypeInfo {
+    /// Message type name, for example `Empty`.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// Full signature of the message type (see [`Schema::full_signature`]).
+    pub signature: String,
+}
+
+impl TypeInfo {
+    pub(crate) fn new(schema: &Schema) -> Self {
+        Self {
+            type_name: schema.name().to_owned(),
+            signature: schema.full_signature(),
+        }
     }
 }
 
@@ -177,6 +210,7 @@ struct PresenceState {
     /// Publishers and subscribers, each with an entry number so it can be
     /// removed when dropped.
     entries: Vec<(u64, Role, TopicInfo)>,
+    services: Vec<(u64, ServiceInfo)>,
     next_entry: u64,
 }
 
@@ -204,8 +238,10 @@ impl Presence {
                     version: crate::VERSION.to_owned(),
                     publishers: Vec::new(),
                     subscribers: Vec::new(),
+                    services: Vec::new(),
                 },
                 entries: Vec::new(),
+                services: Vec::new(),
                 next_entry: 0,
             }),
         });
@@ -253,11 +289,34 @@ impl Presence {
         entry
     }
 
-    /// Forgets a publisher or subscriber that was dropped.
-    pub(crate) fn remove(&self, entry: u64) {
+    /// Records a new service; returns its entry number.
+    pub(crate) fn add_service(&self, info: ServiceInfo) -> u64 {
+        let entry = {
+            let mut state = self.lock();
+            let entry = state.next_entry;
+            state.next_entry += 1;
+            state.services.push((entry, info));
+            entry
+        };
+        self.announce();
+        entry
+    }
+
+    /// Whether this node offers the service `name` (normalized).
+    pub(crate) fn offers(&self, name: &str) -> bool {
         self.lock()
-            .entries
-            .retain(|(number, _, _)| *number != entry);
+            .services
+            .iter()
+            .any(|(_, info)| info.name == name)
+    }
+
+    /// Forgets a publisher, subscriber or service that was dropped.
+    pub(crate) fn remove(&self, entry: u64) {
+        {
+            let mut state = self.lock();
+            state.entries.retain(|(number, _, _)| *number != entry);
+            state.services.retain(|(number, _)| *number != entry);
+        }
         self.announce();
     }
 
@@ -277,6 +336,7 @@ impl Presence {
                     Role::Subscriber => info.subscribers.push(topic.clone()),
                 }
             }
+            info.services = state.services.iter().map(|(_, s)| s.clone()).collect();
             info
         };
         // Serializing plain strings and numbers cannot fail.
@@ -474,11 +534,20 @@ fn store_info(state: &Mutex<GraphState>, sample: &Sample) {
 
 /// Asks the nodes matching `key` for their description.
 fn fetch_infos(session: &zenoh::Session, key: &str, state: &Mutex<GraphState>) {
+    fetch_infos_within(session, key, state, QUERY_TIMEOUT);
+}
+
+fn fetch_infos_within(
+    session: &zenoh::Session,
+    key: &str,
+    state: &Mutex<GraphState>,
+    timeout: Duration,
+) {
     let Ok(replies) = session
         .get(key)
         .target(QueryTarget::All)
         .consolidation(ConsolidationMode::None)
-        .timeout(QUERY_TIMEOUT)
+        .timeout(timeout)
         .wait()
     else {
         return;
@@ -488,6 +557,16 @@ fn fetch_infos(session: &zenoh::Session, key: &str, state: &Mutex<GraphState>) {
             store_info(state, sample);
         }
     }
+}
+
+/// Asks every running node for its description, waiting at most `timeout`.
+pub(crate) fn describe_all(session: &zenoh::Session, timeout: Duration) -> Vec<NodeInfo> {
+    let state = Mutex::new(GraphState::default());
+    fetch_infos_within(session, "kd/@info/*/*", &state, timeout);
+    let state = state
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.infos.into_values().collect()
 }
 
 fn lock(state: &Mutex<GraphState>) -> MutexGuard<'_, GraphState> {
@@ -521,6 +600,7 @@ mod tests {
                 .iter()
                 .map(|(topic, schema)| TopicInfo::new(topic, schema))
                 .collect(),
+            services: Vec::new(),
         }
     }
 

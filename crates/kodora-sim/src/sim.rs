@@ -145,6 +145,21 @@ impl Simulation {
         self.collisions
     }
 
+    /// Puts the robot back at the world's start, stopped, with its odometry
+    /// and its bump count reset. Simulated time goes on.
+    pub fn reset(&mut self) {
+        let (start, yaw) = (self.world.start, self.world.start_yaw);
+        self.position = start;
+        self.yaw = yaw;
+        self.odom_position = start;
+        self.odom_yaw = yaw;
+        self.odom_speed = (0.0, 0.0);
+        self.command = None;
+        self.teleop = None;
+        self.touching = false;
+        self.collisions = 0;
+    }
+
     /// A speed command from a node (`/cmd_vel`).
     pub fn set_command(&mut self, command: Twist) {
         self.command = Some((command, self.time));
@@ -292,6 +307,22 @@ mod tests {
         drive(&mut sim, Twist::drive(-0.5, 0.0), 1.0);
         drive(&mut sim, Twist::drive(0.5, 0.0), 2.0);
         assert_eq!(sim.collisions(), 2);
+    }
+
+    #[test]
+    fn reset_puts_the_robot_back_at_the_start() {
+        let mut world = World::empty(4.0, 4.0);
+        world.start = Point::new(1.0, 2.0);
+        let mut sim = sim_in(world, exact());
+        drive(&mut sim, Twist::drive(0.5, 0.3), 10.0);
+        assert!(sim.collisions() > 0);
+        sim.reset();
+        assert_eq!(sim.pose(), Pose::planar(1.0, 2.0, 0.0));
+        assert_eq!(sim.odometry().pose, Pose::planar(1.0, 2.0, 0.0));
+        assert_eq!(sim.collisions(), 0);
+        // The last command is forgotten: the robot stays still.
+        sim.step(0.1);
+        assert_eq!(sim.pose(), Pose::planar(1.0, 2.0, 0.0));
     }
 
     #[test]

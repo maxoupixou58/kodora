@@ -7,13 +7,16 @@ import json
 import os
 import sys
 import time
+import traceback
 import typing
 from collections.abc import Callable
-from typing import Any, Generic, TypeVar
+from dataclasses import dataclass
+from typing import Any, Generic, TypeVar, overload
 
 from kodora import _core
 from kodora._errors import KodoraError
 from kodora._msg import schema_of
+from kodora.msgs import Empty
 
 M = TypeVar("M")
 F = TypeVar("F", bound=Callable[..., Any])
@@ -21,6 +24,9 @@ F = TypeVar("F", bound=Callable[..., Any])
 # Longest time spent waiting for messages without returning to Python, so
 # Ctrl+C is handled quickly.
 _MAX_WAIT = 0.1
+
+# How long `Node.call` waits for an answer by default, in seconds.
+_CALL_TIMEOUT = 2.0
 
 
 class Publisher(Generic[M]):
@@ -49,6 +55,12 @@ class _Timer:
         self.next_time = time.monotonic() + period
 
 
+@dataclass
+class _Service:
+    callback: Callable[..., Any]
+    takes_request: bool
+
+
 class Node:
     """A program of your robot.
 
@@ -74,6 +86,7 @@ class Node:
         self._core = _core.Node(name, endpoint or _core.default_endpoint(), _program())
         self.params: dict[str, Any] = json.loads(os.environ.get("KODORA_PARAMS") or "{}")
         self._callbacks: dict[int, Callable[[Any], Any]] = {}
+        self._services: dict[int, _Service] = {}
         self._timers: list[_Timer] = []
         self._running = False
 
@@ -114,6 +127,65 @@ class Node:
 
         return decorator
 
+    # -- services -------------------------------------------------------------
+
+    def service(self, name: str) -> Callable[[F], F]:
+        """Decorator: answers the service ``name`` with the function.
+
+        The request and answer types come from the annotations::
+
+            @node.service("double")
+            def double(request: Number) -> Number:
+                return Number(value=request.value * 2)
+
+        A function without parameter takes no request (``Empty``); one
+        without return annotation answers ``Empty``. If the function raises
+        an exception, the caller gets it as an error and the node keeps
+        running.
+        """
+
+        def decorator(callback: F) -> F:
+            request, response, takes_request = _service_types(callback, name)
+            service = self._core.serve(name, schema_of(request), schema_of(response))
+            self._services[service] = _Service(callback, takes_request)
+            return callback
+
+        return decorator
+
+    @overload
+    def call(self, service: str, request: Any = None, *, timeout: float = ...) -> Empty: ...
+
+    @overload
+    def call(
+        self, service: str, request: Any = None, *, returns: type[M], timeout: float = ...
+    ) -> M: ...
+
+    def call(
+        self,
+        service: str,
+        request: Any = None,
+        *,
+        returns: type[Any] = Empty,
+        timeout: float = _CALL_TIMEOUT,
+    ) -> Any:
+        """Calls ``service`` (offered by another node) and returns its answer.
+
+        ::
+
+            result = node.call("double", Number(value=21), returns=Number)
+            node.call("sim/reset")  # no request, no answer
+
+        Waits up to ``timeout`` seconds, also for a node that is starting.
+        Raises :class:`ServiceError` when nobody offers the service, the types
+        differ or the service fails, and :class:`ServiceTimeoutError` when it
+        does not answer in time.
+        """
+        if request is None:
+            request = Empty()
+        return self._core.call(
+            service, schema_of(type(request)), request, schema_of(returns), timeout
+        )
+
     # -- timers ---------------------------------------------------------------
 
     def every(self, seconds: float) -> Callable[[F], F]:
@@ -145,13 +217,36 @@ class Node:
         received = self._core.recv(timeout)
         if received is None:
             return
-        subscription, message, error = received
+        subscription, message, error, responder = received
+        if responder is not None:
+            self._answer(subscription, message, error, responder)
+            return
         if error is not None:
             _report(self.name, error)
             return
         callback = self._callbacks.get(subscription)
         if callback is not None:
             callback(message)
+
+    def _answer(
+        self, service_id: int, request: Any, error: BaseException | None, responder: Any
+    ) -> None:
+        service = self._services.get(service_id)
+        if error is not None or service is None:
+            if error is not None:
+                _report(self.name, error)
+            responder.fail(str(error) if error is not None else "the service was withdrawn")
+            return
+        try:
+            answer = service.callback(request) if service.takes_request else service.callback()
+            responder.reply(Empty() if answer is None else answer)
+        except Exception as exc:  # noqa: BLE001 - reported to the caller, the node goes on
+            print(
+                f"error in service `{responder.service}` of node `{self.name}`:",
+                file=sys.stderr,
+            )
+            traceback.print_exc()
+            responder.fail(f"{type(exc).__name__}: {exc}")
 
     def spin(self) -> None:
         """Runs the node until Ctrl+C (or until :meth:`stop` is called)."""
@@ -189,6 +284,28 @@ def _message_type_of(callback: Callable[..., Any], topic: str) -> type:
             f"    def {getattr(callback, '__name__', 'callback')}(message: MyMessage): ...\n"
         )
     return hints[params[0].name]
+
+
+def _service_types(callback: Callable[..., Any], name: str) -> tuple[type, type, bool]:
+    """Request type, answer type, and whether ``callback`` takes the request."""
+    params = list(inspect.signature(callback).parameters.values())
+    hints = typing.get_type_hints(callback)
+    if not params:
+        request: type = Empty
+    elif params[0].name in hints:
+        request = hints[params[0].name]
+    else:
+        function = getattr(callback, "__name__", "callback")
+        raise TypeError(
+            f"cannot tell which request type `{function}` takes for the service `{name}`. "
+            "Annotate its parameter, for example:\n\n"
+            f'    @node.service("{name}")\n'
+            f"    def {function}(request: MyRequest) -> MyAnswer: ...\n"
+        )
+    response = hints.get("return")
+    if response is None or response is type(None):
+        response = Empty
+    return request, response, bool(params)
 
 
 def _report(node: str, error: BaseException) -> None:

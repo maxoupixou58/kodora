@@ -6,9 +6,9 @@ import pytest
 
 from kodora import _core
 from kodora._msg import schema_of
-from kodora.msgs import LaserScan, Odometry, Pose, Twist, Vector3
+from kodora.msgs import Empty, LaserScan, Odometry, Pose, Twist, Vector3
 
-STANDARD = [Vector3, Twist, Pose, Odometry, LaserScan]
+STANDARD = [Empty, Vector3, Twist, Pose, Odometry, LaserScan]
 
 
 def test_python_and_rust_define_the_same_messages() -> None:
