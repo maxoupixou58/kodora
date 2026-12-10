@@ -19,7 +19,12 @@ question: **does it keep the first five minutes simple?**
 crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
                      codec.rs (CDR encoding), node.rs (Router, Node, Publisher,
                      Subscriber, Inbox over Zenoh), msgs.rs (standard messages),
-                     names.rs, meta.rs, error.rs
+                     graph.rs (nodes describe themselves; Graph follows them),
+                     signature.rs (a type from its signature), text.rs (values
+                     as YAML), service.rs, param.rs, data.rs (data offered on
+                     request), log.rs, diagnose.rs (KD11xx warnings),
+                     discovery.rs (robots of the network), names.rs, meta.rs,
+                     error.rs
 crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      and PNG worlds), sim.rs (kinematics, collisions,
                      odometry), lidar.rs, geometry.rs, rng.rs
@@ -28,14 +33,19 @@ crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
                      + panel.rs (a node's parameters and services),
                      topics_tab.rs + watch.rs (rates), logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: config.rs (robot.yaml), new.rs
-                     (+ templates/), run.rs, sim_node.rs (simulator thread of
-                     `kd run`), view.rs (`kd view`), live.rs (finding the
-                     running robot, `--robot`), robots.rs, doctor.rs, error.rs
+                     (+ templates/), run.rs (+ children.rs, interrupt.rs),
+                     sim_node.rs (simulator thread of `kd run`), view.rs
+                     (`kd view`), live.rs (finding the running robot,
+                     `--robot`), nodes.rs, topic.rs, service.rs, param.rs,
+                     robots.rs (the `kd` commands of the same names),
+                     diagnose.rs, doctor.rs, error.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
-python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py),
-                     standard messages (msgs.py), exceptions (_errors.py)
-tests/python         pytest: API tests and end-to-end `kd new` + `kd run`
+python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py:
+                     topics, timers, services, parameters), standard messages
+                     (msgs.py), exceptions (_errors.py)
+tests/python         pytest: API tests, and end to end `kd new`, `kd run`, the
+                     commands, the window (screenshots) and the network
 ```
 
 Key decisions:
@@ -67,6 +77,16 @@ Key decisions:
   and take priority over `/cmd_vel`.
 - `node.spin()` handles timers and messages one at a time on the Python
   thread; waits release the GIL and return every 100 ms so Ctrl+C works.
+- Internal Zenoh keys start with `kd/@` (a `@` segment is never matched by
+  `kd/**`, so they never mix with topics): `kd/@node/<name>/<id>` (liveliness:
+  the node runs), `kd/@info/<name>/<id>` (its description, JSON),
+  `kd/@param/<name>/<id>`, `kd/@srv/<service>`, `kd/@log` and `kd/@logs`
+  (output of the nodes, published by `kd run`), `kd/@robot` (`kd run`'s
+  RobotInfo), `kd/@sim/world`. Descriptions in JSON tolerate unknown and
+  missing fields, so tools and nodes of different versions get along.
+- Tools (CLI commands, the window) connect as hidden nodes: names starting
+  with `_` (`_run`, `_view`, `_kd_<command>_<pid>`) are left out of lists
+  unless `--all`.
 
 ## Commands
 

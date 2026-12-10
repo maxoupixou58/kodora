@@ -132,7 +132,8 @@ offers it). Kodora differentiates on:
 
 - **Installation and onboarding**: one command, five minutes, Windows first.
 - **A single CLI** with `doctor` and readable errors.
-- **Built-in 2D simulator and web debug UI**, no extra install.
+- **Built-in 2D simulator and debug window** (a native application, not the
+  browser), no extra install.
 - **Visual programming**: a node graph (like Blender's node editor) where each
   node's behaviour can be written in blocks (like Scratch), generating Python.
 - **ROS 2 interoperability**, so learners and teams keep access to Nav2,

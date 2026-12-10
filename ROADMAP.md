@@ -40,11 +40,13 @@ Scope:
 from install to two nodes exchanging messages in **under 5 minutes**,
 following a README of fewer than 10 commands.
 
-Not in v0.1: simulator, web UI, services, ROS 2, macOS, multiple machines.
+Not in v0.1: simulator, debug window, services, ROS 2, macOS, multiple machines.
 
 ---
 
 ## v0.2 — "My first robot" (2D simulation)
+
+**Status: done** (tested on a Windows PC).
 
 - Built-in 2D simulator in Rust: differential-drive robot with simple
   kinematics, 360° lidar, odometry that drifts, light noise (can be turned
@@ -66,15 +68,35 @@ student can write an obstacle-avoidance node in Python in under an hour.
 
 ## v0.3 — Introspection and debugging
 
-- Services (request/response) and parameters (read, set at runtime).
-- CLI: `kodora topic list | echo | pub | hz`, `kodora node list`,
-  `kodora service call`.
-- Web debug UI: live node graph (read only), topic inspector, logs.
-- Automatic QoS negotiation with explicit warnings when settings conflict.
-- Multiple machines on the same network (two PCs, or a PC and a Raspberry Pi).
+**Status: in progress**: everything below is built; the end-of-milestone
+tests on a Windows PC and on two computers remain.
+
+- Every node describes itself on the network: what it publishes and listens
+  to (with the types), its services and its parameters. The tools read these
+  descriptions; nothing is central but the router.
+- CLI: `kd node list`, `kd topic list | echo | hz | pub` (any message is
+  decoded without the node's code; `pub` takes the type from the nodes using
+  the topic), `kd service list | call`, `kd param list | get | set`.
+- Services (request/response, with a timeout) and parameters changed while
+  the robot runs: `@node.service`, `node.call`, `node.param`,
+  `@node.on_param`.
+- Diagnosis: `kd run` warns about a topic nobody publishes (with "did you
+  mean"), types that differ on a topic, and two nodes with the same name;
+  `kd doctor` adds a report of the running robot.
+- Debug window (`kd view`, a native application, opened by `kd run` for every
+  project): Graph (nodes, topics and problems; click a node to change its
+  parameters and call its services), Topics (types, rates, live messages),
+  Logs (the output of every node, filtered), Robot (the simulator, when there
+  is one).
+- Several computers on the same network: `kd run --network`, `kd robots`,
+  `--robot NAME|ADDRESS`. Robots on the same network stay separate.
+
+Moved out: QoS negotiation to v0.4 (it matters with ROS 2); running the nodes
+of a PC on a robot of the network (`kd run --join`) to v0.6, with real
+hardware; an access key for robots visible on the network to "Later".
 
 **Done when**: every common "why don't my nodes talk?" situation produces an
-explicit message, and the web UI shows the whole running system.
+explicit message, and the debug window shows the whole running system.
 
 ---
 
@@ -87,6 +109,8 @@ explicit message, and the web UI shows the whole running system.
   VISION.md §6).
 - Example: a Kodora robot in the 2D simulator driven by ROS 2 Nav2 (running
   in Docker or WSL2).
+- QoS: map Kodora's behavior to ROS 2 QoS profiles, with explicit warnings
+  when settings conflict (moved from v0.3).
 
 **Done when**: the Nav2 example works from a Kodora project, documented step
 by step.
@@ -95,8 +119,8 @@ by step.
 
 ## v0.5 — Visual programming
 
-- Node editor in the web UI (in the spirit of Blender's node editor): create,
-  connect and configure nodes; edits `robot.yaml`.
+- Node editor in the debug window (in the spirit of Blender's node editor):
+  create, connect and configure nodes; edits `robot.yaml`.
 - Block programming inside a node (in the spirit of Scratch, based on
   Blockly), generating readable Python.
 - Round trip: generated code can be opened and edited as Python.
@@ -113,6 +137,8 @@ any code, then opens the generated Python and understands it.
 - Same project runs in simulation or on the robot: `kodora run --target sim`
   / `--target robot`.
 - Coordinate frames and transforms (a simple, explicit alternative to TF).
+- Run nodes of a PC on a robot of the network (`kd run --join rover`), for
+  heavy computations (moved from v0.3).
 
 **Done when**: the v0.2 obstacle-avoidance node runs unchanged on a real
 Raspberry Pi robot.
@@ -122,7 +148,8 @@ Raspberry Pi robot.
 ## Later (unordered, re-evaluated after v0.6)
 
 - macOS support in CI and installers.
-- Recording and replay (bag-like), with playback in the web UI.
+- Recording and replay (bag-like), with playback in the debug window.
+- An access key for robots visible on the network (`kd run --network`).
 - Bridge to a 3D simulator (Gazebo, Webots or MuJoCo).
 - Node lifecycle (managed start/stop), for teams that need it.
 - Rust user API polished and documented, including messages as Rust

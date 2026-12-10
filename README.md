@@ -4,9 +4,9 @@
 obstacles in a few minutes, on Windows and Linux. Write your nodes in Python;
 no ROS install, no build step, no workspace to source.
 
-> **Status: pre-alpha (v0.2 in progress).** Python nodes, publish/subscribe
-> and the 2D simulator with its window work. Debugging tools and ROS 2
-> interoperability come next: see the [roadmap](ROADMAP.md) and the
+> **Status: pre-alpha (v0.3 in progress).** Python nodes, publish/subscribe,
+> the 2D simulator, the debug window and the debugging commands work. ROS 2
+> interoperability comes next: see the [roadmap](ROADMAP.md) and the
 > [vision](VISION.md).
 
 ## Quick start
@@ -83,16 +83,16 @@ from kodora.msgs import LaserScan, Twist
 
 node = Node("avoid")
 cmd = node.publisher("cmd_vel", Twist)
-speed = node.params.get("speed", 0.3)
-safe_distance = node.params.get("safe_distance", 0.5)
+node.param("speed", 0.3)          # set in robot.yaml, can change while it runs
+node.param("safe_distance", 0.5)
 
 @node.subscribe("scan")
 def on_scan(scan: LaserScan) -> None:
     front = min(scan.ranges_between(-0.5, 0.5))  # in front, ±30° (radians)
-    if front < safe_distance:
+    if front < node.params["safe_distance"]:
         cmd.publish(Twist.drive(0.0, 1.0))       # turn left on the spot
     else:
-        cmd.publish(Twist.drive(speed, 0.0))     # go straight
+        cmd.publish(Twist.drive(node.params["speed"], 0.0))  # go straight
 
 node.spin()
 ```
@@ -106,7 +106,7 @@ The simulated robot uses the usual ROS topic names:
 | `odom`     | `Odometry`  | where the wheels say the robot is (it drifts, as on a real robot) |
 | `sim/pose` | `Pose`      | where the robot really is (only in the simulator)                 |
 
-In the window, the arrow keys (or WASD, ZQSD) drive the robot: the keyboard
+In the Robot tab of the window, the arrow keys (or WASD, ZQSD) drive the robot: the keyboard
 takes over from the nodes while a key is pressed. Drag to move the view,
 scroll to zoom, double-click to see the whole world. Closing the window stops
 everything. The robot stops by itself if it receives no command for half a
@@ -185,6 +185,84 @@ node.spin()
 Message fields can be `bool`, `int`, `float`, `str`, `bytes`, `list[...]`,
 other `@msg` classes, or sized numbers such as `kodora.i32` and `kodora.f32`.
 
+## Debugging
+
+`kd run` opens a window for every project, even without a simulator. Its tabs
+show the whole running system:
+
+- **Graph**: the nodes and the topics they publish and listen to. Click a
+  node to change its parameters while the robot runs, or to call its
+  services (such as `/sim/reset`, which puts the robot back at its start).
+- **Topics**: the type and rate of each topic; click one to see its latest
+  message, updated live.
+- **Logs**: the output of every node, filtered by node, by text, or to show
+  only the problems.
+- **Robot**: the simulator, when there is one.
+
+![The Graph tab: the simulator and the avoid node with their topics, and the panel of the avoid node with its parameters](docs/images/debug-window.png)
+
+The same from a second terminal, in the project folder, while `kd run` runs:
+
+```console
+> kd node list
+NODE   PROGRAM         PUBLISHES              LISTENS TO                SERVICES
+avoid  nodes/avoid.py  /cmd_vel               /scan                     -
+sim    simulator       /scan /odom /sim/pose  /cmd_vel /cmd_vel/teleop  /sim/reset
+> kd topic echo odom                      # any message, decoded and readable
+> kd topic hz scan                        # messages per second
+> kd topic pub cmd_vel "{linear: {x: 0.2}}"   # the type comes from the nodes
+> kd param set avoid.speed 0.5            # the robot speeds up, robot.yaml is unchanged
+> kd service call sim/reset
+```
+
+`kd run` also tells you when nodes do not talk to each other, for example
+after a typo in a topic name:
+
+```text
+warning[KD1101]: node `avoid` listens to /scna, but nobody publishes it
+  did you mean /scan? (published by `sim`)
+```
+
+`kd doctor`, while the robot runs, adds a report of its nodes, topics and
+problems.
+
+Nodes can offer services and react to parameter changes:
+
+```python
+@msg
+class Number:
+    value: float
+
+@node.service("double")
+def double(request: Number) -> Number:
+    return Number(value=request.value * 2)
+
+result = node.call("double", Number(value=21), returns=Number)  # from another node
+
+@node.on_param("speed")
+def speed_changed(value: float) -> None:
+    print(f"new speed: {value}")
+```
+
+### Several computers
+
+To look at a robot from another computer of the same network (a Raspberry Pi
+and a PC, two PCs), start it with `kd run --network` (or `network: true` in
+`robot.yaml`). Then, on the other computer:
+
+```console
+> kd robots
+ROBOT  ADDRESS       VERSION       NODES                  COMPUTER
+rover  192.168.1.20  kodora 0.3.0  1 node(s) + simulator  raspberrypi
+> kd view --robot rover                   # the same window, from afar
+> kd topic echo scan --robot rover        # --robot works with every command
+```
+
+Anyone on the network can then see and control the robot: use `--network` on
+networks you trust. If `kd robots` finds nothing (some school Wi-Fi networks
+block discovery), use the address that `kd run --network` prints:
+`--robot 192.168.1.20`.
+
 ## Commands
 
 | Command | What it does |
@@ -193,7 +271,17 @@ other `@msg` classes, or sized numbers such as `kodora.i32` and `kodora.f32`.
 | `kd new <name> --template mobile-robot` | Create a simulated robot that avoids obstacles |
 | `kd run` | Start the simulator, its window and every node of `robot.yaml` (Ctrl+C to stop) |
 | `kd run --headless` | The same, without the window (Raspberry Pi, server) |
+| `kd run --network` | Also make the robot visible from the other computers of the network |
 | `kd doctor` | Check your setup and explain how to fix problems |
+| `kd node list` | The running nodes, with what they publish and listen to |
+| `kd topic list \| echo \| hz \| pub` | See, measure and send the messages of a topic |
+| `kd service list \| call` | See and call the services |
+| `kd param list \| get \| set` | See and change the parameters while the robot runs |
+| `kd view` | Open the window of a running robot |
+| `kd robots` | The robots of the local network (started with `--network`) |
+
+Commands that look at a running robot use the one `kd run` runs in the
+current project, or another one with `--robot NAME` (or its address).
 
 `kd` is a short alias of `kodora`.
 
@@ -220,7 +308,10 @@ same order, same types).
   robot.
 - Nodes talk through [Zenoh](https://zenoh.io). `kd run` starts a router that
   only listens on `127.0.0.1`: nothing is exposed to your network and no
-  firewall prompt appears.
+  firewall prompt appears, unless you ask for `--network`.
+- Every node describes itself (topics with their types, services,
+  parameters): the commands and the window read these descriptions, so a
+  robot on another computer is debugged like a local one.
 - Messages are encoded in CDR, the ROS 2 wire format, to prepare direct ROS 2
   interoperability.
 
