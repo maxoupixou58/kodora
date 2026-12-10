@@ -147,33 +147,34 @@ def test_kd_run_opens_and_closes_the_window(tmp_path: Path) -> None:
 @needs_screen
 def test_window_screenshot(tmp_path: Path) -> None:
     robot = project(tmp_path)
+    # kd run must stop by itself: if it were killed, its nodes would keep
+    # running (and, on Windows, keep its output open, so reading it would
+    # never end).
     run = subprocess.Popen(
         [sys.executable, "-m", "kodora", "run", "--python", sys.executable]
-        + ["--exit-after", "20", "--headless"],
+        + ["--exit-after", "15", "--headless"],
         cwd=robot,
         stdout=subprocess.PIPE,
         text=True,
         encoding="utf-8",
     )
-    try:
-        assert run.stdout is not None
-        header = run.stdout.readline()
-        endpoint = re.search(r"router (\S+)", header)
-        assert endpoint, header
-        shot = tmp_path / "shot.png"
-        result = kd(
-            "view",
-            "--screenshot",
-            str(shot),
-            "--exit-after",
-            "3",
-            cwd=robot,
-            env={"KODORA_ENDPOINT": endpoint.group(1)},
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-    finally:
-        run.kill()
-        run.communicate()
+    assert run.stdout is not None
+    header = run.stdout.readline()
+    endpoint = re.search(r"router (\S+)", header)
+    assert endpoint, header
+    shot = tmp_path / "shot.png"
+    result = kd(
+        "view",
+        "--screenshot",
+        str(shot),
+        "--exit-after",
+        "3",
+        cwd=robot,
+        env={"KODORA_ENDPOINT": endpoint.group(1)},
+    )
+    out, _ = run.communicate(timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert run.returncode == 0, header + out
     data = shot.read_bytes()
     assert data.startswith(b"\x89PNG\r\n\x1a\n")
     width = int.from_bytes(data[16:20], "big")
