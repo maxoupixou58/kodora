@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, FontId, Key, Painter, Pos2, Rect, Sense, Shape, Stroke,
-    TextureHandle, TextureOptions, Vec2,
+    self, Color32, ColorImage, Key, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle,
+    TextureOptions, Vec2,
 };
 use kodora_core::msgs::{Pose, Twist};
 use kodora_sim::geometry::Point;
@@ -240,8 +240,29 @@ impl ViewerApp {
                 draw_robot(&painter, &view, &start, radius, Some(OBSTACLE), MUTED);
             }
         }
-        draw_scale(&painter, &view, screen);
-        draw_legend(&painter, screen);
+    }
+
+    /// The scale bar and the legend.
+    fn footer(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            // The view of the previous frame: the next frame follows at once
+            // when it changes.
+            if let Some(view) = &self.view {
+                scale_bar(ui, view);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Right to left: the last entry comes first.
+                for (color, label) in [
+                    (LIDAR, "lidar"),
+                    (ODOMETRY, "odometry (where the wheels say it is)"),
+                    (ROBOT, "robot"),
+                ] {
+                    ui.colored_label(MUTED, label);
+                    ui.colored_label(color, "●");
+                    ui.add_space(8.0);
+                }
+            });
+        });
     }
 }
 
@@ -252,6 +273,8 @@ impl eframe::App for ViewerApp {
         self.automation(&ctx);
         let latest = self.link.latest();
         egui::Panel::top("status").show(ui, |ui| self.status_bar(ui, &latest));
+        // Below the world, so that it never hides any of it.
+        egui::Panel::bottom("legend").show(ui, |ui| self.footer(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.scene(ui, &latest));
     }
 }
@@ -312,62 +335,21 @@ fn draw_scan(painter: &Painter, view: &View, pose: &Pose, scan: &kodora_core::ms
 }
 
 /// A "1 m" bar in the bottom-left corner.
-fn draw_scale(painter: &Painter, view: &View, screen: Rect) {
+/// A bar of a round length (0.1 m, 0.2 m, 0.5 m, 1 m...), at least 60
+/// pixels long, and its length.
+fn scale_bar(ui: &mut egui::Ui, view: &View) {
     let meters = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0]
         .into_iter()
         .find(|m| view.length(*m) >= 60.0)
         .unwrap_or(10.0);
-    let left = screen.left_bottom() + Vec2::new(24.0, -20.0);
-    let right = left + Vec2::new(view.length(meters), 0.0);
-    // Behind the bar and its label, so that the world does not hide them.
-    let area = Rect::from_min_max(left - Vec2::new(0.0, 26.0), right);
-    draw_overlay_background(painter, area);
+    let length = view.length(meters);
+    let (response, painter) = ui.allocate_painter(Vec2::new(length, 12.0), Sense::hover());
+    let rect = response.rect;
     let stroke = Stroke::new(2.0, MUTED);
-    painter.line_segment([left, right], stroke);
-    painter.line_segment([left, left - Vec2::new(0.0, 6.0)], stroke);
-    painter.line_segment([right, right - Vec2::new(0.0, 6.0)], stroke);
-    painter.text(
-        left - Vec2::new(0.0, 10.0),
-        Align2::LEFT_BOTTOM,
-        format!("{meters} m"),
-        FontId::proportional(13.0),
-        MUTED,
-    );
-}
-
-fn draw_legend(painter: &Painter, screen: Rect) {
-    const ROW: f32 = 20.0;
-    const DOT_SPACE: f32 = 16.0;
-    let font = FontId::proportional(13.0);
-    let entries = [
-        (ROBOT, "robot"),
-        (ODOMETRY, "odometry (where the wheels say it is)"),
-        (LIDAR, "lidar"),
-    ];
-    // Measure the labels first: the background goes behind them.
-    let labels: Vec<_> = entries
-        .iter()
-        .map(|(_, label)| painter.layout_no_wrap((*label).to_owned(), font.clone(), MUTED))
-        .collect();
-    let width = labels
-        .iter()
-        .map(|label| label.size().x)
-        .fold(0.0, f32::max)
-        + DOT_SPACE;
-    let size = Vec2::new(width, ROW * entries.len() as f32);
-    let area = Rect::from_min_size(screen.right_bottom() - Vec2::splat(20.0) - size, size);
-    draw_overlay_background(painter, area);
-    for (i, ((color, _), label)) in entries.iter().zip(labels).enumerate() {
-        let middle = area.top() + ROW * (i as f32 + 0.5);
-        painter.circle_filled(Pos2::new(area.left() + 4.0, middle), 4.0, *color);
-        let corner = Pos2::new(area.left() + DOT_SPACE, middle - label.size().y / 2.0);
-        painter.galley(corner, label, MUTED);
-    }
-}
-
-/// A dark, slightly transparent box behind text drawn over the world.
-fn draw_overlay_background(painter: &Painter, area: Rect) {
-    painter.rect_filled(area.expand(8.0), 6.0, BACKGROUND.gamma_multiply(0.85));
+    painter.line_segment([rect.left_bottom(), rect.right_bottom()], stroke);
+    painter.line_segment([rect.left_bottom(), rect.left_top()], stroke);
+    painter.line_segment([rect.right_bottom(), rect.right_top()], stroke);
+    ui.colored_label(MUTED, format!("{meters} m"));
 }
 
 /// The map image as a texture: obstacles opaque, free space transparent.
