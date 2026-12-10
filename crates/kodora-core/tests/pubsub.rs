@@ -55,6 +55,11 @@ fn two_nodes_exchange_messages() {
     };
     assert_eq!(fields[0], Value::String("hello".into()));
 
+    // The first message can get through just before the publisher itself
+    // learns that the subscriber exists. For a fraction of a millisecond
+    // after that, Zenoh drops what it publishes (it skips topics nobody
+    // listens to), so wait until it knows, as `kd topic pub` does.
+    assert!(publisher.wait_for_subscribers(Duration::from_secs(10)));
     publisher.publish(&chatter_value(1000)).unwrap();
     let mut last = None;
     while let Some(Received { result, .. }) = inbox.recv_timeout(Duration::from_secs(2)) {
