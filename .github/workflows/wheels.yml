@@ -112,13 +112,27 @@ jobs:
           kd run --headless --exit-after 8 | tee run.log
           grep -q "received  Chatter" run.log
           kd doctor
-      - name: Create and run a simulated robot (without its window)
+      - name: Create and run a simulated robot, and look at it (without its window)
         run: |
           wheel="$(cd dist && pwd)/$(ls dist | grep '\.whl$')"
           cd "$RUNNER_TEMP"
           kd new rover --template mobile-robot --kodora-source "$wheel"
           cd rover
-          kd run --headless --exit-after 15 | tee run.log
+          kd run --headless --exit-after 25 > run.log 2>&1 &
+          # While it runs, as from a second terminal. The first run prepares
+          # the Python environment first.
+          for i in $(seq 1 120); do
+            if kd node list 2>/dev/null | grep -q "^avoid"; then break; fi
+            sleep 1
+          done
+          kd node list
+          kd topic echo scan --once > scan.txt
+          head -n 3 scan.txt
+          grep -q "^--- /scan (LaserScan from sim)" scan.txt
+          kd param set avoid.speed 0.4
+          kd service call sim/reset
+          wait
+          cat run.log
           grep -q "world worlds/room.yaml" run.log
           grep -q "\[avoid\] started" run.log
           if grep -q "bump!" run.log; then exit 1; fi
