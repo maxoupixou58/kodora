@@ -76,11 +76,7 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
             names.push(kodora_view::NAME);
         }
     }
-    let width = names
-        .iter()
-        .map(|name| name.len())
-        .max()
-        .unwrap_or(0);
+    let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
     let prefix = |index: usize, name: &str| {
         let style = Style::new().fg_color(Some(COLORS[index % COLORS.len()].into()));
         format!("{style}[{name:<width$}]{style:#} ")
