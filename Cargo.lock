@@ -2469,6 +2469,7 @@ dependencies = [
  "png",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -2481,6 +2482,7 @@ dependencies = [
  "kodora-core",
  "kodora-sim",
  "png",
+ "serde_json",
 ]
 
 [[package]]

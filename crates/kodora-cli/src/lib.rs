@@ -62,7 +62,7 @@ enum Command {
         /// Stop after this many seconds (for tests).
         #[arg(long, value_name = "SECONDS", hide = true)]
         exit_after: Option<f64>,
-        /// Do not open the simulator window (for a Raspberry Pi or a server)
+        /// Do not open the window (for a Raspberry Pi or a server)
         #[arg(long)]
         headless: bool,
     },
@@ -86,11 +86,14 @@ enum Command {
         #[command(subcommand)]
         command: ParamCommand,
     },
-    /// Open the simulator window of a running robot (`kd run` does it)
+    /// Open the window of a running robot (`kd run` does it)
     #[command(hide = true)]
     View {
         /// Project folder or robot.yaml file (default: current folder)
         path: Option<PathBuf>,
+        /// The tab to show first (for tests and screenshots).
+        #[arg(long, hide = true, value_parser = view::TABS)]
+        tab: Option<String>,
         /// Close the window after this many seconds (for tests).
         #[arg(long, value_name = "SECONDS", hide = true)]
         exit_after: Option<f64>,
@@ -286,9 +289,15 @@ fn execute(command: Command) -> Result<i32, CliError> {
         },
         Command::View {
             path,
+            tab,
             exit_after,
             screenshot,
-        } => view::run(path.as_deref(), exit_after.and_then(seconds), screenshot),
+        } => view::run(
+            path.as_deref(),
+            tab.as_deref(),
+            exit_after.and_then(seconds),
+            screenshot,
+        ),
     }
 }
 

@@ -1,15 +1,28 @@
-//! The Kodora window: shows the simulated world, the robot and what its
-//! lidar sees, and drives the robot with the keyboard.
+//! The Kodora window: everything that runs, while it runs.
 //!
-//! The window is a node of its own (`view`): it subscribes to `/sim/pose`,
-//! `/odom` and `/scan`, and publishes keyboard commands on
-//! `/cmd_vel/teleop`. `kd run` starts it in a separate process, so a problem
-//! with the display never stops the robot.
+//! - **Robot**: the simulated world, the robot and what its lidar sees; the
+//!   keyboard drives it. Shown only when a simulator runs.
+//! - **Graph**: the nodes and the topics that connect them.
+//! - **Topics**: every topic with its type and rate, and the latest message
+//!   of the one selected.
+//! - **Logs**: what the nodes print, and the warnings of `kd run`.
+//!
+//! The window is a node of its own (`_view`). All it needs is the router's
+//! address: the nodes describe themselves, and the simulator sends its
+//! world. `kd run` starts it in a separate process, so a problem with the
+//! display never stops the robot.
 
 mod app;
+mod graph_tab;
+mod layout;
 mod link;
+mod logs_tab;
+mod robot;
+mod style;
 mod teleop;
+mod topics_tab;
 mod transform;
+mod watch;
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -17,7 +30,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui;
-use kodora_sim::World;
 
 pub use link::NAME;
 
@@ -27,14 +39,44 @@ pub struct ViewOptions {
     pub endpoint: String,
     /// Robot (project) name, shown in the title bar.
     pub title: String,
-    pub world: World,
-    /// Radius of the robot, in meters.
-    pub robot_radius: f64,
+    /// The tab to show first (by default the robot when a simulator runs,
+    /// else the graph).
+    pub tab: Option<Tab>,
     /// Close the window after this long (tests).
     pub exit_after: Option<Duration>,
     /// Save a PNG screenshot of the window here, then close it (tests and
     /// documentation).
     pub screenshot: Option<PathBuf>,
+}
+
+/// A tab of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Robot,
+    Graph,
+    Topics,
+    Logs,
+}
+
+impl Tab {
+    /// All the tabs, in the order they are shown.
+    pub const ALL: [Self; 4] = [Self::Robot, Self::Graph, Self::Topics, Self::Logs];
+
+    /// The tab of this name (`robot`, `graph`, `topics` or `logs`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.label().eq_ignore_ascii_case(name))
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Robot => "Robot",
+            Self::Graph => "Graph",
+            Self::Topics => "Topics",
+            Self::Logs => "Logs",
+        }
+    }
 }
 
 /// Why the window could not be shown.
@@ -96,6 +138,13 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_are_found_by_name() {
+        assert_eq!(Tab::from_name("graph"), Some(Tab::Graph));
+        assert_eq!(Tab::from_name("Logs"), Some(Tab::Logs));
+        assert_eq!(Tab::from_name("map"), None);
+    }
 
     #[test]
     fn panic_messages_are_recovered() {

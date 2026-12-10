@@ -4,8 +4,10 @@
 
 use std::ops::{Add, Mul, Sub};
 
+use serde::{Deserialize, Serialize};
+
 /// A point or a vector in the plane, in meters.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -66,7 +68,7 @@ impl Mul<f64> for Point {
 }
 
 /// A straight wall between two points.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     pub a: Point,
     pub b: Point,
@@ -105,7 +107,7 @@ impl Segment {
 }
 
 /// A round obstacle (a cylinder seen from above).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Circle {
     pub center: Point,
     pub radius: f64,
@@ -140,7 +142,7 @@ impl Circle {
 
 /// A rectangular obstacle (a box seen from above), turned by `angle`
 /// radians around its center.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub center: Point,
     pub width: f64,

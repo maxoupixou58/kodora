@@ -1,34 +1,41 @@
-//! `kd view`: the simulator window. `kd run` starts it in its own process,
-//! so a problem with the display never stops the robot.
+//! `kd view`: the window of a running robot. `kd run` starts it in its own
+//! process, so a problem with the display never stops the robot.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kodora_sim::RobotConfig;
-use kodora_view::{ViewError, ViewOptions};
+use kodora_view::{Tab, ViewError, ViewOptions};
 
-use crate::config::FILE_NAME;
 use crate::error::CliError;
+use crate::live;
 use crate::run::load_robot;
+
+/// The names accepted by the hidden `--tab` option.
+pub const TABS: [&str; 4] = ["robot", "graph", "topics", "logs"];
 
 pub fn run(
     path: Option<&Path>,
+    tab: Option<&str>,
     exit_after: Option<Duration>,
     screenshot: Option<PathBuf>,
 ) -> Result<i32, CliError> {
-    let robot = load_robot(path)?;
-    let Some(simulator) = robot.simulator else {
-        return Err(CliError::new(
-            "KD0707",
-            format!("{FILE_NAME} has no `simulator:` section: there is nothing to show"),
-        )
-        .with_fix("add `simulator: { world: <world file> }` to robot.yaml"));
+    // `path` may be the project folder or its robot.yaml.
+    let folder = match path {
+        Some(file) if file.is_file() => file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+        Some(folder) => folder,
+        None => Path::new("."),
     };
+    let endpoint = live::find_endpoint(folder)?;
+    // Only the title comes from robot.yaml: the window gets everything else
+    // from the running nodes.
+    let title = load_robot(path).map_or_else(|_| "robot".to_owned(), |robot| robot.name);
     let options = ViewOptions {
-        endpoint: kodora_core::endpoint_from_env(),
-        title: robot.name,
-        world: simulator.world,
-        robot_radius: RobotConfig::default().radius,
+        endpoint,
+        title,
+        tab: tab.and_then(Tab::from_name),
         exit_after,
         screenshot,
     };
@@ -37,7 +44,7 @@ pub fn run(
         Err(ViewError::Connect(err)) => Err(err.into()),
         Err(ViewError::Window(reason)) => Err(CliError::new(
             "KD0708",
-            format!("the simulator window failed: {reason}"),
+            format!("the window failed: {reason}"),
         )
         .with_fix(WINDOW_FIX)),
     }
@@ -51,3 +58,15 @@ const WINDOW_FIX: &str = if cfg!(target_os = "linux") {
     "update your graphics driver; meanwhile, `kd run --headless` runs the robot without \
      the window"
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tab_name_is_known() {
+        for name in TABS {
+            assert!(Tab::from_name(name).is_some(), "{name}");
+        }
+    }
+}

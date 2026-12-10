@@ -8,8 +8,11 @@
 //!   too, and any node still running after a grace period is killed.
 //! - A node that crashes is reported; the other nodes keep running.
 //! - With a `simulator:` section, the simulated robot runs in a thread of
-//!   `kd run` (see [`crate::sim_node`]), and its window in a separate
-//!   process (`kd view`). Closing the window stops everything.
+//!   `kd run` (see [`crate::sim_node`]).
+//! - The window (`kd view`) runs in a separate process, unless
+//!   `--headless`. Closing it stops everything.
+//! - Every line of output is also published for the tools (the window's
+//!   Logs tab): see [`kodora_core::log`].
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
@@ -21,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use anstyle::{AnsiColor, Style};
 use kodora_core::graph::Graph;
+use kodora_core::log::{Level, LogBook};
 use kodora_core::{Node, Router};
 
 use crate::children;
@@ -36,6 +40,8 @@ const GRACE_PERIOD: Duration = Duration::from_secs(3);
 
 /// Label of the window's lines in the output of `kd run`.
 const WINDOW_LABEL: &str = "view";
+/// Name of `kd run` itself in the published logs.
+const RUN_LABEL: &str = "kd run";
 
 const COLORS: [AnsiColor; 6] = [
     AnsiColor::Cyan,
@@ -55,7 +61,7 @@ pub struct RunOptions {
     pub python: Option<PathBuf>,
     /// Stop everything after this time (used by tests).
     pub exit_after: Option<Duration>,
-    /// Do not open the simulator window.
+    /// Do not open the window.
     pub headless: bool,
 }
 
@@ -83,9 +89,9 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     let mut names: Vec<&str> = robot.nodes.iter().map(|node| node.name.as_str()).collect();
     if robot.simulator.is_some() {
         names.push(sim_node::NAME);
-        if !options.headless {
-            names.push(WINDOW_LABEL);
-        }
+    }
+    if !options.headless {
+        names.push(WINDOW_LABEL);
     }
     let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
     let prefix = |index: usize, name: &str| {
@@ -106,15 +112,28 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         router.endpoint()
     );
 
+    // `kd run`'s own connection: it publishes the output of the nodes, and
+    // watches them. The robot runs without it if it cannot connect.
+    let run_node = Node::connect("_run", router.endpoint()).ok();
+    if let Some(node) = &run_node {
+        node.set_program(RUN_LABEL);
+    }
+    let log: Log = run_node
+        .as_ref()
+        .and_then(|node| LogBook::start(node).ok())
+        .map(Arc::new);
+
+    // Colors are given in order: the simulator, the window, the nodes.
+    let mut colors = 0..;
     // The simulator starts first, so the nodes find its topics.
     let simulator = match &robot.simulator {
         None => None,
         Some(config) => {
-            let sim_prefix = prefix(0, sim_node::NAME);
-            let sim = SimNode::start(config, router.endpoint(), sim_prefix.clone())?;
+            let sim_prefix = prefix(colors.next().unwrap_or(0), sim_node::NAME);
+            let sim = SimNode::start(config, router.endpoint(), sim_prefix.clone(), log.clone())?;
             let world = &config.world;
-            anstream::println!(
-                "{sim_prefix}world {} ({} × {} m), robot at ({:.1}, {:.1}){}",
+            let text = format!(
+                "world {} ({} × {} m), robot at ({:.1}, {:.1}){}",
                 config.world_file,
                 world.width,
                 world.height,
@@ -122,32 +141,46 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
                 world.start.y,
                 if config.noise { "" } else { ", no noise" }
             );
+            anstream::println!("{sim_prefix}{text}");
+            publish(&log, sim_node::NAME, &text, Level::Info);
             Some(sim)
         }
     };
     let mut window = None;
-    if robot.simulator.is_some() && !options.headless {
-        let view_prefix = prefix(1, WINDOW_LABEL);
+    if !options.headless {
+        let view_prefix = prefix(colors.next().unwrap_or(0), WINDOW_LABEL);
         if display_available() {
             let child = spawn_window(&python, &robot.root, router.endpoint())?;
-            anstream::println!("{view_prefix}opening the window (drive: arrows / WASD / ZQSD)");
-            window = Some(RunningNode::new(WINDOW_LABEL.to_owned(), view_prefix, child).window());
+            let keys = if robot.simulator.is_some() {
+                " (drive: arrows / WASD / ZQSD)"
+            } else {
+                ""
+            };
+            anstream::println!("{view_prefix}opening the window{keys}");
+            let running = RunningNode::new(WINDOW_LABEL.to_owned(), view_prefix, child, &log);
+            window = Some(running.window());
         } else {
             anstream::println!("{view_prefix}no screen found: running without the window");
         }
     }
-    // The simulator and its window use the first two colors.
-    let first_color = if simulator.is_some() { 2 } else { 0 };
 
     let mut nodes = Vec::with_capacity(robot.nodes.len());
-    for (i, config) in robot.nodes.iter().enumerate() {
-        let prefix = prefix(first_color + i, &config.name);
+    for config in &robot.nodes {
+        let prefix = prefix(colors.next().unwrap_or(0), &config.name);
         let child = spawn_node(&python, &robot.root, config, router.endpoint())?;
         anstream::println!("{prefix}started ({})", config.run);
-        nodes.push(RunningNode::new(config.name.clone(), prefix, child));
+        publish(
+            &log,
+            &config.name,
+            &format!("started ({})", config.run),
+            Level::Info,
+        );
+        nodes.push(RunningNode::new(config.name.clone(), prefix, child, &log));
     }
     anstream::println!("Press Ctrl+C to stop.");
-    let mut watcher = Watcher::start(router.endpoint());
+    let mut watcher = run_node
+        .as_ref()
+        .and_then(|node| Watcher::start(node, log.clone()));
 
     // The time limit counts from now, not from before `uv sync`.
     let interrupts = interrupts.with_limit(options.exit_after);
@@ -312,12 +345,22 @@ fn display_available() -> bool {
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
+/// Where lines of output are published for the tools, if `kd run` could
+/// connect.
+type Log = Option<Arc<LogBook>>;
+
+/// Publishes a line of output (it is printed separately).
+fn publish(log: &Log, node: &str, text: &str, level: Level) {
+    if let Some(log) = log {
+        log.add(node, text, level);
+    }
+}
+
 /// Watches the running nodes and reports problems (see [`diagnose`]), each
 /// one once.
 struct Watcher {
-    // The graph follows the system through this node.
-    _node: Node,
     graph: Graph,
+    log: Log,
     changes: u64,
     changed_at: Instant,
     checked: bool,
@@ -325,15 +368,14 @@ struct Watcher {
 }
 
 impl Watcher {
-    /// `None` if it cannot connect: the robot runs anyway, unwatched.
-    fn start(endpoint: &str) -> Option<Self> {
-        let node = Node::connect("_run", endpoint).ok()?;
-        node.set_program("kd run");
-        let graph = Graph::watch(&node).ok()?;
+    /// Follows the system through `node`. `None` if it cannot: the robot
+    /// runs anyway, unwatched.
+    fn start(node: &Node, log: Log) -> Option<Self> {
+        let graph = Graph::watch(node).ok()?;
         Some(Self {
             changes: graph.changes(),
-            _node: node,
             graph,
+            log,
             changed_at: Instant::now(),
             checked: false,
             reported: HashSet::new(),
@@ -355,6 +397,7 @@ impl Watcher {
         for warning in diagnose::check(&self.graph.nodes()) {
             if !self.reported.contains(&warning) {
                 warning.print();
+                publish(&self.log, RUN_LABEL, &warning.to_string(), Level::Warning);
                 self.reported.insert(warning);
             }
         }
@@ -374,7 +417,7 @@ fn spawn_window(python: &Path, root: &Path, endpoint: &str) -> Result<Child, Cli
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     children::spawn(&mut command).map_err(|err| {
-        CliError::new("KD0708", format!("cannot open the simulator window: {err}"))
+        CliError::new("KD0708", format!("cannot open the window: {err}"))
             .with_fix("`kd run --headless` runs the robot without the window")
     })
 }
@@ -382,29 +425,37 @@ fn spawn_window(python: &Path, root: &Path, endpoint: &str) -> Result<Child, Cli
 struct RunningNode {
     name: String,
     prefix: Arc<String>,
+    log: Log,
     child: Child,
     readers: Vec<thread::JoinHandle<()>>,
     status: Option<ExitStatus>,
     killed: bool,
     /// Exited with an error before being asked to stop.
     crashed: bool,
-    /// This is the simulator window, not a node.
+    /// This is the window, not a node.
     is_window: bool,
 }
 
 impl RunningNode {
-    fn new(name: String, prefix: String, mut child: Child) -> Self {
+    fn new(name: String, prefix: String, mut child: Child, log: &Log) -> Self {
         let prefix = Arc::new(prefix);
         let mut readers = Vec::new();
+        let output = |is_stderr| Output {
+            prefix: Arc::clone(&prefix),
+            node: name.clone(),
+            log: log.clone(),
+            is_stderr,
+        };
         if let Some(stdout) = child.stdout.take() {
-            readers.push(forward(stdout, prefix.clone(), false));
+            readers.push(forward(stdout, output(false)));
         }
         if let Some(stderr) = child.stderr.take() {
-            readers.push(forward(stderr, prefix.clone(), true));
+            readers.push(forward(stderr, output(true)));
         }
         Self {
             name,
             prefix,
+            log: log.clone(),
             child,
             readers,
             status: None,
@@ -414,7 +465,7 @@ impl RunningNode {
         }
     }
 
-    /// Marks this process as the simulator window.
+    /// Marks this process as the window.
     fn window(mut self) -> Self {
         self.is_window = true;
         self
@@ -448,17 +499,18 @@ impl RunningNode {
             self.report_window(status, stopping);
         } else if self.killed || stopping {
             anstream::println!("{prefix}stopped");
+            publish(&self.log, &self.name, "stopped", Level::Info);
         } else if status.success() {
             anstream::println!("{prefix}exited");
+            publish(&self.log, &self.name, "exited", Level::Info);
         } else {
             let red = Style::new().fg_color(Some(AnsiColor::Red.into())).bold();
             let code = status
                 .code()
                 .map_or_else(|| "a signal".to_owned(), |code| format!("code {code}"));
-            anstream::println!(
-                "{prefix}{red}node `{}` exited with {code}{red:#} (the other nodes keep running)",
-                self.name
-            );
+            let message = format!("node `{}` exited with {code}", self.name);
+            anstream::println!("{prefix}{red}{message}{red:#} (the other nodes keep running)");
+            publish(&self.log, &self.name, &message, Level::Error);
         }
     }
 
@@ -491,12 +543,23 @@ impl RunningNode {
     }
 }
 
-/// Prints every line read from `stream`, prefixed with the node name.
-fn forward(
-    stream: impl Read + Send + 'static,
+/// Where the output of a node goes.
+struct Output {
     prefix: Arc<String>,
+    node: String,
+    log: Log,
     is_stderr: bool,
-) -> thread::JoinHandle<()> {
+}
+
+/// Prints every line read from `stream`, prefixed with the node name, and
+/// publishes it.
+fn forward(stream: impl Read + Send + 'static, output: Output) -> thread::JoinHandle<()> {
+    let Output {
+        prefix,
+        node,
+        log,
+        is_stderr,
+    } = output;
     thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut line = Vec::new();
@@ -512,8 +575,60 @@ fn forward(
                     } else {
                         anstream::println!("{prefix}{text}");
                     }
+                    let level = if is_stderr { Level::Error } else { Level::Info };
+                    publish(&log, &node, text, level);
                 }
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kodora_core::log::LogFeed;
+
+    #[test]
+    fn the_output_of_nodes_is_published() {
+        let router = Router::start_on_free_port().unwrap();
+        let run = Node::connect("_run", router.endpoint()).unwrap();
+        let log: Log = Some(Arc::new(LogBook::start(&run).unwrap()));
+        let window = Node::connect("_view", router.endpoint()).unwrap();
+        let feed = LogFeed::follow(&window, || {}).unwrap();
+
+        let output = |is_stderr| Output {
+            prefix: Arc::new(String::new()),
+            node: "talker".to_owned(),
+            log: log.clone(),
+            is_stderr,
+        };
+        let stdout = std::io::Cursor::new(b"published 1\r\npublished 2\n".to_vec());
+        forward(stdout, output(false)).join().unwrap();
+        let stderr = std::io::Cursor::new(b"Traceback (most recent call last):\n".to_vec());
+        forward(stderr, output(true)).join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while feed.lines().len() < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "lines missing: {:?}",
+                feed.lines()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let lines: Vec<(String, String, Level)> = feed
+            .lines()
+            .into_iter()
+            .map(|line| (line.node, line.text, line.level))
+            .collect();
+        let line = |text: &str, level| ("talker".to_owned(), text.to_owned(), level);
+        assert_eq!(
+            lines,
+            [
+                line("published 1", Level::Info),
+                line("published 2", Level::Info),
+                line("Traceback (most recent call last):", Level::Error),
+            ]
+        );
+    }
 }

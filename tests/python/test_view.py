@@ -1,4 +1,4 @@
-"""End-to-end tests of the simulator window (`kd view`, opened by `kd run`).
+"""End-to-end tests of the window (`kd view`, opened by `kd run`).
 
 Most tests replace the window with a stand-in, so they run anywhere. The
 tests that open the real window need a screen: they run when
@@ -8,9 +8,12 @@ KODORA_TEST_WINDOW=1 (in the CI, on Linux under a virtual screen).
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import time
+import zlib
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -115,10 +118,22 @@ def test_headless_never_mentions_the_window(tmp_path: Path) -> None:
     assert "[view" not in result.stdout
 
 
-def test_view_needs_a_simulator(tmp_path: Path) -> None:
-    result = kd("view", cwd=project(tmp_path, with_simulator=False))
+@needs_unix
+def test_the_window_opens_without_a_simulator(tmp_path: Path) -> None:
+    robot = project(tmp_path, with_simulator=False)
+    python = stand_in_python(tmp_path, window_exit_code=0)
+    result = kd_run(robot, seconds=60, python=python, headless=False, env=FAKE_SCREEN)
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    # No simulator: nothing to drive.
+    assert "[view  ] opening the window\n" in out, out
+    assert "[view  ] window closed" in out, out
+
+
+def test_view_needs_a_robot_running_here(tmp_path: Path) -> None:
+    result = kd("view", cwd=project(tmp_path))
     assert result.returncode == 1
-    assert result.stderr.startswith("error[KD0707]: robot.yaml has no `simulator:` section")
+    assert result.stderr.startswith("error[KD0709]: no robot is running in"), result.stderr
 
 
 def test_view_needs_a_running_robot(tmp_path: Path) -> None:
@@ -144,15 +159,64 @@ def test_kd_run_opens_and_closes_the_window(tmp_path: Path) -> None:
     assert "[view  ] closed" in out, out
 
 
-@needs_screen
-def test_window_screenshot(tmp_path: Path) -> None:
-    robot = project(tmp_path)
+def png_colors(data: bytes) -> tuple[int, int, Counter[bytes]]:
+    """Width, height, and how many pixels of each color (RGB) a screenshot of
+    the window has (8-bit RGBA PNG, as the window saves them)."""
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    pos, compressed = 8, b""
+    width = height = 0
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        chunk = data[pos + 8 : pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, depth, color = struct.unpack(">IIBB", chunk[:10])
+            assert (depth, color) == (8, 6), "8-bit RGBA expected"
+        elif kind == b"IDAT":
+            compressed += chunk
+        pos += 12 + length
+    raw = zlib.decompress(compressed)
+    stride = width * 4
+    colors: Counter[bytes] = Counter()
+    previous = bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        kind, line = raw[start], bytearray(raw[start + 1 : start + 1 + stride])
+        # Undo the PNG filter of the line.
+        for x in range(stride):
+            left = line[x - 4] if x >= 4 else 0
+            up = previous[x]
+            up_left = previous[x - 4] if x >= 4 else 0
+            if kind == 1:
+                line[x] = (line[x] + left) & 255
+            elif kind == 2:
+                line[x] = (line[x] + up) & 255
+            elif kind == 3:
+                line[x] = (line[x] + (left + up) // 2) & 255
+            elif kind == 4:
+                guess = left + up - up_left
+                distances = (abs(guess - left), abs(guess - up), abs(guess - up_left))
+                best = (left, up, up_left)[distances.index(min(distances))]
+                line[x] = (line[x] + best) & 255
+        colors.update(bytes(line[x : x + 3]) for x in range(0, stride, 4))
+        previous = line
+    return width, height, colors
+
+
+# Fill colors of the graph's boxes (see crates/kodora-view/src/graph_tab.rs):
+# a box is about 2500 pixels.
+NODE_FILL = bytes((44, 66, 102))
+TOPIC_FILL = bytes((42, 45, 52))
+
+
+def screenshots(robot: Path, tabs: list[str | None]) -> list[bytes]:
+    """Runs `robot`, then takes a screenshot of the window showing each of
+    `tabs` (None: the tab the window shows first)."""
     # kd run must stop by itself: if it were killed, its nodes would keep
     # running (and, on Windows, keep its output open, so reading it would
     # never end).
     run = subprocess.Popen(
         [sys.executable, "-m", "kodora", "run", "--python", sys.executable]
-        + ["--exit-after", "15", "--headless"],
+        + ["--exit-after", str(5 + 6 * len(tabs)), "--headless"],
         cwd=robot,
         stdout=subprocess.PIPE,
         text=True,
@@ -162,24 +226,50 @@ def test_window_screenshot(tmp_path: Path) -> None:
     header = run.stdout.readline()
     endpoint = re.search(r"router (\S+)", header)
     assert endpoint, header
-    shot = tmp_path / "shot.png"
-    result = kd(
-        "view",
-        "--screenshot",
-        str(shot),
-        "--exit-after",
-        "3",
-        cwd=robot,
-        env={"KODORA_ENDPOINT": endpoint.group(1)},
-    )
+    shots = []
+    for index, tab in enumerate(tabs):
+        shot = robot / f"shot{index}.png"
+        choice = ["--tab", tab] if tab else []
+        result = kd(
+            "view",
+            *choice,
+            "--screenshot",
+            str(shot),
+            "--exit-after",
+            "3",
+            cwd=robot,
+            env={"KODORA_ENDPOINT": endpoint.group(1)},
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        shots.append(shot.read_bytes())
     out, _ = run.communicate(timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
     assert run.returncode == 0, header + out
-    data = shot.read_bytes()
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    width = int.from_bytes(data[16:20], "big")
-    height = int.from_bytes(data[20:24], "big")
-    assert (width, height) == (960, 720)
+    return shots
+
+
+@needs_screen
+def test_window_tabs(tmp_path: Path) -> None:
+    tabs = ["robot", "graph", "topics", "logs"]
+    shots = screenshots(project(tmp_path), list(tabs))
+    assert len(set(shots)) == len(tabs), "every tab looks different"
+    colors = {}
+    for tab, shot in zip(tabs, shots, strict=True):
+        width, height, colors[tab] = png_colors(shot)
+        assert (width, height) == (960, 720), tab
     # A blank image compresses to a few hundred bytes; the world, the robot
     # and the lidar rays take much more.
-    assert len(data) > 20_000, len(data)
+    assert len(shots[0]) > 20_000, len(shots[0])
+    # The graph: `sim` and `ticker`, and the simulator's five topics.
+    assert colors["graph"][NODE_FILL] > 4_000, colors["graph"][NODE_FILL]
+    assert colors["graph"][TOPIC_FILL] > 10_000, colors["graph"][TOPIC_FILL]
+    assert colors["robot"][NODE_FILL] == 0
+
+
+@needs_screen
+def test_without_a_simulator_the_window_shows_the_graph(tmp_path: Path) -> None:
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    [shot] = screenshots(tmp_path / "hello", [None])
+    _, _, colors = png_colors(shot)
+    # talker → /chatter → listener
+    assert colors[NODE_FILL] > 4_000, colors[NODE_FILL]
+    assert 1_500 < colors[TOPIC_FILL] < 4_000, colors[TOPIC_FILL]

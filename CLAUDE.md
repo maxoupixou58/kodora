@@ -23,8 +23,9 @@ crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
 crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      and PNG worlds), sim.rs (kinematics, collisions,
                      odometry), lidar.rs, geometry.rs, rng.rs
-crates/kodora-view   Simulator window (egui/eframe): app.rs (drawing, mouse,
-                     keyboard), link.rs (topics), transform.rs, teleop.rs
+crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
+                     link.rs (connection), robot.rs, graph_tab.rs + layout.rs,
+                     topics_tab.rs + watch.rs (rates), logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: config.rs (robot.yaml), new.rs
                      (+ templates/), run.rs, sim_node.rs (simulator thread of
                      `kd run`), view.rs (hidden `kd view`), doctor.rs, error.rs
@@ -50,10 +51,13 @@ Key decisions:
   simulator publishes them) and in Python (msgs.py). A test checks that their
   fingerprints are equal.
 - With a `simulator:` section, `kd run` runs the simulator in a thread
-  (physics at 50 Hz, real time) and starts the window as a separate process
-  (`python -m kodora view`), so a display problem never stops the robot.
-  Closing the window stops everything; `--headless` skips it. Keyboard
-  commands go to `/cmd_vel/teleop` and take priority over `/cmd_vel`.
+  (physics at 50 Hz, real time). For every project it starts the window as a
+  separate process (`python -m kodora view`), so a display problem never
+  stops the robot. Closing the window stops everything; `--headless` skips
+  it. The window needs only the router address: nodes describe themselves,
+  the simulator serves its world on `kd/@sim/world`, and `kd run` publishes
+  the nodes' output on `kd/@log`. Keyboard commands go to `/cmd_vel/teleop`
+  and take priority over `/cmd_vel`.
 - `node.spin()` handles timers and messages one at a time on the Python
   thread; waits release the GIL and return every 100 ms so Ctrl+C works.
 

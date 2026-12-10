@@ -1,5 +1,11 @@
-//! The window's connection to the robot: it listens to the simulator's
-//! topics in a background thread and sends keyboard commands.
+//! The window's connection to the robot.
+//!
+//! - It follows the nodes ([`Graph`]) and the output of `kd run`
+//!   ([`LogFeed`]).
+//! - It measures the rate of every topic and keeps its latest message
+//!   ([`TopicWatch`]).
+//! - When a simulator runs, it gets its world, listens to its topics in a
+//!   background thread and sends keyboard commands.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -7,9 +13,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use kodora_core::graph::{Graph, NodeInfo, TopicSummary, topics};
+use kodora_core::log::LogFeed;
 use kodora_core::msgs::{LaserScan, Message, Odometry, Pose, Twist};
 use kodora_core::{Inbox, Node, Publisher, Subscriber};
+use kodora_sim::SimInfo;
 use kodora_sim::geometry::Point;
+
+use crate::watch::TopicWatch;
 
 /// Name of the window's node. It starts with `_`: the window is a tool,
 /// hidden from `kd node list` (several windows may be open at once).
@@ -19,8 +30,10 @@ pub const NAME: &str = "_view";
 const TRAIL_LENGTH: usize = 2000;
 /// A new point is added to the path after the robot moved this far (m).
 const TRAIL_STEP: f64 = 0.02;
+/// How often the window asks whether a simulator runs, until one does.
+const SIM_POLL: Duration = Duration::from_secs(1);
 
-/// The latest data received from the robot.
+/// The latest data received from the simulated robot.
 #[derive(Debug, Default, Clone)]
 pub struct Latest {
     pub pose: Option<Pose>,
@@ -33,12 +46,28 @@ pub struct Latest {
     pub last_message: Option<Instant>,
 }
 
+/// The simulator, once found.
+struct SimLink {
+    info: Arc<SimInfo>,
+    teleop: Publisher,
+    // Dropping them would end the subscriptions.
+    _subscribers: Vec<Subscriber>,
+}
+
+/// Ids of the subscriptions to the simulator's topics.
+struct SimTopics {
+    pose: u64,
+    odom: u64,
+    scan: u64,
+}
+
 pub struct Link {
     node: Arc<Node>,
+    graph: Graph,
+    logs: LogFeed,
+    topics: TopicWatch,
+    sim: Arc<Mutex<Option<SimLink>>>,
     latest: Arc<Mutex<Latest>>,
-    teleop: Publisher,
-    inbox: Option<Inbox>,
-    subscribers: Vec<Subscriber>,
 }
 
 impl Link {
@@ -47,58 +76,118 @@ impl Link {
     pub fn connect(endpoint: &str) -> kodora_core::Result<Self> {
         let node = Arc::new(Node::connect(NAME, endpoint)?);
         node.set_program("window");
-        let inbox = Inbox::new();
-        let subscribers = vec![
-            node.subscriber("sim/pose", Pose::schema(), &inbox)?,
-            node.subscriber("odom", Odometry::schema(), &inbox)?,
-            node.subscriber("scan", LaserScan::schema(), &inbox)?,
-        ];
-        let teleop = node.publisher("cmd_vel/teleop", Twist::schema())?;
+        let graph = Graph::watch(&node)?;
+        // The window repaints regularly: no need to be told of new lines.
+        let logs = LogFeed::follow(&node, || {})?;
         Ok(Self {
+            topics: TopicWatch::default(),
             node,
+            graph,
+            logs,
+            sim: Arc::new(Mutex::new(None)),
             latest: Arc::new(Mutex::new(Latest::default())),
-            teleop,
-            inbox: Some(inbox),
-            subscribers,
         })
     }
 
-    /// Starts receiving in a background thread; `ctx` is asked to repaint
-    /// the window when new data arrives.
+    /// Starts looking for a simulator in a background thread; `ctx` is
+    /// asked to repaint the window when new data arrives.
     pub fn start(&mut self, ctx: egui::Context) -> std::io::Result<()> {
-        let Some(inbox) = self.inbox.take() else {
-            return Ok(()); // already started
-        };
-        let ids: Vec<u64> = self.subscribers.iter().map(Subscriber::id).collect();
-        let latest = Arc::clone(&self.latest);
-        // The thread keeps the node alive while it runs.
         let node = Arc::clone(&self.node);
+        let sim = Arc::clone(&self.sim);
+        let latest = Arc::clone(&self.latest);
         thread::Builder::new()
             .name("kodora-view-link".to_owned())
             .spawn(move || {
-                let _node = node;
+                let Some((inbox, ids)) = find_simulator(&node, &sim) else {
+                    return;
+                };
+                ctx.request_repaint();
                 listen(&inbox, &ids, &latest, &ctx);
             })?;
         Ok(())
     }
 
-    /// A copy of the latest data.
+    /// The running nodes, without the tools' hidden ones.
+    pub fn nodes(&self) -> Vec<NodeInfo> {
+        self.graph
+            .nodes()
+            .into_iter()
+            .filter(|node| !node.is_hidden())
+            .collect()
+    }
+
+    /// The topics of `nodes`; also keeps watching them.
+    pub fn topics(&mut self, nodes: &[NodeInfo]) -> Vec<TopicSummary> {
+        let summaries = topics(nodes);
+        self.topics.follow(&self.node, &summaries);
+        summaries
+    }
+
+    pub fn topic_watch(&self) -> &TopicWatch {
+        &self.topics
+    }
+
+    pub fn logs(&self) -> &LogFeed {
+        &self.logs
+    }
+
+    /// The simulator's world, once known.
+    pub fn sim(&self) -> Option<Arc<SimInfo>> {
+        lock(&self.sim).as_ref().map(|sim| Arc::clone(&sim.info))
+    }
+
+    /// A copy of the latest data of the simulated robot.
     pub fn latest(&self) -> Latest {
         lock(&self.latest).clone()
     }
 
     /// Sends a keyboard command to the simulator.
     pub fn drive(&self, command: Twist) {
-        // A lost keyboard command is not worth stopping the window for.
-        let _ = self.teleop.publish(&command.to_value());
+        if let Some(sim) = lock(&self.sim).as_ref() {
+            // A lost keyboard command is not worth stopping the window for.
+            let _ = sim.teleop.publish(&command.to_value());
+        }
     }
 }
 
-/// Receives messages until the process ends (when the window closes).
-fn listen(inbox: &Inbox, ids: &[u64], latest: &Mutex<Latest>, ctx: &egui::Context) {
-    let &[pose_id, odom_id, scan_id] = ids else {
-        return;
+/// Waits until a simulator runs, then subscribes to its topics. `None` if
+/// the subscriptions fail (the connection is gone).
+fn find_simulator(node: &Node, sim: &Mutex<Option<SimLink>>) -> Option<(Inbox, SimTopics)> {
+    let info = loop {
+        let started = Instant::now();
+        let found = node
+            .fetch("sim/world", SIM_POLL)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_slice::<SimInfo>(&json).ok());
+        if let Some(info) = found {
+            break info;
+        }
+        thread::sleep(SIM_POLL.saturating_sub(started.elapsed()));
     };
+    let inbox = Inbox::new();
+    let subscribers = vec![
+        node.subscriber("sim/pose", Pose::schema(), &inbox).ok()?,
+        node.subscriber("odom", Odometry::schema(), &inbox).ok()?,
+        node.subscriber("scan", LaserScan::schema(), &inbox).ok()?,
+    ];
+    let ids = SimTopics {
+        pose: subscribers[0].id(),
+        odom: subscribers[1].id(),
+        scan: subscribers[2].id(),
+    };
+    let teleop = node.publisher("cmd_vel/teleop", Twist::schema()).ok()?;
+    *lock(sim) = Some(SimLink {
+        info: Arc::new(info),
+        teleop,
+        _subscribers: subscribers,
+    });
+    Some((inbox, ids))
+}
+
+/// Receives the simulator's messages until the process ends (when the
+/// window closes).
+fn listen(inbox: &Inbox, ids: &SimTopics, latest: &Mutex<Latest>, ctx: &egui::Context) {
     loop {
         let Some(received) = inbox.recv_timeout(Duration::from_millis(200)) else {
             continue;
@@ -107,7 +196,7 @@ fn listen(inbox: &Inbox, ids: &[u64], latest: &Mutex<Latest>, ctx: &egui::Contex
             continue;
         };
         let mut latest = lock(latest);
-        if received.subscriber == pose_id {
+        if received.subscriber == ids.pose {
             if let Some(pose) = Pose::from_value(&value) {
                 let here = Point::new(pose.position.x, pose.position.y);
                 let moved = latest
@@ -122,9 +211,9 @@ fn listen(inbox: &Inbox, ids: &[u64], latest: &Mutex<Latest>, ctx: &egui::Contex
                 }
                 latest.pose = Some(pose);
             }
-        } else if received.subscriber == odom_id {
+        } else if received.subscriber == ids.odom {
             latest.odometry = Odometry::from_value(&value);
-        } else if received.subscriber == scan_id {
+        } else if received.subscriber == ids.scan {
             // The simulator publishes the pose just before each scan.
             let scan = LaserScan::from_value(&value);
             latest.scan = latest.pose.zip(scan);
@@ -136,7 +225,7 @@ fn listen(inbox: &Inbox, ids: &[u64], latest: &Mutex<Latest>, ctx: &egui::Contex
 }
 
 /// Locks a mutex, even if another thread panicked while holding it.
-fn lock(mutex: &Mutex<Latest>) -> MutexGuard<'_, Latest> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

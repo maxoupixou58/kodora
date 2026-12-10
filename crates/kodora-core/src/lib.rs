@@ -4,8 +4,10 @@
 //! normally do not depend on it directly.
 
 pub mod codec;
+mod data;
 pub mod error;
 pub mod graph;
+pub mod log;
 mod meta;
 pub mod msgs;
 pub mod names;
@@ -17,6 +19,7 @@ pub mod signature;
 pub mod text;
 
 pub use codec::{CodecError, Value, decode, encode};
+pub use data::Offer;
 pub use error::{Error, Result};
 pub use node::{
     DEFAULT_ENDPOINT, ENDPOINT_ENV, Inbox, Node, Publisher, RawMessage, Received, Router,

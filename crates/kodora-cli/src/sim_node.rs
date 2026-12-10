@@ -13,16 +13,18 @@
 //! | `/cmd_vel/teleop`| `Twist`     | in    | keyboard commands (they win)      |
 //!
 //! It also offers the service `/sim/reset` (`Empty` → `Empty`), which puts
-//! the robot back at the start.
+//! the robot back at the start, and sends the world to the window on
+//! request (`kd/@sim/world`, see [`SimInfo`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kodora_core::log::{Level, LogBook};
 use kodora_core::msgs::{Empty, LaserScan, Message, Odometry, Pose, Twist};
-use kodora_core::{Inbox, Node, Publisher, Received, Service};
-use kodora_sim::{SimConfig, Simulation};
+use kodora_core::{Inbox, Node, Offer, Publisher, Received, Service};
+use kodora_sim::{SimConfig, SimInfo, Simulation};
 
 use crate::config::SimulatorConfig;
 use crate::error::CliError;
@@ -52,22 +54,26 @@ struct Running {
     _node: Node,
     _subscribers: Vec<kodora_core::Subscriber>,
     _reset: Service,
+    _world: Offer,
     inbox: Inbox,
     teleop: u64,
     scan: Publisher,
     odom: Publisher,
     pose: Publisher,
     prefix: String,
+    log: Option<Arc<LogBook>>,
     reported_publish_error: bool,
 }
 
 impl SimNode {
     /// Creates the simulation, connects to the router and starts the
-    /// simulator thread. `prefix` starts every line it prints.
+    /// simulator thread. `prefix` starts every line it prints; the lines
+    /// are also published in `log`.
     pub fn start(
         config: &SimulatorConfig,
         endpoint: &str,
         prefix: String,
+        log: Option<Arc<LogBook>>,
     ) -> Result<Self, CliError> {
         let sim = Simulation::new(
             config.world.clone(),
@@ -82,6 +88,13 @@ impl SimNode {
         let commands = node.subscriber("cmd_vel", Twist::schema(), &inbox)?;
         let teleop = node.subscriber("cmd_vel/teleop", Twist::schema(), &inbox)?;
         let reset = node.service("sim/reset", Empty::schema(), Empty::schema(), &inbox)?;
+        let info = SimInfo {
+            world: sim.world().clone(),
+            robot_radius: sim.config().robot.radius,
+        };
+        // Serializing numbers and lists cannot fail.
+        let world_json = serde_json::to_vec(&info).unwrap_or_default();
+        let world = node.offer("sim/world", move || world_json.clone())?;
         let running = Running {
             sim,
             scan: node.publisher("scan", LaserScan::schema())?,
@@ -90,9 +103,11 @@ impl SimNode {
             teleop: teleop.id(),
             _subscribers: vec![commands, teleop],
             _reset: reset,
+            _world: world,
             _node: node,
             inbox,
             prefix,
+            log,
             reported_publish_error: false,
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -212,6 +227,14 @@ impl Running {
 
     fn say(&self, line: &str) {
         anstream::println!("{}{line}", self.prefix);
+        if let Some(log) = &self.log {
+            let level = if line.starts_with("error[") {
+                Level::Error
+            } else {
+                Level::Info
+            };
+            log.add(NAME, line, level);
+        }
     }
 }
 

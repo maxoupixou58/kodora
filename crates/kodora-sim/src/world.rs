@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::SimError;
 use crate::geometry::{Circle, Point, Rect, Segment};
@@ -28,7 +28,10 @@ use crate::geometry::{Circle, Point, Rect, Segment};
 pub const DEFAULT_RESOLUTION: f64 = 0.05;
 
 /// A world: a rectangle with walls all around and obstacles inside.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// It can be serialized (in JSON for example): the simulator sends it to
+/// the window, which may run on another computer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct World {
     /// Size along x, in meters.
     pub width: f64,
@@ -255,13 +258,56 @@ fn positive(what: &str, value: f64) -> Result<(), SimError> {
 
 /// Obstacles from a map image: a grid of square cells, each one free or
 /// occupied. Cell (0, 0) is at the bottom-left corner of the world.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(into = "GridData", from = "GridData")]
 pub struct Grid {
     columns: usize,
     rows: usize,
     resolution: f64,
     /// Row by row, starting with the bottom row.
     cells: Vec<bool>,
+}
+
+/// A grid as serialized: rows of `#` (obstacle) and `.` (free), top row
+/// first, as in the image.
+#[derive(Serialize, Deserialize)]
+struct GridData {
+    resolution: f64,
+    rows: Vec<String>,
+}
+
+impl From<Grid> for GridData {
+    fn from(grid: Grid) -> Self {
+        let rows = (0..grid.rows)
+            .rev()
+            .map(|row| {
+                (0..grid.columns)
+                    .map(|column| {
+                        if grid.cells[row * grid.columns + column] {
+                            '#'
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            resolution: grid.resolution,
+            rows,
+        }
+    }
+}
+
+impl From<GridData> for Grid {
+    fn from(data: GridData) -> Self {
+        let rows: Vec<Vec<bool>> = data
+            .rows
+            .iter()
+            .map(|row| row.chars().map(|cell| cell == '#').collect())
+            .collect();
+        Grid::from_rows(&rows, data.resolution)
+    }
 }
 
 impl Grid {
@@ -539,6 +585,24 @@ cylinders: [{ center: [6, 2], radius: 0.5 }]",
             ],
             0.5,
         )
+    }
+
+    #[test]
+    fn worlds_survive_json() {
+        let mut world = parse(
+            "size: [4, 4]\nstart: [1, 2, 0.5]\nboxes: [{ center: [3, 3], size: [1, 1] }]\n\
+             cylinders: [{ center: [1, 3], radius: 0.2 }]\nwalls: [[[2, 0], [2, 1]]]",
+        )
+        .unwrap();
+        world.grid = Some(grid());
+        let json = serde_json::to_string(&world).unwrap();
+        // Map cells are written as text, top row first: compact and readable.
+        assert!(
+            json.contains(r##""rows":["....","....","...#"]"##),
+            "{json}"
+        );
+        let back: World = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, world);
     }
 
     #[test]
