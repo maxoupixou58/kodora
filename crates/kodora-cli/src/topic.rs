@@ -12,6 +12,7 @@ use kodora_core::names::normalize_topic;
 use kodora_core::signature::parse_signature;
 use kodora_core::{RawMessage, Schema, Value, msgs, text};
 
+use crate::diagnose::did_you_mean;
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
 use crate::live;
@@ -136,13 +137,19 @@ pub fn echo(dir: &Path, topic: &str, options: &EchoOptions) -> Result<i32, CliEr
     let interrupts = Interrupts::watch()?.with_limit(options.exit_after);
     let node = live::connect("echo", dir)?;
     let graph = Graph::watch(&node)?;
-    let published = topics(&graph.nodes())
+    let summaries = topics(&graph.nodes());
+    let published: Vec<&str> = summaries
         .iter()
-        .any(|summary| summary.topic == topic && !summary.publishers.is_empty());
-    if !published {
+        .filter(|summary| !summary.publishers.is_empty())
+        .map(|summary| summary.topic.as_str())
+        .collect();
+    if !published.contains(&topic.as_str()) {
         anstream::eprintln!(
             "Nobody publishes {topic} yet: waiting for its messages (Ctrl+C to stop)…"
         );
+        if let Some(close) = did_you_mean(&topic, published.iter().copied()) {
+            anstream::eprintln!("  did you mean {close}?");
+        }
     }
 
     let (sender, messages) = mpsc::channel();

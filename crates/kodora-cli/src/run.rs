@@ -11,6 +11,7 @@
 //!   `kd run` (see [`crate::sim_node`]), and its window in a separate
 //!   process (`kd view`). Closing the window stops everything.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -19,10 +20,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anstyle::{AnsiColor, Style};
-use kodora_core::Router;
+use kodora_core::graph::Graph;
+use kodora_core::{Node, Router};
 
 use crate::children;
 use crate::config::{FILE_NAME, NodeConfig, Robot};
+use crate::diagnose::{self, Warning};
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
 use crate::live;
@@ -144,6 +147,7 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         nodes.push(RunningNode::new(config.name.clone(), prefix, child));
     }
     anstream::println!("Press Ctrl+C to stop.");
+    let mut watcher = Watcher::start(router.endpoint());
 
     // The time limit counts from now, not from before `uv sync`.
     let interrupts = interrupts.with_limit(options.exit_after);
@@ -174,6 +178,11 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         }
         for node in nodes.iter_mut().chain(window.as_mut()) {
             node.poll(stopping_since.is_some());
+        }
+        if stopping_since.is_none()
+            && let Some(watcher) = &mut watcher
+        {
+            watcher.report_new_problems();
         }
         // Without nodes left, stop; but the simulator keeps running until
         // Ctrl+C (the robot can still be driven with the keyboard).
@@ -301,6 +310,55 @@ fn display_available() -> bool {
     ["DISPLAY", "WAYLAND_DISPLAY"]
         .iter()
         .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// Watches the running nodes and reports problems (see [`diagnose`]), each
+/// one once.
+struct Watcher {
+    // The graph follows the system through this node.
+    _node: Node,
+    graph: Graph,
+    changes: u64,
+    changed_at: Instant,
+    checked: bool,
+    reported: HashSet<Warning>,
+}
+
+impl Watcher {
+    /// `None` if it cannot connect: the robot runs anyway, unwatched.
+    fn start(endpoint: &str) -> Option<Self> {
+        let node = Node::connect("_run", endpoint).ok()?;
+        node.set_program("kd run");
+        let graph = Graph::watch(&node).ok()?;
+        Some(Self {
+            changes: graph.changes(),
+            _node: node,
+            graph,
+            changed_at: Instant::now(),
+            checked: false,
+            reported: HashSet::new(),
+        })
+    }
+
+    /// Checks the system once it has been quiet for a moment.
+    fn report_new_problems(&mut self) {
+        let changes = self.graph.changes();
+        if changes != self.changes {
+            self.changes = changes;
+            self.changed_at = Instant::now();
+            self.checked = false;
+        }
+        if self.checked || self.changed_at.elapsed() < diagnose::QUIET_TIME {
+            return;
+        }
+        self.checked = true;
+        for warning in diagnose::check(&self.graph.nodes()) {
+            if !self.reported.contains(&warning) {
+                warning.print();
+                self.reported.insert(warning);
+            }
+        }
+    }
 }
 
 /// Starts `kd view` with the project's Python, like a node.

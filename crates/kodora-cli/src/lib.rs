@@ -5,6 +5,7 @@
 
 mod children;
 pub mod config;
+pub mod diagnose;
 pub mod doctor;
 pub mod error;
 mod interrupt;

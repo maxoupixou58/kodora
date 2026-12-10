@@ -117,7 +117,12 @@ def test_topic_echo_waits_for_a_topic_nobody_publishes(rover: Path) -> None:
     result = kd("topic", "echo", "nothing", "--exit-after", "1", cwd=rover)
     assert result.returncode == 0, result.stderr
     assert "Nobody publishes /nothing yet" in result.stderr, result.stderr
+    assert "did you mean" not in result.stderr, result.stderr
     assert result.stdout == ""
+
+    result = kd("topic", "echo", "scna", "--exit-after", "0.5", cwd=rover)
+    assert "Nobody publishes /scna yet" in result.stderr, result.stderr
+    assert "  did you mean /scan?" in result.stderr, result.stderr
 
 
 def test_topic_hz_measures_the_rate(rover: Path) -> None:
