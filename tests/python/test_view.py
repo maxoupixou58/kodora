@@ -206,17 +206,20 @@ def png_colors(data: bytes) -> tuple[int, int, Counter[bytes]]:
 # a box is about 2500 pixels.
 NODE_FILL = bytes((44, 66, 102))
 TOPIC_FILL = bytes((42, 45, 52))
+# Warnings (crates/kodora-view/src/style.rs), and the strongest text.
+WARNING = bytes((255, 180, 70))
+WHITE = bytes((255, 255, 255))
 
 
-def screenshots(robot: Path, tabs: list[str | None]) -> list[bytes]:
-    """Runs `robot`, then takes a screenshot of the window showing each of
-    `tabs` (None: the tab the window shows first)."""
+def screenshots(robot: Path, views: list[list[str]], seconds: float = 3) -> list[bytes]:
+    """Runs `robot`, then opens the window once for each of `views` (the
+    options of `kd view`) and takes a screenshot after `seconds`."""
     # kd run must stop by itself: if it were killed, its nodes would keep
     # running (and, on Windows, keep its output open, so reading it would
     # never end).
     run = subprocess.Popen(
         [sys.executable, "-m", "kodora", "run", "--python", sys.executable]
-        + ["--exit-after", str(5 + 6 * len(tabs)), "--headless"],
+        + ["--exit-after", str(5 + (seconds + 3) * len(views)), "--headless"],
         cwd=robot,
         stdout=subprocess.PIPE,
         text=True,
@@ -227,16 +230,15 @@ def screenshots(robot: Path, tabs: list[str | None]) -> list[bytes]:
     endpoint = re.search(r"router (\S+)", header)
     assert endpoint, header
     shots = []
-    for index, tab in enumerate(tabs):
+    for index, options in enumerate(views):
         shot = robot / f"shot{index}.png"
-        choice = ["--tab", tab] if tab else []
         result = kd(
             "view",
-            *choice,
+            *options,
             "--screenshot",
             str(shot),
             "--exit-after",
-            "3",
+            str(seconds),
             cwd=robot,
             env={"KODORA_ENDPOINT": endpoint.group(1)},
         )
@@ -250,7 +252,7 @@ def screenshots(robot: Path, tabs: list[str | None]) -> list[bytes]:
 @needs_screen
 def test_window_tabs(tmp_path: Path) -> None:
     tabs = ["robot", "graph", "topics", "logs"]
-    shots = screenshots(project(tmp_path), list(tabs))
+    shots = screenshots(project(tmp_path), [["--tab", tab] for tab in tabs])
     assert len(set(shots)) == len(tabs), "every tab looks different"
     colors = {}
     for tab, shot in zip(tabs, shots, strict=True):
@@ -268,8 +270,34 @@ def test_window_tabs(tmp_path: Path) -> None:
 @needs_screen
 def test_without_a_simulator_the_window_shows_the_graph(tmp_path: Path) -> None:
     assert kd("new", "hello", cwd=tmp_path).returncode == 0
-    [shot] = screenshots(tmp_path / "hello", [None])
+    [shot] = screenshots(tmp_path / "hello", [[]])
     _, _, colors = png_colors(shot)
     # talker → /chatter → listener
     assert colors[NODE_FILL] > 4_000, colors[NODE_FILL]
     assert 1_500 < colors[TOPIC_FILL] < 4_000, colors[TOPIC_FILL]
+    assert colors[WARNING] == 0, "no problem"
+
+
+@needs_screen
+def test_the_graph_shows_problems(tmp_path: Path) -> None:
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    robot = tmp_path / "hello"
+    listener = robot / "nodes" / "listener.py"
+    listener.write_text(listener.read_text().replace('"chatter"', '"chater"'))
+    # The window waits for the system to be quiet for 3 s before checking.
+    [shot] = screenshots(robot, [[]], seconds=5)
+    _, _, colors = png_colors(shot)
+    # The warning, its count in the tab bar, `/chater` and `listener`
+    # outlined (a healthy robot has none: see the test above).
+    assert colors[WARNING] > 300, colors[WARNING]
+
+
+@needs_screen
+def test_clicking_a_node_opens_its_panel(tmp_path: Path) -> None:
+    graph, panel = screenshots(project(tmp_path), [["--tab", "graph"], ["--node", "sim"]])
+    _, _, without = png_colors(graph)
+    _, _, opened = png_colors(panel)
+    # The panel's title, and the selected node outlined in white.
+    assert opened[WHITE] > without[WHITE] + 300, (without[WHITE], opened[WHITE])
+    # The graph is still there, beside the panel.
+    assert opened[NODE_FILL] > 4_000, opened[NODE_FILL]

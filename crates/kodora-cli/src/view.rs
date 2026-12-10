@@ -13,12 +13,17 @@ use crate::run::load_robot;
 /// The names accepted by the hidden `--tab` option.
 pub const TABS: [&str; 4] = ["robot", "graph", "topics", "logs"];
 
-pub fn run(
-    path: Option<&Path>,
-    tab: Option<&str>,
-    exit_after: Option<Duration>,
-    screenshot: Option<PathBuf>,
-) -> Result<i32, CliError> {
+/// What the window shows first, and when it closes (tests and
+/// screenshots).
+#[derive(Debug, Default)]
+pub struct Automation {
+    pub tab: Option<String>,
+    pub node: Option<String>,
+    pub exit_after: Option<Duration>,
+    pub screenshot: Option<PathBuf>,
+}
+
+pub fn run(path: Option<&Path>, automation: Automation) -> Result<i32, CliError> {
     // `path` may be the project folder or its robot.yaml.
     let folder = match path {
         Some(file) if file.is_file() => file
@@ -35,9 +40,10 @@ pub fn run(
     let options = ViewOptions {
         endpoint,
         title,
-        tab: tab.and_then(Tab::from_name),
-        exit_after,
-        screenshot,
+        tab: automation.tab.as_deref().and_then(Tab::from_name),
+        node: automation.node,
+        exit_after: automation.exit_after,
+        screenshot: automation.screenshot,
     };
     match kodora_view::run(options) {
         Ok(()) => Ok(0),

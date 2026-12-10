@@ -17,6 +17,7 @@ mod graph_tab;
 mod layout;
 mod link;
 mod logs_tab;
+mod panel;
 mod robot;
 mod style;
 mod teleop;
@@ -42,6 +43,8 @@ pub struct ViewOptions {
     /// The tab to show first (by default the robot when a simulator runs,
     /// else the graph).
     pub tab: Option<Tab>,
+    /// Open the panel of this node in the graph (tests and screenshots).
+    pub node: Option<String>,
     /// Close the window after this long (tests).
     pub exit_after: Option<Duration>,
     /// Save a PNG screenshot of the window here, then close it (tests and

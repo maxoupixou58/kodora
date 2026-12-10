@@ -396,7 +396,7 @@ impl Watcher {
         self.checked = true;
         for warning in diagnose::check(&self.graph.nodes()) {
             if !self.reported.contains(&warning) {
-                warning.print();
+                diagnose::print(&warning);
                 publish(&self.log, RUN_LABEL, &warning.to_string(), Level::Warning);
                 self.reported.insert(warning);
             }

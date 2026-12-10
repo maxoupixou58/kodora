@@ -94,6 +94,9 @@ enum Command {
         /// The tab to show first (for tests and screenshots).
         #[arg(long, hide = true, value_parser = view::TABS)]
         tab: Option<String>,
+        /// Open the panel of this node (for tests and screenshots).
+        #[arg(long, hide = true)]
+        node: Option<String>,
         /// Close the window after this many seconds (for tests).
         #[arg(long, value_name = "SECONDS", hide = true)]
         exit_after: Option<f64>,
@@ -290,13 +293,17 @@ fn execute(command: Command) -> Result<i32, CliError> {
         Command::View {
             path,
             tab,
+            node,
             exit_after,
             screenshot,
         } => view::run(
             path.as_deref(),
-            tab.as_deref(),
-            exit_after.and_then(seconds),
-            screenshot,
+            view::Automation {
+                tab,
+                node,
+                exit_after: exit_after.and_then(seconds),
+                screenshot,
+            },
         ),
     }
 }

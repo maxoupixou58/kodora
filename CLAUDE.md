@@ -24,7 +24,8 @@ crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      and PNG worlds), sim.rs (kinematics, collisions,
                      odometry), lidar.rs, geometry.rs, rng.rs
 crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
-                     link.rs (connection), robot.rs, graph_tab.rs + layout.rs,
+                     link.rs (connection), robot.rs, graph_tab.rs + layout.rs
+                     + panel.rs (a node's parameters and services),
                      topics_tab.rs + watch.rs (rates), logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: config.rs (robot.yaml), new.rs
                      (+ templates/), run.rs, sim_node.rs (simulator thread of

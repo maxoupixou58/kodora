@@ -5,6 +5,7 @@
 
 pub mod codec;
 mod data;
+pub mod diagnose;
 pub mod error;
 pub mod graph;
 pub mod log;

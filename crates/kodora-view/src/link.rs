@@ -4,6 +4,8 @@
 //!   ([`LogFeed`]).
 //! - It measures the rate of every topic and keeps its latest message
 //!   ([`TopicWatch`]).
+//! - It finds the problems of the system, as `kd run` does
+//!   ([`kodora_core::diagnose`]).
 //! - When a simulator runs, it gets its world, listens to its topics in a
 //!   background thread and sends keyboard commands.
 
@@ -13,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use kodora_core::diagnose::{self, Warning};
 use kodora_core::graph::{Graph, NodeInfo, TopicSummary, topics};
 use kodora_core::log::LogFeed;
 use kodora_core::msgs::{LaserScan, Message, Odometry, Pose, Twist};
@@ -68,6 +71,16 @@ pub struct Link {
     topics: TopicWatch,
     sim: Arc<Mutex<Option<SimLink>>>,
     latest: Arc<Mutex<Latest>>,
+    checks: Checks,
+}
+
+/// When the system was last checked for problems.
+struct Checks {
+    warnings: Vec<Warning>,
+    /// [`Graph::changes`] seen last, and when it changed.
+    changes: u64,
+    changed_at: Instant,
+    checked: bool,
 }
 
 impl Link {
@@ -81,6 +94,12 @@ impl Link {
         let logs = LogFeed::follow(&node, || {})?;
         Ok(Self {
             topics: TopicWatch::default(),
+            checks: Checks {
+                warnings: Vec::new(),
+                changes: graph.changes(),
+                changed_at: Instant::now(),
+                checked: false,
+            },
             node,
             graph,
             logs,
@@ -105,6 +124,30 @@ impl Link {
                 listen(&inbox, &ids, &latest, &ctx);
             })?;
         Ok(())
+    }
+
+    /// The window's own node, to set parameters and call services.
+    pub fn node(&self) -> &Arc<Node> {
+        &self.node
+    }
+
+    /// The problems of the system, as `kd run` reports them. The system is
+    /// checked once it has not changed for a moment: nodes that are
+    /// starting have not declared everything yet.
+    pub fn warnings(&mut self) -> &[Warning] {
+        let checks = &mut self.checks;
+        let changes = self.graph.changes();
+        if changes != checks.changes {
+            checks.changes = changes;
+            checks.changed_at = Instant::now();
+            checks.checked = false;
+        }
+        if !checks.checked && checks.changed_at.elapsed() >= diagnose::QUIET_TIME {
+            // With the hidden nodes: the window publishes `/cmd_vel/teleop`.
+            checks.warnings = diagnose::check(&self.graph.nodes());
+            checks.checked = true;
+        }
+        &checks.warnings
     }
 
     /// The running nodes, without the tools' hidden ones.

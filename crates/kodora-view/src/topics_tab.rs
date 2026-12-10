@@ -2,10 +2,11 @@
 //! message of the selected one.
 
 use eframe::egui::{self, Label, RichText};
+use kodora_core::diagnose::Warning;
 use kodora_core::graph::{TopicInfo, TopicSummary};
 use kodora_core::text;
 
-use crate::style::{ERROR, MUTED};
+use crate::style::{ERROR, MUTED, WARNING};
 use crate::watch::TopicWatch;
 
 /// Longer lists (a lidar scan has hundreds of ranges) are cut, as in
@@ -19,7 +20,13 @@ pub struct TopicsTab {
 }
 
 impl TopicsTab {
-    pub fn show(&mut self, ui: &mut egui::Ui, summaries: &[TopicSummary], watch: &TopicWatch) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        summaries: &[TopicSummary],
+        watch: &TopicWatch,
+        warnings: &[Warning],
+    ) {
         if summaries.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.colored_label(
@@ -35,12 +42,18 @@ impl TopicsTab {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.table(ui, summaries, watch));
+                    .show(ui, |ui| self.table(ui, summaries, watch, warnings));
             });
         egui::CentralPanel::default().show(ui, |ui| self.echo(ui, summaries, watch));
     }
 
-    fn table(&mut self, ui: &mut egui::Ui, summaries: &[TopicSummary], watch: &TopicWatch) {
+    fn table(
+        &mut self,
+        ui: &mut egui::Ui,
+        summaries: &[TopicSummary],
+        watch: &TopicWatch,
+        warnings: &[Warning],
+    ) {
         egui::Grid::new("topics")
             .striped(true)
             .num_columns(4)
@@ -56,19 +69,36 @@ impl TopicsTab {
                     if ui.selectable_label(selected, topic).clicked() {
                         self.selected = Some(topic.clone());
                     }
+                    let about: Vec<&Warning> = warnings
+                        .iter()
+                        .filter(|warning| warning.topic.as_ref() == Some(topic))
+                        .collect();
                     let types: Vec<&str> = summary.type_names().into_iter().collect();
-                    if types.len() > 1 {
-                        ui.colored_label(ERROR, types.join(" ≠ "))
-                            .on_hover_text("The nodes do not use the same type on this topic: messages are refused.");
-                    } else {
-                        ui.label(types.join(""));
+                    let types = types.join(" ≠ ");
+                    match about.iter().find(|warning| warning.code == "KD1103") {
+                        Some(mismatch) => {
+                            ui.colored_label(ERROR, types)
+                                .on_hover_text(explain(mismatch));
+                        }
+                        None => {
+                            ui.label(types);
+                        }
                     }
                     ui.label(watch.rate(topic).text());
-                    ui.label(format!(
+                    let flow = format!(
                         "{} → {}",
                         names(&summary.publishers),
                         names(&summary.subscribers)
-                    ));
+                    );
+                    match about.iter().find(|warning| warning.code != "KD1103") {
+                        Some(warning) => {
+                            ui.colored_label(WARNING, format!("⚠ {flow}"))
+                                .on_hover_text(explain(warning));
+                        }
+                        None => {
+                            ui.label(flow);
+                        }
+                    }
                     ui.end_row();
                 }
             });
@@ -115,6 +145,11 @@ impl TopicsTab {
             }
         }
     }
+}
+
+/// A warning and how to fix it.
+fn explain(warning: &Warning) -> String {
+    format!("{}\n{}", warning.message, warning.hint)
 }
 
 /// The names of the nodes, or "nobody".

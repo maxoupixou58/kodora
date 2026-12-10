@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ColorImage, Key};
 use kodora_core::msgs::Twist;
 
-use crate::graph_tab::{GraphAction, GraphTab};
+use crate::graph_tab::{GraphAction, GraphTab, System};
 use crate::link::Link;
 use crate::logs_tab::LogsTab;
 use crate::robot::RobotTab;
-use crate::style::MUTED;
+use crate::style::{MUTED, WARNING};
 use crate::teleop::Keys;
 use crate::topics_tab::TopicsTab;
 use crate::{Tab, ViewOptions};
@@ -43,12 +43,18 @@ pub struct ViewerApp {
 
 impl ViewerApp {
     pub fn new(options: ViewOptions, link: Link) -> Self {
+        let mut graph = GraphTab::default();
+        let mut chosen = options.tab;
+        if let Some(node) = &options.node {
+            graph.select(node);
+            chosen = chosen.or(Some(Tab::Graph));
+        }
         Self {
-            chosen: options.tab,
+            chosen,
             options,
             link,
             robot: RobotTab::default(),
-            graph: GraphTab::default(),
+            graph,
             topics: TopicsTab::default(),
             logs: LogsTab::default(),
             driving: false,
@@ -135,7 +141,7 @@ impl ViewerApp {
         }
     }
 
-    fn tab_bar(&mut self, ui: &mut egui::Ui, shown: Tab, simulated: bool, counts: (usize, usize)) {
+    fn tab_bar(&mut self, ui: &mut egui::Ui, shown: Tab, simulated: bool, counts: Counts) {
         ui.horizontal(|ui| {
             let mut chosen = shown;
             for tab in Tab::ALL {
@@ -143,16 +149,31 @@ impl ViewerApp {
                     ui.selectable_value(&mut chosen, tab, tab.label());
                 }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.colored_label(
+                    MUTED,
+                    format!(
+                        "{} · {}",
+                        plural(counts.nodes, "node"),
+                        plural(counts.topics, "topic")
+                    ),
+                );
+                if counts.warnings > 0 {
+                    let warnings = format!("⚠ {}", plural(counts.warnings, "warning"));
+                    let link = egui::Label::new(egui::RichText::new(warnings).color(WARNING))
+                        .sense(egui::Sense::click());
+                    if ui
+                        .add(link)
+                        .on_hover_text("see them in the graph")
+                        .clicked()
+                    {
+                        chosen = Tab::Graph;
+                    }
+                }
+            });
             if chosen != shown {
                 self.chosen = Some(chosen);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (nodes, topics) = counts;
-                ui.colored_label(
-                    MUTED,
-                    format!("{} · {}", plural(nodes, "node"), plural(topics, "topic")),
-                );
-            });
         });
     }
 }
@@ -172,17 +193,28 @@ impl eframe::App for ViewerApp {
         }
         let nodes = self.link.nodes();
         let summaries = self.link.topics(&nodes);
+        let warnings = self.link.warnings().to_vec();
 
-        let counts = (nodes.len(), summaries.len());
+        let counts = Counts {
+            nodes: nodes.len(),
+            topics: summaries.len(),
+            warnings: warnings.len(),
+        };
         egui::Panel::top("tabs").show(ui, |ui| {
             self.tab_bar(ui, tab, sim.is_some(), counts);
         });
         egui::CentralPanel::no_frame().show(ui, |ui| match (tab, &sim) {
             (Tab::Robot, Some(sim)) => self.robot.show(ui, sim, &self.link.latest()),
             (Tab::Robot, None) | (Tab::Graph, _) => {
-                let watch = self.link.topic_watch();
+                let system = System {
+                    nodes: &nodes,
+                    topics: &summaries,
+                    watch: self.link.topic_watch(),
+                    warnings: &warnings,
+                };
+                let node = self.link.node();
                 let action = egui::CentralPanel::default()
-                    .show(ui, |ui| self.graph.show(ui, &nodes, &summaries, watch))
+                    .show(ui, |ui| self.graph.show(ui, &system, node))
                     .inner;
                 if let Some(GraphAction::OpenTopic(topic)) = action {
                     self.topics.selected = Some(topic);
@@ -190,12 +222,21 @@ impl eframe::App for ViewerApp {
                 }
             }
             (Tab::Topics, _) => {
-                self.topics.show(ui, &summaries, self.link.topic_watch());
+                let watch = self.link.topic_watch();
+                self.topics.show(ui, &summaries, watch, &warnings);
             }
             (Tab::Logs, _) => self.logs.show(ui, self.link.logs()),
         });
         ctx.request_repaint_after(REFRESH);
     }
+}
+
+/// What the tab bar counts.
+#[derive(Clone, Copy)]
+struct Counts {
+    nodes: usize,
+    topics: usize,
+    warnings: usize,
 }
 
 /// "1 node", "3 nodes".
