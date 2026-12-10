@@ -17,8 +17,8 @@ pub mod text;
 pub use codec::{CodecError, Value, decode, encode};
 pub use error::{Error, Result};
 pub use node::{
-    DEFAULT_ENDPOINT, ENDPOINT_ENV, Inbox, Node, Publisher, Received, Router, Subscriber,
-    endpoint_from_env,
+    DEFAULT_ENDPOINT, ENDPOINT_ENV, Inbox, Node, Publisher, RawMessage, Received, Router,
+    Subscriber, Tap, endpoint_from_env,
 };
 pub use schema::{Field, FieldType, Schema, SchemaError};
 

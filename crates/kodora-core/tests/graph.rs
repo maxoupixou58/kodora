@@ -99,3 +99,38 @@ fn two_nodes_with_the_same_name_are_both_seen() {
     let nodes = wait_until(&graph, "one avoid left", |nodes| nodes.len() == 2);
     assert_eq!(nodes[1].id, first.id());
 }
+
+#[test]
+fn a_tap_decodes_any_topic_without_being_listed() {
+    let router = Router::start_on_free_port().unwrap();
+    let sim = Node::connect("sim", router.endpoint()).unwrap();
+    let publisher = sim.publisher("cmd_vel", Twist::schema()).unwrap();
+
+    let tool = Node::connect("_tool", router.endpoint()).unwrap();
+    let (sender, received) = std::sync::mpsc::channel();
+    let _tap = tool
+        .tap("cmd_vel", move |message| {
+            let _ = sender.send(message);
+        })
+        .unwrap();
+
+    // Taps watch quietly: the tool's description lists no subscriber.
+    let graph = Graph::watch(&tool).unwrap();
+    let tool_info = graph
+        .nodes()
+        .into_iter()
+        .find(|n| n.name == "_tool")
+        .unwrap();
+    assert!(tool_info.subscribers.is_empty());
+
+    assert!(publisher.wait_for_subscribers(Duration::from_secs(10)));
+    publisher
+        .publish(&Twist::drive(0.5, -1.0).to_value())
+        .unwrap();
+    let message = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(message.topic, "/cmd_vel");
+    assert_eq!(message.publisher, "sim");
+    let (schema, value) = message.decode().unwrap();
+    assert_eq!(schema.as_ref(), Twist::schema().as_ref());
+    assert_eq!(Twist::from_value(&value), Some(Twist::drive(0.5, -1.0)));
+}

@@ -17,6 +17,7 @@
 //! a complete `Twist`.
 
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crate::codec::{CodecError, Value, join};
 use crate::schema::{FieldType, Schema};
@@ -43,9 +44,26 @@ pub fn to_text(schema: &Schema, value: &Value, max_list: Option<usize>) -> Strin
     match value {
         Value::Message(values) if values.is_empty() => out.push_str("{}\n"),
         Value::Message(values) => printer.fields(&mut out, schema, values, 0),
-        other => out.push_str(&printer.inline(&FieldType::Message(schema.clone().into()), other)),
+        other => {
+            out.push_str(&printer.inline(&FieldType::Message(Arc::new(schema.clone())), other))
+        }
     }
     out
+}
+
+/// Writes `value` (a message of type `schema`) on one line, in YAML flow
+/// style: `{linear: {x: 0.2, y: 0.0, z: 0.0}, angular: {...}}`.
+///
+/// ```
+/// use kodora_core::msgs::{Message, Vector3};
+/// use kodora_core::text::to_inline;
+///
+/// let v = Vector3 { x: 1.0, y: 0.5, z: 0.0 };
+/// assert_eq!(to_inline(&Vector3::schema(), &v.to_value()), "{x: 1.0, y: 0.5, z: 0.0}");
+/// ```
+pub fn to_inline(schema: &Schema, value: &Value) -> String {
+    let printer = Printer { max_list: None };
+    printer.inline(&FieldType::Message(Arc::new(schema.clone())), value)
 }
 
 struct Printer {
@@ -372,8 +390,6 @@ impl Reader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;

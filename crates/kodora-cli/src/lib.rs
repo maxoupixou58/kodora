@@ -7,12 +7,16 @@ mod children;
 pub mod config;
 pub mod doctor;
 pub mod error;
+mod interrupt;
+pub mod live;
 pub mod new;
+pub mod nodes;
 pub mod run;
 pub mod sim_node;
+pub mod topic;
 pub mod view;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
@@ -59,6 +63,16 @@ enum Command {
         #[arg(long)]
         headless: bool,
     },
+    /// See the nodes of the running robot
+    Node {
+        #[command(subcommand)]
+        command: NodeCommand,
+    },
+    /// See, measure and send the messages of the running robot
+    Topic {
+        #[command(subcommand)]
+        command: TopicCommand,
+    },
     /// Open the simulator window of a running robot (`kd run` does it)
     #[command(hide = true)]
     View {
@@ -70,6 +84,67 @@ enum Command {
         /// Save a screenshot of the window to this PNG file, then close it.
         #[arg(long, value_name = "PATH", hide = true)]
         screenshot: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum NodeCommand {
+    /// List the running nodes, with what they publish and listen to
+    List {
+        /// Also show the tools' hidden nodes (names starting with `_`)
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TopicCommand {
+    /// List the topics, with their type, rate, publishers and subscribers
+    List {
+        /// Also count the tools' hidden nodes (names starting with `_`)
+        #[arg(long)]
+        all: bool,
+    },
+    /// Print the messages of a topic as they arrive
+    Echo {
+        /// Topic name, for example `scan`
+        topic: String,
+        /// Print one message, then stop
+        #[arg(long)]
+        once: bool,
+        /// Print every item of long lists (by default, only the first 10)
+        #[arg(long)]
+        full: bool,
+        /// Stop after this many seconds (for tests).
+        #[arg(long, value_name = "SECONDS", hide = true)]
+        exit_after: Option<f64>,
+    },
+    /// Measure how many messages per second a topic receives
+    Hz {
+        /// Topic name, for example `odom`
+        topic: String,
+        /// Stop after this many seconds (for tests).
+        #[arg(long, value_name = "SECONDS", hide = true)]
+        exit_after: Option<f64>,
+    },
+    /// Send messages on a topic, for example: kd topic pub cmd_vel "{linear: {x: 0.2}}"
+    Pub {
+        /// Topic name, for example `cmd_vel`
+        topic: String,
+        /// The message in YAML, for example "{linear: {x: 0.2}}" (missing fields are 0)
+        message: Option<String>,
+        /// Message type, when no node uses the topic yet (for example `Twist`)
+        #[arg(long = "type", value_name = "TYPE")]
+        type_name: Option<String>,
+        /// Send one message, then stop
+        #[arg(long)]
+        once: bool,
+        /// Messages per second
+        #[arg(long, default_value_t = 10.0)]
+        rate: f64,
+        /// Stop after this many seconds (for tests).
+        #[arg(long, value_name = "SECONDS", hide = true)]
+        exit_after: Option<f64>,
     },
 }
 
@@ -130,11 +205,57 @@ fn execute(command: Command) -> Result<i32, CliError> {
             exit_after: exit_after.and_then(seconds),
             headless,
         }),
+        Command::Node { command } => match command {
+            NodeCommand::List { all } => nodes::list(Path::new("."), all),
+        },
+        Command::Topic { command } => topic_command(command),
         Command::View {
             path,
             exit_after,
             screenshot,
         } => view::run(path.as_deref(), exit_after.and_then(seconds), screenshot),
+    }
+}
+
+fn topic_command(command: TopicCommand) -> Result<i32, CliError> {
+    let here = Path::new(".");
+    match command {
+        TopicCommand::List { all } => topic::list(here, all),
+        TopicCommand::Echo {
+            topic,
+            once,
+            full,
+            exit_after,
+        } => topic::echo(
+            here,
+            &topic,
+            &topic::EchoOptions {
+                once,
+                full,
+                exit_after: exit_after.and_then(seconds),
+            },
+        ),
+        TopicCommand::Hz { topic, exit_after } => {
+            topic::hz_command(here, &topic, exit_after.and_then(seconds))
+        }
+        TopicCommand::Pub {
+            topic,
+            message,
+            type_name,
+            once,
+            rate,
+            exit_after,
+        } => topic::publish(
+            here,
+            &topic,
+            &topic::PubOptions {
+                message,
+                type_name,
+                once,
+                rate,
+                exit_after: exit_after.and_then(seconds),
+            },
+        ),
     }
 }
 

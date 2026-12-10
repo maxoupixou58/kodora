@@ -15,7 +15,6 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +24,8 @@ use kodora_core::Router;
 use crate::children;
 use crate::config::{FILE_NAME, NodeConfig, Robot};
 use crate::error::CliError;
+use crate::interrupt::Interrupts;
+use crate::live;
 use crate::sim_node::{self, SimNode};
 
 /// How long nodes get to stop by themselves after Ctrl+C before being killed.
@@ -55,16 +56,9 @@ pub struct RunOptions {
     pub headless: bool,
 }
 
-/// Number of Ctrl+C presses since `kd run` started. Shared with the
-/// Ctrl+C handler, which can only be installed once per process.
-static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
-static HANDLER_INSTALLED: AtomicBool = AtomicBool::new(false);
-
 pub fn run(options: RunOptions) -> Result<i32, CliError> {
     let robot = load_robot(options.path.as_deref())?;
-    install_ctrlc_handler()?;
-    let interrupts_at_start = INTERRUPTS.load(Ordering::SeqCst);
-    let interrupted = || INTERRUPTS.load(Ordering::SeqCst) > interrupts_at_start;
+    let interrupts = Interrupts::watch()?;
 
     let python = match options.python {
         Some(python) => python,
@@ -72,6 +66,16 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     };
 
     let router = Router::start_on_free_port().map_err(CliError::from)?;
+    // Lets `kd node list`, `kd topic echo`… find this robot. Removed when
+    // `kd run` ends.
+    let _run_file = live::write_run_file(
+        &robot.root,
+        &live::RunInfo {
+            endpoint: router.endpoint().to_owned(),
+            pid: std::process::id(),
+            robot: robot.name.clone(),
+        },
+    );
     // Every name gets the same width, so that the output lines up.
     let mut names: Vec<&str> = robot.nodes.iter().map(|node| node.name.as_str()).collect();
     if robot.simulator.is_some() {
@@ -141,17 +145,16 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     }
     anstream::println!("Press Ctrl+C to stop.");
 
-    let start = Instant::now();
+    // The time limit counts from now, not from before `uv sync`.
+    let interrupts = interrupts.with_limit(options.exit_after);
     let mut stopping_since: Option<Instant> = None;
     loop {
         // Look for Ctrl+C *before* looking at the nodes: they receive Ctrl+C
         // too and may already have quit, and they must then be reported as
         // stopped, not as exited on their own.
-        let time_is_up = options
-            .exit_after
-            .is_some_and(|limit| start.elapsed() >= limit);
+        let time_is_up = interrupts.time_is_up();
         let window_closed = window.as_ref().is_some_and(RunningNode::closed_by_user);
-        if stopping_since.is_none() && (interrupted() || time_is_up || window_closed) {
+        if stopping_since.is_none() && (interrupts.count() > 0 || time_is_up || window_closed) {
             anstream::println!("Stopping…");
             stopping_since = Some(Instant::now());
             if time_is_up || window_closed {
@@ -162,8 +165,7 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
             }
         }
         if let Some(since) = stopping_since {
-            let force = since.elapsed() >= GRACE_PERIOD
-                || INTERRUPTS.load(Ordering::SeqCst) > interrupts_at_start + 1;
+            let force = since.elapsed() >= GRACE_PERIOD || interrupts.count() > 1;
             if force {
                 for node in &mut nodes {
                     node.kill();
@@ -206,16 +208,6 @@ pub(crate) fn load_robot(path: Option<&Path>) -> Result<Robot, CliError> {
         Some(path) if path.is_dir() => Robot::load_from_dir(path),
         Some(path) => Robot::load(path),
     }
-}
-
-fn install_ctrlc_handler() -> Result<(), CliError> {
-    if HANDLER_INSTALLED.swap(true, Ordering::SeqCst) {
-        return Ok(());
-    }
-    ctrlc::set_handler(|| {
-        INTERRUPTS.fetch_add(1, Ordering::SeqCst);
-    })
-    .map_err(|err| CliError::new("KD0705", format!("cannot handle Ctrl+C: {err}")))
 }
 
 /// Runs `uv sync` in the project, then returns the path of its Python.
@@ -278,6 +270,7 @@ fn spawn_node(
         .current_dir(root)
         .env(kodora_core::ENDPOINT_ENV, endpoint)
         .env("KODORA_NODE_NAME", &config.name)
+        .env("KODORA_NODE_PROGRAM", &config.run)
         .env("KODORA_PARAMS", config.params_json())
         // Show output immediately, and in UTF-8 even on Windows consoles.
         .env("PYTHONUNBUFFERED", "1")

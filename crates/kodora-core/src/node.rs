@@ -19,6 +19,7 @@ use crate::graph::{Declared, Presence, Role};
 use crate::meta::Metadata;
 use crate::names::{check_node_name, normalize_topic, topic_key};
 use crate::schema::Schema;
+use crate::signature::parse_signature;
 
 /// Router address used when nothing else is configured.
 pub const DEFAULT_ENDPOINT: &str = "127.0.0.1:7447";
@@ -157,6 +158,41 @@ impl Node {
         self.presence.set_program(program);
     }
 
+    /// Watches the messages of `topic`, whatever their type, without
+    /// decoding them: `callback` is called (on a Zenoh thread) for each one.
+    ///
+    /// Unlike a subscriber, a tap is not listed in the node's description:
+    /// it is how tools observe the system (`kd topic echo`, the window).
+    pub fn tap(
+        &self,
+        topic: &str,
+        callback: impl Fn(RawMessage) + Send + Sync + 'static,
+    ) -> Result<Tap> {
+        let topic = normalize_topic(topic)?;
+        let key = topic_key(&topic);
+        let inner = self
+            .session
+            .declare_subscriber(key)
+            .callback(move |sample| {
+                // Messages not sent by Kodora are skipped.
+                let Some(metadata) = sample
+                    .attachment()
+                    .and_then(|bytes| Metadata::decode(&bytes.to_bytes()).ok())
+                else {
+                    return;
+                };
+                callback(RawMessage {
+                    topic: topic.clone(),
+                    publisher: metadata.node,
+                    signature: metadata.signature,
+                    fingerprint: metadata.fingerprint,
+                    payload: sample.payload().to_bytes().into_owned(),
+                });
+            })
+            .wait()?;
+        Ok(Tap { _inner: inner })
+    }
+
     /// The Zenoh session, for the other modules of this crate.
     pub(crate) fn session(&self) -> &zenoh::Session {
         &self.session
@@ -265,6 +301,27 @@ impl Publisher {
         &self.schema
     }
 
+    /// Waits up to `timeout` until at least one subscriber listens to this
+    /// topic. Returns whether one does.
+    ///
+    /// A message published right after the publisher is created may reach
+    /// nobody, because subscribers learn about new publishers after a short
+    /// moment. Tools that send a single message wait for this first.
+    pub fn wait_for_subscribers(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let matching = self
+                .inner
+                .matching_status()
+                .wait()
+                .is_ok_and(|status| status.matching());
+            if matching || Instant::now() >= deadline {
+                return matching;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Encodes and sends `value` (a [`Value::Message`] matching the schema).
     pub fn publish(&self, value: &Value) -> Result<()> {
         let bytes = codec::encode(&self.schema, value)?;
@@ -273,6 +330,39 @@ impl Publisher {
             .attachment(self.metadata.clone())
             .wait()?;
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Taps
+// ---------------------------------------------------------------------------
+
+/// Watches a topic for a tool (see [`Node::tap`]). Dropping it stops.
+pub struct Tap {
+    _inner: zenoh::pubsub::Subscriber<()>,
+}
+
+/// A message seen by a [`Tap`], not decoded yet.
+#[derive(Debug, Clone)]
+pub struct RawMessage {
+    /// Normalized topic name.
+    pub topic: String,
+    /// Name of the node that published it.
+    pub publisher: String,
+    /// Full signature of its type.
+    pub signature: String,
+    /// Fingerprint of its type.
+    pub fingerprint: u64,
+    /// The encoded message.
+    pub payload: Vec<u8>,
+}
+
+impl RawMessage {
+    /// Decodes the message with the type described by its signature.
+    pub fn decode(&self) -> Result<(Arc<Schema>, Value)> {
+        let schema = parse_signature(&self.signature)?;
+        let value = codec::decode(&schema, &self.payload)?;
+        Ok((schema, value))
     }
 }
 

@@ -298,8 +298,8 @@ impl Presence {
     }
 }
 
-/// Name of this computer, shown next to nodes that run elsewhere.
-fn host_name() -> String {
+/// Name of this computer, as nodes report it in [`NodeInfo::host`].
+pub fn host_name() -> String {
     let from_env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     #[cfg(windows)]
     {

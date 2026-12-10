@@ -1,2 +1,4 @@
 .venv/
 __pycache__/
+# Written by `kd run` while the robot runs.
+.kodora/
