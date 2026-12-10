@@ -1,7 +1,6 @@
 //! `kd topic`: see, measure and send the messages of the running robot.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
-use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +14,7 @@ use kodora_core::{Node, RawMessage, Schema, Value, msgs, text};
 use crate::diagnose::did_you_mean;
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
-use crate::live;
+use crate::live::{self, Target};
 use crate::nodes::format_table;
 
 /// How long `kd topic list` listens to measure the rates.
@@ -40,8 +39,8 @@ fn visible(graph: &Graph, all: bool) -> Vec<NodeInfo> {
 // kd topic list
 // ---------------------------------------------------------------------------
 
-pub fn list(dir: &Path, all: bool) -> Result<i32, CliError> {
-    let node = live::connect("topic", dir)?;
+pub fn list(target: &Target, all: bool) -> Result<i32, CliError> {
+    let node = live::connect("topic", target)?;
     let graph = Graph::watch(&node)?;
     let summaries = topics(&visible(&graph, all));
     if summaries.is_empty() {
@@ -134,10 +133,10 @@ pub struct EchoOptions {
     pub exit_after: Option<Duration>,
 }
 
-pub fn echo(dir: &Path, topic: &str, options: &EchoOptions) -> Result<i32, CliError> {
+pub fn echo(target: &Target, topic: &str, options: &EchoOptions) -> Result<i32, CliError> {
     let topic = normalize_topic(topic)?;
     let interrupts = Interrupts::watch()?.with_limit(options.exit_after);
-    let node = live::connect("echo", dir)?;
+    let node = live::connect("echo", target)?;
     let graph = Graph::watch(&node)?;
     let summaries = topics(&graph.nodes());
     let published: Vec<&str> = summaries
@@ -209,10 +208,14 @@ fn echo_text(
 // kd topic hz
 // ---------------------------------------------------------------------------
 
-pub fn hz_command(dir: &Path, topic: &str, exit_after: Option<Duration>) -> Result<i32, CliError> {
+pub fn hz_command(
+    target: &Target,
+    topic: &str,
+    exit_after: Option<Duration>,
+) -> Result<i32, CliError> {
     let topic = normalize_topic(topic)?;
     let interrupts = Interrupts::watch()?.with_limit(exit_after);
-    let node = live::connect("hz", dir)?;
+    let node = live::connect("hz", target)?;
     let (sender, arrivals) = mpsc::channel();
     let _tap = node.tap(&topic, move |message: RawMessage| {
         let _ = sender.send((Instant::now(), message.publisher));
@@ -286,7 +289,7 @@ pub struct PubOptions {
     pub exit_after: Option<Duration>,
 }
 
-pub fn publish(dir: &Path, topic: &str, options: &PubOptions) -> Result<i32, CliError> {
+pub fn publish(target: &Target, topic: &str, options: &PubOptions) -> Result<i32, CliError> {
     let topic = normalize_topic(topic)?;
     if !(options.rate > 0.0 && options.rate <= 1000.0) {
         return Err(CliError::new(
@@ -296,7 +299,7 @@ pub fn publish(dir: &Path, topic: &str, options: &PubOptions) -> Result<i32, Cli
         .with_fix("give a --rate between 0.01 and 1000, for example `--rate 10`"));
     }
     let interrupts = Interrupts::watch()?.with_limit(options.exit_after);
-    let node = live::connect("pub", dir)?;
+    let node = live::connect("pub", target)?;
     let graph = Graph::watch(&node)?;
     let schema = choose_type(&topic, &graph.nodes(), options.type_name.as_deref())?;
     let value = parse_message(&schema, options.message.as_deref())?;

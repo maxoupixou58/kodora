@@ -29,7 +29,8 @@ crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
                      topics_tab.rs + watch.rs (rates), logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: config.rs (robot.yaml), new.rs
                      (+ templates/), run.rs, sim_node.rs (simulator thread of
-                     `kd run`), view.rs (hidden `kd view`), doctor.rs, error.rs
+                     `kd run`), view.rs (`kd view`), live.rs (finding the
+                     running robot, `--robot`), robots.rs, doctor.rs, error.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
 python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py),
@@ -41,13 +42,18 @@ Key decisions:
 
 - `kd run` starts a Zenoh **router on 127.0.0.1 only**; nodes connect as
   clients through `KODORA_ENDPOINT`. No multicast, no firewall prompt.
+  `--network` (or `network: true` in robot.yaml) opts in: the router listens
+  on every interface (port 7447 when free) and answers multicast discovery
+  (`kd robots`, `--robot NAME|ADDRESS`, core `discovery.rs`). Routers never
+  connect to each other, so robots on the same network stay separate.
 - Every publication carries metadata (schema fingerprint, publisher node,
   signature) so subscribers report type mismatches instead of failing silently.
 - Messages are encoded in little-endian **CDR** (ROS 2 wire format).
 - Errors carry stable codes: KD01xx schema, KD02xx codec, KD03xx names and
   connection, KD04xx type checks, KD05xx robot.yaml, KD06xx `kd new`,
-  KD07xx `kd run` and `kd view`, KD08xx simulator and worlds. Never reuse a
-  code for a different error.
+  KD07xx `kd run` and `kd view`, KD08xx simulator and worlds, KD09xx
+  services and parameters, KD10xx network, KD11xx diagnosis warnings. Never
+  reuse a code for a different error.
 - Standard messages are defined twice, identically: in Rust (msgs.rs, the
   simulator publishes them) and in Python (msgs.py). A test checks that their
   fingerprints are equal.

@@ -1,5 +1,6 @@
 //! `kd view`: the window of a running robot. `kd run` starts it in its own
-//! process, so a problem with the display never stops the robot.
+//! process, so a problem with the display never stops the robot. With
+//! `--robot`, it shows a robot of the network.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -23,7 +24,13 @@ pub struct Automation {
     pub screenshot: Option<PathBuf>,
 }
 
-pub fn run(path: Option<&Path>, automation: Automation) -> Result<i32, CliError> {
+/// Opens the window of the robot running in the project at `path`, or of
+/// the robot of the network `robot` (`--robot`).
+pub fn run(
+    path: Option<&Path>,
+    robot: Option<&str>,
+    automation: Automation,
+) -> Result<i32, CliError> {
     // `path` may be the project folder or its robot.yaml.
     let folder = match path {
         Some(file) if file.is_file() => file
@@ -33,12 +40,18 @@ pub fn run(path: Option<&Path>, automation: Automation) -> Result<i32, CliError>
         Some(folder) => folder,
         None => Path::new("."),
     };
-    let endpoint = live::find_endpoint(folder)?;
-    // Only the title comes from robot.yaml: the window gets everything else
-    // from the running nodes.
-    let title = load_robot(path).map_or_else(|_| "robot".to_owned(), |robot| robot.name);
+    let found = live::find(&live::Target::new(folder, robot.map(str::to_owned)))?;
+    // Only the title comes from robot.yaml (or from the robot of the
+    // network): the window gets everything else from the running nodes.
+    let title = match (robot, found.name) {
+        (Some(_), Some(name)) => name,
+        (_, name) => load_robot(path).map_or_else(
+            |_| name.unwrap_or_else(|| "robot".to_owned()),
+            |robot| robot.name,
+        ),
+    };
     let options = ViewOptions {
-        endpoint,
+        endpoint: found.endpoint,
         title,
         tab: automation.tab.as_deref().and_then(Tab::from_name),
         node: automation.node,

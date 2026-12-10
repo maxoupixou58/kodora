@@ -4,6 +4,7 @@
 //! name: hello
 //! simulator:              # optional: a simulated robot
 //!   world: worlds/room.yaml
+//! network: true           # optional: visible from the local network
 //! nodes:
 //!   talker:
 //!     run: nodes/talker.py
@@ -33,6 +34,9 @@ pub struct Robot {
     pub nodes: Vec<NodeConfig>,
     /// The simulated robot, if `robot.yaml` has a `simulator:` section.
     pub simulator: Option<SimulatorConfig>,
+    /// `network: true`: visible from the other computers of the local
+    /// network, as with `kd run --network`.
+    pub network: bool,
 }
 
 /// The `simulator:` section of `robot.yaml`.
@@ -70,6 +74,8 @@ impl NodeConfig {
 struct RawRobot {
     name: String,
     simulator: Option<RawSimulator>,
+    #[serde(default)]
+    network: bool,
     #[serde(default)]
     nodes: IndexMap<String, RawNode>,
 }
@@ -198,6 +204,7 @@ impl Robot {
             root: root.to_path_buf(),
             nodes,
             simulator,
+            network: raw.network,
         })
     }
 }
@@ -253,6 +260,18 @@ nodes:
         );
         assert_eq!(robot.nodes[1].params_json(), "{}");
         assert_eq!(robot.nodes[0].script, dir.path().join("nodes/talker.py"));
+        assert!(!robot.network, "only visible from this computer by default");
+    }
+
+    #[test]
+    fn network_makes_the_robot_visible() {
+        let dir = project(&["nodes/talker.py"]);
+        let robot = Robot::parse(
+            "name: rover\nnetwork: true\nnodes:\n  talker:\n    run: nodes/talker.py\n",
+            dir.path(),
+        )
+        .unwrap();
+        assert!(robot.network);
     }
 
     #[test]

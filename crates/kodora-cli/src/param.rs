@@ -1,19 +1,17 @@
 //! `kd param`: see and change the parameters of the running robot.
 
-use std::path::Path;
-
 use kodora_core::graph::{Graph, NodeInfo};
 use kodora_core::names::did_you_mean;
 use serde_json::{Map, Value as Json};
 
 use crate::error::CliError;
-use crate::live;
+use crate::live::{self, Target};
 use crate::nodes::format_table;
 
-/// Prints the parameters of the robot running in the project containing
-/// `dir`. `all` also shows those of the hidden tool nodes.
-pub fn list(dir: &Path, all: bool) -> Result<i32, CliError> {
-    let node = live::connect("param", dir)?;
+/// Prints the parameters of the robot that `target` names. `all` also
+/// shows those of the hidden tool nodes.
+pub fn list(target: &Target, all: bool) -> Result<i32, CliError> {
+    let node = live::connect("param", target)?;
     let graph = Graph::watch(&node)?;
     let nodes: Vec<NodeInfo> = graph
         .nodes()
@@ -42,9 +40,9 @@ fn rows(nodes: &[NodeInfo]) -> Vec<Vec<String>> {
 }
 
 /// Prints the value of a parameter, written `node.param`.
-pub fn get(dir: &Path, path: &str) -> Result<i32, CliError> {
+pub fn get(target: &Target, path: &str) -> Result<i32, CliError> {
     let (node_name, param) = split(path)?;
-    let node = live::connect("param", dir)?;
+    let node = live::connect("param", target)?;
     let graph = Graph::watch(&node)?;
     let nodes = graph.nodes();
     let targets = find_nodes(&nodes, node_name)?;
@@ -57,13 +55,13 @@ pub fn get(dir: &Path, path: &str) -> Result<i32, CliError> {
 }
 
 /// Changes a parameter, written `node.param`, to `value` (in YAML).
-pub fn set(dir: &Path, path: &str, value: &str) -> Result<i32, CliError> {
+pub fn set(target: &Target, path: &str, value: &str) -> Result<i32, CliError> {
     let (node_name, param) = split(path)?;
     let value: Json = serde_saphyr::from_str(value).map_err(|err| {
         CliError::new("KD0910", format!("cannot read the value `{value}`: {err}"))
             .with_fix("write a number (0.5), text (fast), true or false, or a list ([1, 2])")
     })?;
-    let node = live::connect("param", dir)?;
+    let node = live::connect("param", target)?;
     let graph = Graph::watch(&node)?;
     let nodes = graph.nodes();
     for target in find_nodes(&nodes, node_name)? {

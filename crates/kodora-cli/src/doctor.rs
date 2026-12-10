@@ -57,8 +57,9 @@ impl Check {
 }
 
 /// Runs every check for the project in `dir`, prints the report and
-/// returns the exit code (1 if a check failed).
-pub fn run(dir: &Path) -> i32 {
+/// returns the exit code (1 if a check failed). With `robot`, the running
+/// robot checked is that robot of the network (see [`live::Target`]).
+pub fn run(dir: &Path, robot: Option<&str>) -> i32 {
     let bold = Style::new().bold();
     anstream::println!("{bold}kodora {} doctor{bold:#}", kodora_core::VERSION);
 
@@ -79,8 +80,8 @@ pub fn run(dir: &Path) -> i32 {
     }
     let mut running = false;
     let mut live_warnings = 0;
-    if is_project {
-        match check_running_robot(dir) {
+    if is_project || robot.is_some() {
+        match check_running_robot(&live::Target::new(dir, robot.map(str::to_owned))) {
             Some(live_checks) => {
                 running = true;
                 for check in &live_checks {
@@ -242,14 +243,32 @@ pub fn check_python(root: &Path) -> Check {
     Check::ok(format!("Python {python} with kodora {kodora}"))
 }
 
-/// When the robot of the project in `dir` is running: prints its nodes and
-/// topics, and returns the problems found between them (see
-/// [`diagnose`]). `None` when it is not running.
-fn check_running_robot(dir: &Path) -> Option<Vec<Check>> {
-    let endpoint = live::find_endpoint(dir).ok()?;
+/// When the robot of `target` is running: prints its nodes and topics, and
+/// returns the problems found between them (see [`diagnose`]). `None` when
+/// the robot of the project is not running; a robot of the network
+/// (`--robot`) that cannot be found is a problem.
+fn check_running_robot(target: &live::Target) -> Option<Vec<Check>> {
+    let found = match live::find(target) {
+        Ok(found) => found,
+        Err(err) if target.robot.is_some() => {
+            return Some(vec![Check::failed(
+                format!("cannot find the robot: [{}] {}", err.code, err.message),
+                err.fix.unwrap_or_default(),
+            )]);
+        }
+        Err(_) => return None,
+    };
     let bold = Style::new().bold();
-    anstream::println!("{bold}The robot is running{bold:#} (router {endpoint}):");
-    let connected = live::connect("doctor", dir).and_then(|node| {
+    let name = found
+        .name
+        .as_ref()
+        .map(|name| format!("`{name}` "))
+        .unwrap_or_default();
+    anstream::println!(
+        "{bold}The robot {name}is running{bold:#} (router {}):",
+        found.endpoint
+    );
+    let connected = live::connect_to("doctor", &found).and_then(|node| {
         let graph = Graph::watch(&node)?;
         Ok((node, graph))
     });

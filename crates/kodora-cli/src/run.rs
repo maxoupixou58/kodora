@@ -1,6 +1,9 @@
 //! `kd run`: start the router and every node of `robot.yaml`.
 //!
-//! - The router listens on a free port of `127.0.0.1` only.
+//! - The router listens on a free port of `127.0.0.1` only. With
+//!   `--network` (or `network: true` in robot.yaml), it listens on every
+//!   network interface and answers discovery, so that the tools of the
+//!   other computers find the robot (see [`kodora_core::discovery`]).
 //! - `uv sync` prepares the project's Python environment, then each node is
 //!   started with that environment's Python interpreter.
 //! - Node output is shown line by line, prefixed with the node name.
@@ -23,7 +26,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anstyle::{AnsiColor, Style};
-use kodora_core::graph::Graph;
+use kodora_core::discovery::{self, NETWORK_PORT, ROBOT_DATA, RobotInfo};
+use kodora_core::graph::{Graph, host_name};
 use kodora_core::log::{Level, LogBook};
 use kodora_core::{Node, Router};
 
@@ -63,6 +67,8 @@ pub struct RunOptions {
     pub exit_after: Option<Duration>,
     /// Do not open the window.
     pub headless: bool,
+    /// Visible from the local network (also `network: true` in robot.yaml).
+    pub network: bool,
 }
 
 pub fn run(options: RunOptions) -> Result<i32, CliError> {
@@ -74,7 +80,8 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         None => prepare_environment(&robot.root)?,
     };
 
-    let router = Router::start_on_free_port().map_err(CliError::from)?;
+    let network = options.network || robot.network;
+    let router = start_router(network)?;
     // Lets `kd node list`, `kd topic echo`… find this robot. Removed when
     // `kd run` ends.
     let _run_file = live::write_run_file(
@@ -112,12 +119,27 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         router.endpoint()
     );
 
-    // `kd run`'s own connection: it publishes the output of the nodes, and
-    // watches them. The robot runs without it if it cannot connect.
+    if network {
+        print_network(&robot.name, router.port());
+    }
+
+    // `kd run`'s own connection: it publishes the output of the nodes,
+    // watches them, and tells the tools which robot this is (`kd robots`,
+    // `--robot`). The robot runs without it if it cannot connect.
     let run_node = Node::connect("_run", router.endpoint()).ok();
     if let Some(node) = &run_node {
         node.set_program(RUN_LABEL);
     }
+    let info = RobotInfo {
+        name: robot.name.clone(),
+        version: kodora_core::VERSION.to_owned(),
+        host: host_name(),
+        nodes: robot.nodes.len(),
+        simulator: robot.simulator.is_some(),
+    };
+    let _described = run_node
+        .as_ref()
+        .and_then(|node| node.offer(ROBOT_DATA, move || info.to_json()).ok());
     let log: Log = run_node
         .as_ref()
         .and_then(|node| LogBook::start(node).ok())
@@ -242,6 +264,54 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     // Nodes stopped by Ctrl+C or by kd run itself are not failures.
     let failed = nodes.iter().chain(window.as_ref()).any(|node| node.crashed);
     Ok(if failed { 1 } else { 0 })
+}
+
+/// Starts the router: on `127.0.0.1` only, or visible from the local
+/// network.
+fn start_router(network: bool) -> Result<Router, CliError> {
+    if !network {
+        return Router::start_on_free_port().map_err(CliError::from);
+    }
+    Router::start_network().map_err(|err| {
+        let details = match err {
+            kodora_core::Error::RouterStart { details, .. } => details,
+            other => other.to_string(),
+        };
+        CliError::new(
+            "KD1004",
+            format!("cannot make the robot visible on the network: {details}"),
+        )
+        .with_fix(
+            "check that this computer is connected to a network; on Windows, allow Kodora \
+             when the firewall asks. Without `--network` (and `network: true` in robot.yaml), \
+             the robot runs for this computer only",
+        )
+    })
+}
+
+/// Says that the robot can be seen from the local network, and how.
+fn print_network(name: &str, port: u16) {
+    let address = discovery::local_address().map(|ip| {
+        if port == NETWORK_PORT {
+            ip.to_string()
+        } else {
+            format!("{ip}:{port}")
+        }
+    });
+    let yellow = Style::new().fg_color(Some(AnsiColor::Yellow.into()));
+    anstream::println!(
+        "{yellow}network:{yellow:#} anyone on the local network can see and control this robot{}",
+        address
+            .as_ref()
+            .map(|address| format!(" (address {address})"))
+            .unwrap_or_default()
+    );
+    let by_address = address
+        .map(|address| format!(", or `--robot {address}`"))
+        .unwrap_or_default();
+    anstream::println!(
+        "         from another computer: `kd robots`, `kd view --robot {name}`{by_address}"
+    );
 }
 
 pub(crate) fn load_robot(path: Option<&Path>) -> Result<Robot, CliError> {

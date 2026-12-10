@@ -13,6 +13,7 @@ pub mod live;
 pub mod new;
 pub mod nodes;
 pub mod param;
+pub mod robots;
 pub mod run;
 pub mod service;
 pub mod sim_node;
@@ -51,6 +52,9 @@ enum Command {
     Doctor {
         /// Project folder (default: current folder)
         path: Option<PathBuf>,
+        /// Also check this robot of the network (its name or address)
+        #[arg(long, value_name = "ROBOT")]
+        robot: Option<String>,
     },
     /// Start every node of robot.yaml (Ctrl+C to stop)
     Run {
@@ -65,32 +69,48 @@ enum Command {
         /// Do not open the window (for a Raspberry Pi or a server)
         #[arg(long)]
         headless: bool,
+        /// Make the robot visible from the other computers of the local
+        /// network (`kd robots`, `--robot`): anyone on it can control it
+        #[arg(long)]
+        network: bool,
     },
+    /// List the robots of the local network (started with `kd run --network`)
+    Robots,
     /// See the nodes of the running robot
     Node {
         #[command(subcommand)]
         command: NodeCommand,
+        #[command(flatten)]
+        robot: RobotArg,
     },
     /// See, measure and send the messages of the running robot
     Topic {
         #[command(subcommand)]
         command: TopicCommand,
+        #[command(flatten)]
+        robot: RobotArg,
     },
     /// See and call the services of the running robot
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
+        #[command(flatten)]
+        robot: RobotArg,
     },
     /// See and change the parameters of the running robot
     Param {
         #[command(subcommand)]
         command: ParamCommand,
+        #[command(flatten)]
+        robot: RobotArg,
     },
-    /// Open the window of a running robot (`kd run` does it)
-    #[command(hide = true)]
+    /// Open the window of a running robot (`kd run` opens it for its robot)
     View {
         /// Project folder or robot.yaml file (default: current folder)
         path: Option<PathBuf>,
+        /// A robot of the network: its name (see `kd robots`) or its address
+        #[arg(long, value_name = "ROBOT")]
+        robot: Option<String>,
         /// The tab to show first (for tests and screenshots).
         #[arg(long, hide = true, value_parser = view::TABS)]
         tab: Option<String>,
@@ -104,6 +124,22 @@ enum Command {
         #[arg(long, value_name = "PATH", hide = true)]
         screenshot: Option<PathBuf>,
     },
+}
+
+/// `--robot`, for the commands that look at a running robot.
+#[derive(Debug, clap::Args)]
+struct RobotArg {
+    /// Look at this robot of the network: its name (see `kd robots`) or
+    /// its address, for example 192.168.1.20 (default: the robot `kd run`
+    /// runs in this project)
+    #[arg(long, value_name = "ROBOT", global = true)]
+    robot: Option<String>,
+}
+
+impl RobotArg {
+    fn target(self) -> live::Target {
+        live::Target::new(".", self.robot)
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -252,37 +288,44 @@ fn execute(command: Command) -> Result<i32, CliError> {
             println!("    kd run");
             Ok(0)
         }
-        Command::Doctor { path } => Ok(doctor::run(
-            path.as_deref().unwrap_or(std::path::Path::new(".")),
+        Command::Doctor { path, robot } => Ok(doctor::run(
+            path.as_deref().unwrap_or(Path::new(".")),
+            robot.as_deref(),
         )),
         Command::Run {
             path,
             python,
             exit_after,
             headless,
+            network,
         } => run::run(run::RunOptions {
             path,
             python,
             exit_after: exit_after.and_then(seconds),
             headless,
+            network,
         }),
-        Command::Node { command } => match command {
-            NodeCommand::List { all } => nodes::list(Path::new("."), all),
+        Command::Robots => robots::list(),
+        Command::Node { command, robot } => match command {
+            NodeCommand::List { all } => nodes::list(&robot.target(), all),
         },
-        Command::Topic { command } => topic_command(command),
-        Command::Param { command } => match command {
-            ParamCommand::List { all } => param::list(Path::new("."), all),
-            ParamCommand::Get { param } => param::get(Path::new("."), &param),
-            ParamCommand::Set { param, value } => param::set(Path::new("."), &param, &value),
-        },
-        Command::Service { command } => match command {
-            ServiceCommand::List { all } => service::list(Path::new("."), all),
+        Command::Topic { command, robot } => topic_command(command, &robot.target()),
+        Command::Param { command, robot } => {
+            let target = robot.target();
+            match command {
+                ParamCommand::List { all } => param::list(&target, all),
+                ParamCommand::Get { param } => param::get(&target, &param),
+                ParamCommand::Set { param, value } => param::set(&target, &param, &value),
+            }
+        }
+        Command::Service { command, robot } => match command {
+            ServiceCommand::List { all } => service::list(&robot.target(), all),
             ServiceCommand::Call {
                 service,
                 request,
                 timeout,
             } => service::call(
-                Path::new("."),
+                &robot.target(),
                 &service,
                 &service::CallOptions {
                     request,
@@ -292,12 +335,14 @@ fn execute(command: Command) -> Result<i32, CliError> {
         },
         Command::View {
             path,
+            robot,
             tab,
             node,
             exit_after,
             screenshot,
         } => view::run(
             path.as_deref(),
+            robot.as_deref(),
             view::Automation {
                 tab,
                 node,
@@ -308,17 +353,16 @@ fn execute(command: Command) -> Result<i32, CliError> {
     }
 }
 
-fn topic_command(command: TopicCommand) -> Result<i32, CliError> {
-    let here = Path::new(".");
+fn topic_command(command: TopicCommand, target: &live::Target) -> Result<i32, CliError> {
     match command {
-        TopicCommand::List { all } => topic::list(here, all),
+        TopicCommand::List { all } => topic::list(target, all),
         TopicCommand::Echo {
             topic,
             once,
             full,
             exit_after,
         } => topic::echo(
-            here,
+            target,
             &topic,
             &topic::EchoOptions {
                 once,
@@ -327,7 +371,7 @@ fn topic_command(command: TopicCommand) -> Result<i32, CliError> {
             },
         ),
         TopicCommand::Hz { topic, exit_after } => {
-            topic::hz_command(here, &topic, exit_after.and_then(seconds))
+            topic::hz_command(target, &topic, exit_after.and_then(seconds))
         }
         TopicCommand::Pub {
             topic,
@@ -337,7 +381,7 @@ fn topic_command(command: TopicCommand) -> Result<i32, CliError> {
             rate,
             exit_after,
         } => topic::publish(
-            here,
+            target,
             &topic,
             &topic::PubOptions {
                 message,

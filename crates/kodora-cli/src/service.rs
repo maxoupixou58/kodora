@@ -1,6 +1,5 @@
 //! `kd service`: see and call the services of the running robot.
 
-use std::path::Path;
 use std::time::Duration;
 
 use kodora_core::graph::{Graph, NodeInfo, ServiceInfo};
@@ -10,14 +9,14 @@ use kodora_core::signature::parse_signature;
 use kodora_core::text;
 
 use crate::error::CliError;
-use crate::live;
+use crate::live::{self, Target};
 use crate::nodes::format_table;
 use crate::topic::parse_message;
 
-/// Prints the services offered by the robot running in the project
-/// containing `dir`. `all` also shows those of the hidden tool nodes.
-pub fn list(dir: &Path, all: bool) -> Result<i32, CliError> {
-    let node = live::connect("service", dir)?;
+/// Prints the services offered by the robot that `target` names. `all`
+/// also shows those of the hidden tool nodes.
+pub fn list(target: &Target, all: bool) -> Result<i32, CliError> {
+    let node = live::connect("service", target)?;
     let graph = Graph::watch(&node)?;
     let nodes: Vec<NodeInfo> = graph
         .nodes()
@@ -64,9 +63,9 @@ pub struct CallOptions {
 }
 
 /// Calls `service` and prints its answer.
-pub fn call(dir: &Path, service: &str, options: &CallOptions) -> Result<i32, CliError> {
+pub fn call(target: &Target, service: &str, options: &CallOptions) -> Result<i32, CliError> {
     let service = normalize_service(service)?;
-    let node = live::connect("service", dir)?;
+    let node = live::connect("service", target)?;
     let graph = Graph::watch(&node)?;
     let nodes = graph.nodes();
     let Some(info) = find(&nodes, &service) else {

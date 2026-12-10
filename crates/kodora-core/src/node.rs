@@ -36,7 +36,7 @@ pub fn endpoint_from_env() -> String {
     std::env::var(ENDPOINT_ENV).unwrap_or_else(|_| DEFAULT_ENDPOINT.to_owned())
 }
 
-fn base_config(mode: &str) -> Result<zenoh::Config> {
+pub(crate) fn base_config(mode: &str) -> Result<zenoh::Config> {
     let mut config = zenoh::Config::default();
     config.insert_json5("mode", &format!("{mode:?}"))?;
     // No multicast discovery: everything goes through the local router.
@@ -58,21 +58,7 @@ pub struct Router {
 impl Router {
     /// Starts a router listening on `endpoint` (for example `127.0.0.1:7447`).
     pub fn start(endpoint: &str) -> Result<Self> {
-        let start_error = |details: String| Error::RouterStart {
-            endpoint: endpoint.to_owned(),
-            details,
-        };
-        let mut config = base_config("router")?;
-        config
-            .insert_json5("listen/endpoints", &format!(r#"["tcp/{endpoint}"]"#))
-            .map_err(|err| start_error(err.to_string()))?;
-        let session = zenoh::open(config)
-            .wait()
-            .map_err(|err| start_error(err.to_string()))?;
-        Ok(Self {
-            endpoint: endpoint.to_owned(),
-            _session: session,
-        })
+        Self::open(endpoint, endpoint.to_owned(), false)
     }
 
     /// Starts a router on a free port of `127.0.0.1`.
@@ -80,10 +66,74 @@ impl Router {
         Self::start(&format!("127.0.0.1:{}", free_local_port()?))
     }
 
+    /// Starts a router visible on the local network (see
+    /// [`crate::discovery`]): it listens on every network interface and
+    /// answers discovery requests. Its port is
+    /// [`NETWORK_PORT`](crate::discovery::NETWORK_PORT) when that port is
+    /// free (so an address alone is enough to reach it), another one
+    /// otherwise.
+    ///
+    /// It never connects to the other routers it sees: two robots on the
+    /// same network stay separate.
+    pub fn start_network() -> Result<Self> {
+        let port = if port_is_free(crate::discovery::NETWORK_PORT) {
+            crate::discovery::NETWORK_PORT
+        } else {
+            free_local_port()?
+        };
+        Self::open(
+            &format!("0.0.0.0:{port}"),
+            format!("127.0.0.1:{port}"),
+            true,
+        )
+    }
+
+    /// Starts a router listening on `listen`, reached by the nodes of this
+    /// computer at `endpoint`. With `network`, it answers discovery.
+    fn open(listen: &str, endpoint: String, network: bool) -> Result<Self> {
+        let start_error = |details: String| Error::RouterStart {
+            endpoint: listen.to_owned(),
+            details,
+        };
+        let mut config = base_config("router")?;
+        config
+            .insert_json5("listen/endpoints", &format!(r#"["tcp/{listen}"]"#))
+            .map_err(|err| start_error(err.to_string()))?;
+        if network {
+            // Answer the multicast discovery of the tools (`kd robots`).
+            // Routers never connect to the routers they discover (Zenoh's
+            // default for routers; tests/discovery.rs checks it), and
+            // gossip stays off.
+            config.insert_json5("scouting/multicast/enabled", "true")?;
+        }
+        let session = zenoh::open(config)
+            .wait()
+            .map_err(|err| start_error(err.to_string()))?;
+        Ok(Self {
+            endpoint,
+            _session: session,
+        })
+    }
+
     /// The address nodes must connect to (for example `127.0.0.1:7447`).
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
+
+    /// The port the router listens on.
+    pub fn port(&self) -> u16 {
+        self.endpoint
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok())
+            .unwrap_or_default()
+    }
+}
+
+/// Whether nothing listens on `port`, on any interface.
+fn port_is_free(port: u16) -> bool {
+    // Both: on Windows, a program may listen on 127.0.0.1 only while
+    // 0.0.0.0 can still be bound.
+    TcpListener::bind(("0.0.0.0", port)).is_ok() && TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// Asks the operating system for a free TCP port on `127.0.0.1`.

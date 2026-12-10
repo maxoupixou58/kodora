@@ -18,13 +18,15 @@ START = (1.0, 1.0)
 
 
 @contextmanager
-def running(project: Path) -> Iterator[Path]:
-    """Runs `kd run` in the background; yields the file receiving its output."""
+def running(project: Path, *options: str) -> Iterator[Path]:
+    """Runs `kd run` with `options` in the background; yields the file
+    receiving its output."""
     log = project / "kd-run.log"
     with log.open("w", encoding="utf-8") as output:
         # The output goes to a file, not a pipe: nothing can block on it.
         process = subprocess.Popen(
-            [sys.executable, "-m", "kodora", "run", "--python", sys.executable, "--headless"],
+            [sys.executable, "-m", "kodora", "run", "--python", sys.executable, "--headless"]
+            + list(options),
             cwd=project,
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -176,7 +178,7 @@ def test_node_list_shows_the_program_of_each_node(hello: tuple[Path, Path]) -> N
 
 def test_doctor_checks_the_running_robot(rover: Path) -> None:
     out = kd("doctor", cwd=rover).stdout
-    assert "The robot is running (router 127.0.0.1:" in out, out
+    assert "The robot `rover` is running (router 127.0.0.1:" in out, out
     assert re.search(r"^  avoid\s+nodes/avoid\.py\s+/cmd_vel\s+/scan\s+-$", out, re.M), out
     assert re.search(r"^  /scan\s+LaserScan\s+\d+\.\d Hz\s+sim\s+avoid$", out, re.M), out
     assert "✓ the nodes agree on their topics" in out, out

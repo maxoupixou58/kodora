@@ -11,7 +11,7 @@ use crate::names::normalize_topic;
 use crate::node::Node;
 
 /// Zenoh key of the data `name` (`sim/world` gives `kd/@sim/world`).
-fn data_key(name: &str) -> Result<String> {
+pub(crate) fn data_key(name: &str) -> Result<String> {
     let name = normalize_topic(name)?;
     Ok(format!("kd/@{}", &name[1..]))
 }

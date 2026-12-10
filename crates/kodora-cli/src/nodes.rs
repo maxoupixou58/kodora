@@ -1,17 +1,15 @@
 //! `kd node list`: the nodes of the running robot.
 
-use std::path::Path;
-
 use anstyle::Style;
 use kodora_core::graph::{Graph, NodeInfo, host_name};
 
 use crate::error::CliError;
-use crate::live;
+use crate::live::{self, Target};
 
-/// Prints the nodes of the robot running in the project containing `dir`.
+/// Prints the nodes of the robot that `target` names.
 /// `all` also shows the hidden tool nodes (`_…`).
-pub fn list(dir: &Path, all: bool) -> Result<i32, CliError> {
-    let node = live::connect("node", dir)?;
+pub fn list(target: &Target, all: bool) -> Result<i32, CliError> {
+    let node = live::connect("node", target)?;
     let graph = Graph::watch(&node)?;
     let nodes: Vec<NodeInfo> = graph
         .nodes()
