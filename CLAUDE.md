@@ -18,13 +18,20 @@ question: **does it keep the first five minutes simple?**
 ```
 crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
                      codec.rs (CDR encoding), node.rs (Router, Node, Publisher,
-                     Subscriber, Inbox over Zenoh), names.rs, meta.rs, error.rs
+                     Subscriber, Inbox over Zenoh), msgs.rs (standard messages),
+                     names.rs, meta.rs, error.rs
+crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
+                     and PNG worlds), sim.rs (kinematics, collisions,
+                     odometry), lidar.rs, geometry.rs, rng.rs
+crates/kodora-view   Simulator window (egui/eframe): app.rs (drawing, mouse,
+                     keyboard), link.rs (topics), transform.rs, teleop.rs
 crates/kodora-cli    `kodora` / `kd` command: config.rs (robot.yaml), new.rs
-                     (+ templates/hello), run.rs, doctor.rs, error.rs
+                     (+ templates/), run.rs, sim_node.rs (simulator thread of
+                     `kd run`), view.rs (hidden `kd view`), doctor.rs, error.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
 python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py),
-                     exceptions (_errors.py)
+                     standard messages (msgs.py), exceptions (_errors.py)
 tests/python         pytest: API tests and end-to-end `kd new` + `kd run`
 ```
 
@@ -37,7 +44,16 @@ Key decisions:
 - Messages are encoded in little-endian **CDR** (ROS 2 wire format).
 - Errors carry stable codes: KD01xx schema, KD02xx codec, KD03xx names and
   connection, KD04xx type checks, KD05xx robot.yaml, KD06xx `kd new`,
-  KD07xx `kd run`. Never reuse a code for a different error.
+  KD07xx `kd run` and `kd view`, KD08xx simulator and worlds. Never reuse a
+  code for a different error.
+- Standard messages are defined twice, identically: in Rust (msgs.rs, the
+  simulator publishes them) and in Python (msgs.py). A test checks that their
+  fingerprints are equal.
+- With a `simulator:` section, `kd run` runs the simulator in a thread
+  (physics at 50 Hz, real time) and starts the window as a separate process
+  (`python -m kodora view`), so a display problem never stops the robot.
+  Closing the window stops everything; `--headless` skips it. Keyboard
+  commands go to `/cmd_vel/teleop` and take priority over `/cmd_vel`.
 - `node.spin()` handles timers and messages one at a time on the Python
   thread; waits release the GIL and return every 100 ms so Ctrl+C works.
 
@@ -49,6 +65,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --exclude kodora-py         # Rust tests (kodora-py is tested via pytest)
 uv sync                                            # build the Rust extension + install the package in .venv
 uv run pytest                                      # Python tests
+KODORA_TEST_WINDOW=1 uv run pytest                 # also open the real window (needs a screen)
 uv run ruff check . && uv run ruff format --check .
 uv run kd --help                                   # try the CLI
 ```
@@ -80,7 +97,7 @@ Windows and Linux (`.github/workflows/ci.yml`).
 
 ### Rust
 
-- Edition 2024, stable toolchain.
+- Edition 2024, stable toolchain, MSRV 1.95 (required by eframe).
 - `cargo fmt` and `cargo clippy -D warnings` clean.
 - Libraries: no `unwrap()`/`expect()` outside tests; errors with `thiserror`,
   `anyhow` only in the CLI binary.

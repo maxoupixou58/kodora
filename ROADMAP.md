@@ -11,6 +11,9 @@ Linux.
 
 ## v0.1 — MVP: "Hello, pub/sub" (Windows in minutes)
 
+**Status: done** (tested on a fresh Windows PC; installed from the wheels
+built by the CI until the first PyPI release).
+
 **Goal**: prove the core promise on the smallest possible scope. Two Python
 nodes talk to each other on a fresh Windows machine, in a few minutes, with
 no compiler and no ROS installed.
@@ -18,8 +21,8 @@ no compiler and no ROS installed.
 Scope:
 
 - Rust core: nodes, publishers, subscribers over Zenoh (local machine).
-- Messages defined in code: Python dataclasses (`@msg`) and Rust structs,
-  serialized automatically.
+- Messages defined in code: Python dataclasses (`@msg`), serialized
+  automatically. (Rust structs as user messages moved to "Later".)
 - Python API (PyO3 + maturin), published as prebuilt wheels for Windows and
   Linux.
 - `kodora` CLI (Rust), with the short alias `kd`:
@@ -43,13 +46,18 @@ Not in v0.1: simulator, web UI, services, ROS 2, macOS, multiple machines.
 
 ## v0.2 — "My first robot" (2D simulation)
 
-- Built-in 2D simulator in Rust: differential-drive robot, lidar, simple
-  worlds.
-- Standard messages: `Twist`, `LaserScan`, `Pose2D`, `Odometry`, `Image`
-  (minimal set).
-- Keyboard teleoperation node.
-- Web viewer: see the robot, the lidar and the world in the browser.
-- `kodora new --template mobile-robot`.
+- Built-in 2D simulator in Rust: differential-drive robot with simple
+  kinematics, 360° lidar, odometry that drifts, light noise (can be turned
+  off). Worlds in YAML (walls, boxes, cylinders) or drawn as a PNG image.
+- Standard messages, simplified but not limited to 2D: `Vector3`, `Twist`,
+  `Pose`, `Odometry`, `LaserScan`, with shortcuts (`Twist.drive`,
+  `scan.ranges_between`). `Image` comes with a camera.
+- Simulator window (a native application, not the browser): the world, the
+  robot, its lidar; keyboard driving takes over from the nodes.
+- `robot.yaml` declares the simulator; `kd run` starts it with its window
+  (`--headless` without).
+- `kodora new --template mobile-robot`, with an obstacle-avoidance example.
+- One robot per simulation.
 
 **Done when**: the "first five minutes" experience of VISION.md works, and a
 student can write an obstacle-avoidance node in Python in under an hour.
@@ -117,7 +125,9 @@ Raspberry Pi robot.
 - Recording and replay (bag-like), with playback in the web UI.
 - Bridge to a 3D simulator (Gazebo, Webots or MuJoCo).
 - Node lifecycle (managed start/stop), for teams that need it.
-- Rust user API polished and documented.
+- Rust user API polished and documented, including messages as Rust
+  structs.
+- Several robots in one simulation.
 - Teaching material: a free course built on Kodora.
 - Toward 1.0 for SMEs: API stability guarantees, long-term support releases,
   performance benchmarks, security review.
