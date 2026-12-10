@@ -16,13 +16,17 @@ pub const NAME: &str = "view";
 
 /// How many past positions are kept to draw the robot's path.
 const TRAIL_LENGTH: usize = 2000;
+/// A new point is added to the path after the robot moved this far (m).
+const TRAIL_STEP: f64 = 0.02;
 
 /// The latest data received from the robot.
 #[derive(Debug, Default, Clone)]
 pub struct Latest {
     pub pose: Option<Pose>,
     pub odometry: Option<Odometry>,
-    pub scan: Option<LaserScan>,
+    /// The latest scan, and where the robot was when it was taken: the
+    /// robot may have turned since, and the scan must be drawn from there.
+    pub scan: Option<(Pose, LaserScan)>,
     /// Where the robot went, oldest first.
     pub trail: VecDeque<Point>,
     pub last_message: Option<Instant>,
@@ -103,18 +107,25 @@ fn listen(inbox: &Inbox, ids: &[u64], latest: &Mutex<Latest>, ctx: &egui::Contex
         let mut latest = lock(latest);
         if received.subscriber == pose_id {
             if let Some(pose) = Pose::from_value(&value) {
-                latest
+                let here = Point::new(pose.position.x, pose.position.y);
+                let moved = latest
                     .trail
-                    .push_back(Point::new(pose.position.x, pose.position.y));
-                if latest.trail.len() > TRAIL_LENGTH {
-                    latest.trail.pop_front();
+                    .back()
+                    .is_none_or(|last| (here - *last).length() >= TRAIL_STEP);
+                if moved {
+                    latest.trail.push_back(here);
+                    if latest.trail.len() > TRAIL_LENGTH {
+                        latest.trail.pop_front();
+                    }
                 }
                 latest.pose = Some(pose);
             }
         } else if received.subscriber == odom_id {
             latest.odometry = Odometry::from_value(&value);
         } else if received.subscriber == scan_id {
-            latest.scan = LaserScan::from_value(&value);
+            // The simulator publishes the pose just before each scan.
+            let scan = LaserScan::from_value(&value);
+            latest.scan = latest.pose.zip(scan);
         }
         latest.last_message = Some(Instant::now());
         drop(latest);

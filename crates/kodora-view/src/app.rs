@@ -230,8 +230,8 @@ impl ViewerApp {
         }
         match &latest.pose {
             Some(pose) => {
-                if let Some(scan) = &latest.scan {
-                    draw_scan(&painter, &view, pose, scan);
+                if let Some((scan_pose, scan)) = &latest.scan {
+                    draw_scan(&painter, &view, scan_pose, scan);
                 }
                 draw_robot(&painter, &view, pose, radius, Some(ROBOT), Color32::WHITE);
             }

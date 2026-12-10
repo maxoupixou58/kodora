@@ -8,7 +8,7 @@
 //! |------------------|-------------|-------|-----------------------------------|
 //! | `/scan`          | `LaserScan` | 10 Hz | what the lidar sees               |
 //! | `/odom`          | `Odometry`  | 25 Hz | where the wheels say the robot is |
-//! | `/sim/pose`      | `Pose`      | 25 Hz | where the robot really is         |
+//! | `/sim/pose`      | `Pose`      | 50 Hz | where the robot really is         |
 //! | `/cmd_vel`       | `Twist`     | in    | speed commands from the nodes     |
 //! | `/cmd_vel/teleop`| `Twist`     | in    | keyboard commands (they win)      |
 
@@ -29,7 +29,9 @@ pub const NAME: &str = "sim";
 
 /// Physics steps per second.
 const RATE_HZ: u32 = 50;
-/// Odometry and pose are published every this many steps (25 Hz).
+/// Odometry is published every this many steps (25 Hz). The true pose is
+/// published at every step, before the scan: so a scan always arrives right
+/// after the pose it was taken from (the window draws them together).
 const ODOM_EVERY: u64 = 2;
 /// The lidar turns once every this many steps (10 Hz).
 const SCAN_EVERY: u64 = 5;
@@ -125,8 +127,11 @@ impl Running {
                     pose.position.x, pose.position.y
                 ));
             }
+            let pose = self.sim.pose();
+            self.publish(Which::Pose, &pose.to_value());
             if steps.is_multiple_of(ODOM_EVERY) {
-                self.publish_odometry();
+                let odometry = self.sim.odometry();
+                self.publish(Which::Odom, &odometry.to_value());
             }
             if steps.is_multiple_of(SCAN_EVERY) {
                 let scan = self.sim.scan();
@@ -160,13 +165,6 @@ impl Running {
                 Err(err) => self.say(&format!("error[{}]: {err}", err.code())),
             }
         }
-    }
-
-    fn publish_odometry(&mut self) {
-        let odometry = self.sim.odometry();
-        let pose = self.sim.pose();
-        self.publish(Which::Odom, &odometry.to_value());
-        self.publish(Which::Pose, &pose.to_value());
     }
 
     fn publish(&mut self, which: Which, value: &kodora_core::Value) {
