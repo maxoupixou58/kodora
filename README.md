@@ -36,7 +36,7 @@ packages (wheels). With the [GitHub CLI](https://cli.github.com/), on Windows
 (PowerShell):
 
 ```powershell
-gh run download --repo maxoupixou58/kodora --name wheels-windows-latest --dir $HOME\kodora-wheel
+gh run download --repo maxoupixou58/kodora --name wheels-windows-x64 --dir $HOME\kodora-wheel
 $wheel = (Get-ChildItem $HOME\kodora-wheel\*.whl).FullName
 uv tool install $wheel
 kd new my_robot --kodora-source $wheel
@@ -44,7 +44,12 @@ cd my_robot
 kd run
 ```
 
-On Linux, use `--name wheels-ubuntu-latest` and `wheel=$(ls ~/kodora-wheel/*.whl)`.
+On Linux, use `--name wheels-linux-x86_64` and `wheel=$(ls ~/kodora-wheel/*.whl)`.
+
+If `uv tool install` says that the wheel *is compatible with Windows
+(`win_amd64`), but you're on Windows (`win32`)*, the Python that uv found
+first is a 32-bit one: download `--name wheels-windows-x86` instead. Once
+Kodora is on PyPI, uv will pick the right package by itself.
 
 ## Your first nodes
 

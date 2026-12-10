@@ -16,21 +16,32 @@ concurrency:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }})
+    name: Build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - name: windows-x64
+            os: windows-latest
             target: x64
-          - os: ubuntu-latest
+            python-arch: x64
+          # Some Windows PCs have a 32-bit Python first in PATH, and uv then
+          # uses it: ship a 32-bit wheel too so that Kodora works anyway.
+          - name: windows-x86
+            os: windows-latest
+            target: x86
+            python-arch: x86
+          - name: linux-x86_64
+            os: ubuntu-latest
             target: x86_64
+            python-arch: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+          architecture: ${{ matrix.python-arch }}
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
@@ -39,16 +50,25 @@ jobs:
           sccache: true
       - uses: actions/upload-artifact@v7
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.name }}
           path: dist/*.whl
 
   try:
-    name: Try as a user (${{ matrix.os }})
+    name: Try as a user (${{ matrix.name }})
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          # uv alone, on a fresh machine: uv downloads a Python itself.
+          - name: windows-x64
+            os: windows-latest
+          - name: linux-x86_64
+            os: ubuntu-latest
+          # A 32-bit Python that uv uses for everything.
+          - name: windows-x86
+            os: windows-latest
+            python32: true
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -56,8 +76,17 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.name }}
           path: dist
+      - uses: actions/setup-python@v7
+        if: matrix.python32
+        id: python32
+        with:
+          python-version: "3.13"
+          architecture: x86
+      - name: Make uv use the 32-bit Python
+        if: matrix.python32
+        run: echo "UV_PYTHON=${{ steps.python32.outputs.python-path }}" >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@v7
       - name: Install the kd command
         run: |
@@ -72,3 +101,10 @@ jobs:
           kd run --exit-after 8 | tee run.log
           grep -q "received  Chatter" run.log
           kd doctor
+      - name: Check that the robot really ran on a 32-bit Python
+        if: matrix.python32
+        run: |
+          cd "$RUNNER_TEMP/hello"
+          bits=$(uv run --no-sync python -c "import struct; print(struct.calcsize('P') * 8)")
+          echo "Python: $bits-bit"
+          test "$bits" = 32
