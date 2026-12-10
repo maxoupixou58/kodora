@@ -66,6 +66,10 @@ pub struct NodeInfo {
     /// Parameters, with their current values (see [`Node::declare_param`]).
     #[serde(default)]
     pub params: BTreeMap<String, serde_json::Value>,
+    /// Grows each time the node describes itself: of two descriptions of a
+    /// node, the one with the higher revision is the newer.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 impl NodeInfo {
@@ -242,10 +246,7 @@ impl Presence {
                     pid: std::process::id(),
                     host: host_name(),
                     version: crate::VERSION.to_owned(),
-                    publishers: Vec::new(),
-                    subscribers: Vec::new(),
-                    services: Vec::new(),
-                    params: BTreeMap::new(),
+                    ..NodeInfo::default()
                 },
                 entries: Vec::new(),
                 services: Vec::new(),
@@ -338,7 +339,8 @@ impl Presence {
     /// The current description, in JSON.
     fn json(&self) -> Vec<u8> {
         let info = {
-            let state = self.lock();
+            let mut state = self.lock();
+            state.info.revision += 1;
             let mut info = state.info.clone();
             for (_, role, topic) in &state.entries {
                 match role {
@@ -544,9 +546,21 @@ fn store_info(state: &Mutex<GraphState>, sample: &Sample) {
         // A description we cannot read (another Kodora version?) is skipped.
         return;
     };
-    let mut state = lock(state);
-    state.infos.insert(node, info);
-    state.changes += 1;
+    keep_newest(&mut lock(state), node, info);
+}
+
+/// Stores the description `info` of `node`, unless a newer one is known:
+/// the answer to a request may arrive after an update the node published
+/// later.
+fn keep_newest(state: &mut GraphState, node: String, info: NodeInfo) {
+    let newer_known = state
+        .infos
+        .get(&node)
+        .is_some_and(|known| known.revision > info.revision);
+    if !newer_known {
+        state.infos.insert(node, info);
+        state.changes += 1;
+    }
 }
 
 /// Asks the nodes matching `key` for their description.
@@ -596,6 +610,25 @@ fn lock(state: &Mutex<GraphState>) -> MutexGuard<'_, GraphState> {
 mod tests {
     use super::*;
     use crate::msgs::{LaserScan, Message, Twist};
+
+    #[test]
+    fn a_late_description_does_not_replace_a_newer_one() {
+        let described = |revision: u64, topics: usize| NodeInfo {
+            name: "avoid".to_owned(),
+            revision,
+            subscribers: vec![TopicInfo::new("/scan", &LaserScan::schema()); topics],
+            ..NodeInfo::default()
+        };
+        let mut state = GraphState::default();
+        let node = String::from("avoid/1");
+        keep_newest(&mut state, node.clone(), described(2, 1));
+        // The answer to a request made before the subscription arrives late.
+        keep_newest(&mut state, node.clone(), described(1, 0));
+        assert_eq!(state.infos[&node].subscribers.len(), 1);
+        assert_eq!(state.changes, 1);
+        keep_newest(&mut state, node.clone(), described(3, 2));
+        assert_eq!(state.infos[&node].subscribers.len(), 2);
+    }
 
     fn info(
         name: &str,
