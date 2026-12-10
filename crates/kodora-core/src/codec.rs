@@ -95,6 +95,13 @@ pub enum CodecError {
 
     #[error("received message is corrupted: field `{path}` {reason}")]
     Corrupted { path: String, reason: &'static str },
+
+    #[error("`{message}` has no field `{path}`; its fields are: {known}")]
+    UnknownField {
+        message: String,
+        path: String,
+        known: String,
+    },
 }
 
 impl CodecError {
@@ -107,6 +114,7 @@ impl CodecError {
             CodecError::BadHeader { .. } => "KD0204",
             CodecError::Truncated { .. } => "KD0205",
             CodecError::Corrupted { .. } => "KD0206",
+            CodecError::UnknownField { .. } => "KD0207",
         }
     }
 }
@@ -358,7 +366,7 @@ impl Reader<'_> {
     }
 }
 
-fn join(path: &str, name: &str) -> String {
+pub(crate) fn join(path: &str, name: &str) -> String {
     if path.is_empty() {
         name.to_owned()
     } else {

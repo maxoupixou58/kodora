@@ -71,7 +71,7 @@ class Node:
         name = name or os.environ.get("KODORA_NODE_NAME")
         if not name:
             raise TypeError('give your node a name, for example: Node("talker")')
-        self._core = _core.Node(name, endpoint or _core.default_endpoint())
+        self._core = _core.Node(name, endpoint or _core.default_endpoint(), _program())
         self.params: dict[str, Any] = json.loads(os.environ.get("KODORA_PARAMS") or "{}")
         self._callbacks: dict[int, Callable[[Any], Any]] = {}
         self._timers: list[_Timer] = []
@@ -167,6 +167,15 @@ class Node:
     def stop(self) -> None:
         """Makes :meth:`spin` return (for example from a callback)."""
         self._running = False
+
+
+def _program() -> str:
+    """What runs this node, shown by the tools: the script from ``robot.yaml``."""
+    program = os.environ.get("KODORA_NODE_PROGRAM")
+    if program:
+        return program
+    script = sys.argv[0] if sys.argv else ""
+    return os.path.basename(script) or "python"
 
 
 def _message_type_of(callback: Callable[..., Any], topic: str) -> type:

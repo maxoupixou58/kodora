@@ -11,8 +11,9 @@ use kodora_core::msgs::{LaserScan, Message, Odometry, Pose, Twist};
 use kodora_core::{Inbox, Node, Publisher, Subscriber};
 use kodora_sim::geometry::Point;
 
-/// Name of the window's node.
-pub const NAME: &str = "view";
+/// Name of the window's node. It starts with `_`: the window is a tool,
+/// hidden from `kd node list` (several windows may be open at once).
+pub const NAME: &str = "_view";
 
 /// How many past positions are kept to draw the robot's path.
 const TRAIL_LENGTH: usize = 2000;
@@ -45,6 +46,7 @@ impl Link {
     /// robot is running.
     pub fn connect(endpoint: &str) -> kodora_core::Result<Self> {
         let node = Arc::new(Node::connect(NAME, endpoint)?);
+        node.set_program("window");
         let inbox = Inbox::new();
         let subscribers = vec![
             node.subscriber("sim/pose", Pose::schema(), &inbox)?,

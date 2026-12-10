@@ -73,6 +73,7 @@ impl SimNode {
             },
         )?;
         let node = Node::connect(NAME, endpoint)?;
+        node.set_program("simulator");
         let inbox = Inbox::new();
         let commands = node.subscriber("cmd_vel", Twist::schema(), &inbox)?;
         let teleop = node.subscriber("cmd_vel/teleop", Twist::schema(), &inbox)?;

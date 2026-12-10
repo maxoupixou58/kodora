@@ -15,6 +15,7 @@ use zenoh::sample::Sample;
 
 use crate::codec::{self, Value};
 use crate::error::{Error, Result};
+use crate::graph::{Declared, Presence, Role};
 use crate::meta::Metadata;
 use crate::names::{check_node_name, normalize_topic, topic_key};
 use crate::schema::Schema;
@@ -101,9 +102,14 @@ fn free_local_port() -> Result<u16> {
 // ---------------------------------------------------------------------------
 
 /// A node: one program of the robot, with a unique name.
+///
+/// A node describes itself to the tools (`kd node list`, the window): see
+/// [`crate::graph`].
 pub struct Node {
     name: String,
     session: zenoh::Session,
+    presence: Arc<Presence>,
+    _declared: Declared,
 }
 
 impl Node {
@@ -126,15 +132,34 @@ impl Node {
         let session = zenoh::open(config)
             .wait()
             .map_err(|err| unreachable(err.to_string()))?;
+        let (presence, declared) = Presence::declare(&session, name)?;
         Ok(Self {
             name: name.to_owned(),
             session,
+            presence,
+            _declared: declared,
         })
     }
 
     /// The node name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Unique identifier of this node (two nodes may have the same name).
+    pub fn id(&self) -> String {
+        self.presence.id()
+    }
+
+    /// Says what runs this node (for example `nodes/avoid.py`), for the
+    /// tools.
+    pub fn set_program(&self, program: &str) {
+        self.presence.set_program(program);
+    }
+
+    /// The Zenoh session, for the other modules of this crate.
+    pub(crate) fn session(&self) -> &zenoh::Session {
+        &self.session
     }
 
     /// Creates a publisher of `schema` messages on `topic`.
@@ -147,11 +172,16 @@ impl Node {
         }
         .encode();
         let inner = self.session.declare_publisher(topic_key(&topic)).wait()?;
+        let entry = self.presence.add(Role::Publisher, &topic, &schema);
         Ok(Publisher {
             topic,
             schema,
             metadata,
             inner,
+            _listed: Listed {
+                presence: Arc::clone(&self.presence),
+                entry,
+            },
         })
     }
 
@@ -183,10 +213,17 @@ impl Node {
                 let _ = sender.send((id, check.clone(), sample));
             })
             .wait()?;
+        let entry = self
+            .presence
+            .add(Role::Subscriber, &topic.topic, &topic.schema);
         Ok(Subscriber {
             id,
             topic,
             _inner: inner,
+            _listed: Listed {
+                presence: Arc::clone(&self.presence),
+                entry,
+            },
         })
     }
 }
@@ -201,6 +238,20 @@ pub struct Publisher {
     schema: Arc<Schema>,
     metadata: Vec<u8>,
     inner: zenoh::pubsub::Publisher<'static>,
+    _listed: Listed,
+}
+
+/// A publisher or subscriber listed in its node's description. Dropping it
+/// removes it from the description.
+struct Listed {
+    presence: Arc<Presence>,
+    entry: u64,
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.presence.remove(self.entry);
+    }
 }
 
 impl Publisher {
@@ -237,6 +288,7 @@ pub struct Subscriber {
     id: u64,
     topic: Arc<TopicCheck>,
     _inner: zenoh::pubsub::Subscriber<()>,
+    _listed: Listed,
 }
 
 impl Subscriber {

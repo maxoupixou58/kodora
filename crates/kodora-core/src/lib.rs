@@ -5,11 +5,14 @@
 
 pub mod codec;
 pub mod error;
+pub mod graph;
 mod meta;
 pub mod msgs;
 pub mod names;
 pub mod node;
 pub mod schema;
+pub mod signature;
+pub mod text;
 
 pub use codec::{CodecError, Value, decode, encode};
 pub use error::{Error, Result};

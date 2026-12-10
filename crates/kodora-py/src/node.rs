@@ -52,12 +52,18 @@ pub struct PyNode {
 #[pymethods]
 impl PyNode {
     /// Connects a node named `name` to the router at `endpoint`.
+    /// `program` says what runs it (for example `nodes/avoid.py`), for the
+    /// tools.
     #[new]
-    fn new(py: Python<'_>, name: &str, endpoint: &str) -> PyResult<Self> {
+    #[pyo3(signature = (name, endpoint, program=None))]
+    fn new(py: Python<'_>, name: &str, endpoint: &str, program: Option<&str>) -> PyResult<Self> {
         // Connecting can take a few seconds: let other Python threads run.
         let node = py
             .detach(|| Node::connect(name, endpoint))
             .map_err(|err| core_error(py, &err))?;
+        if let Some(program) = program {
+            node.set_program(program);
+        }
         Ok(Self {
             node,
             inbox: Inbox::new(),

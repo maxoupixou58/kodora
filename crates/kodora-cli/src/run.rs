@@ -30,6 +30,9 @@ use crate::sim_node::{self, SimNode};
 /// How long nodes get to stop by themselves after Ctrl+C before being killed.
 const GRACE_PERIOD: Duration = Duration::from_secs(3);
 
+/// Label of the window's lines in the output of `kd run`.
+const WINDOW_LABEL: &str = "view";
+
 const COLORS: [AnsiColor; 6] = [
     AnsiColor::Cyan,
     AnsiColor::Magenta,
@@ -74,7 +77,7 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     if robot.simulator.is_some() {
         names.push(sim_node::NAME);
         if !options.headless {
-            names.push(kodora_view::NAME);
+            names.push(WINDOW_LABEL);
         }
     }
     let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
@@ -117,12 +120,11 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     };
     let mut window = None;
     if robot.simulator.is_some() && !options.headless {
-        let view_prefix = prefix(1, kodora_view::NAME);
+        let view_prefix = prefix(1, WINDOW_LABEL);
         if display_available() {
             let child = spawn_window(&python, &robot.root, router.endpoint())?;
             anstream::println!("{view_prefix}opening the window (drive: arrows / WASD / ZQSD)");
-            window =
-                Some(RunningNode::new(kodora_view::NAME.to_owned(), view_prefix, child).window());
+            window = Some(RunningNode::new(WINDOW_LABEL.to_owned(), view_prefix, child).window());
         } else {
             anstream::println!("{view_prefix}no screen found: running without the window");
         }

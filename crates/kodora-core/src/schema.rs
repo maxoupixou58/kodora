@@ -102,6 +102,15 @@ pub enum SchemaError {
 
     #[error("message `{message}` has two fields named `{field}`: rename one of them")]
     DuplicateField { message: String, field: String },
+
+    #[error(
+        "cannot read the message type `{signature}`: {reason}.\n\
+         Fix: make sure every node and tool uses the same Kodora version."
+    )]
+    BadSignature {
+        signature: String,
+        reason: &'static str,
+    },
 }
 
 impl SchemaError {
@@ -111,6 +120,7 @@ impl SchemaError {
             SchemaError::InvalidTypeName { .. } => "KD0101",
             SchemaError::InvalidFieldName { .. } => "KD0102",
             SchemaError::DuplicateField { .. } => "KD0103",
+            SchemaError::BadSignature { .. } => "KD0104",
         }
     }
 }
@@ -224,7 +234,7 @@ fn is_identifier(name: &str) -> bool {
 
 /// 64-bit FNV-1a hash. Implemented here (it is a few lines) so that the
 /// fingerprint never changes because a dependency changed.
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash = OFFSET_BASIS;
