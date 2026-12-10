@@ -1,8 +1,12 @@
 """End-to-end tests of the `kd` command: kd new, then kd run."""
 
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 
 def kd(*args: str, cwd: Path, timeout: float = 120) -> subprocess.CompletedProcess[str]:
@@ -64,3 +68,48 @@ def test_doctor_in_a_new_project(tmp_path: Path) -> None:
     assert "local messaging works" in out, out
     # The environment is created by the first `kd run`: only a warning.
     assert "not created yet" in out, out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT to a process group")
+def test_ctrl_c_stops_every_node(tmp_path: Path) -> None:
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    project = tmp_path / "hello"
+    # A node that quits at once on Ctrl+C, before kd run looks at its nodes
+    # again: it must still be reported as stopped, not as exited.
+    (project / "nodes" / "quick.py").write_text(
+        "import os, signal, time\n"
+        "signal.signal(signal.SIGINT, lambda *_: os._exit(0))\n"
+        "while True:\n"
+        "    time.sleep(1)\n"
+    )
+    with (project / "robot.yaml").open("a") as robot:
+        robot.write("  quick:\n    run: nodes/quick.py\n")
+    # A new session (process group) so that SIGINT reaches kd run and its
+    # nodes together, like Ctrl+C in a terminal, without reaching pytest.
+    process = subprocess.Popen(
+        [sys.executable, "-m", "kodora", "run", "--python", sys.executable],
+        cwd=project,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        start_new_session=True,
+    )
+    try:
+        assert process.stdout is not None
+        lines = []
+        for line in process.stdout:
+            lines.append(line)
+            if "[listener] received" in line:
+                break
+        os.killpg(process.pid, signal.SIGINT)
+        rest, errors = process.communicate(timeout=15)
+    finally:
+        process.kill()
+    out = "".join(lines) + rest
+    assert process.returncode == 0, out + errors
+    assert "Stopping…" in out, out
+    assert "[talker  ] stopped" in out, out
+    assert "[listener] stopped" in out, out
+    assert "[quick   ] stopped" in out, out
+    assert "exited" not in out, out

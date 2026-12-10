@@ -85,12 +85,9 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     let start = Instant::now();
     let mut stopping_since: Option<Instant> = None;
     loop {
-        for node in &mut nodes {
-            node.poll(stopping_since.is_some());
-        }
-        if nodes.iter().all(|node| node.status.is_some()) {
-            break;
-        }
+        // Look for Ctrl+C *before* looking at the nodes: they receive Ctrl+C
+        // too and may already have quit, and they must then be reported as
+        // stopped, not as exited on their own.
         let time_is_up = options
             .exit_after
             .is_some_and(|limit| start.elapsed() >= limit);
@@ -112,6 +109,12 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
                     node.kill();
                 }
             }
+        }
+        for node in &mut nodes {
+            node.poll(stopping_since.is_some());
+        }
+        if nodes.iter().all(|node| node.status.is_some()) {
+            break;
         }
         thread::sleep(Duration::from_millis(50));
     }
