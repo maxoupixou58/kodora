@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use anstyle::{AnsiColor, Style};
 use kodora_core::Router;
 
+use crate::children;
 use crate::config::{FILE_NAME, NodeConfig, Robot};
 use crate::error::CliError;
 use crate::sim_node::{self, SimNode};
@@ -268,7 +269,8 @@ fn spawn_node(
     config: &NodeConfig,
     endpoint: &str,
 ) -> Result<Child, CliError> {
-    Command::new(python)
+    let mut command = Command::new(python);
+    command
         .arg("-u")
         .arg(&config.script)
         .current_dir(root)
@@ -280,21 +282,20 @@ fn spawn_node(
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| {
-            CliError::new(
-                "KD0704",
-                format!(
-                    "cannot start node `{}` with {}: {err}",
-                    config.name,
-                    python.display()
-                ),
-            )
-            .with_fix(format!(
-                "run `kd doctor` in the folder containing {FILE_NAME}"
-            ))
-        })
+        .stderr(Stdio::piped());
+    children::spawn(&mut command).map_err(|err| {
+        CliError::new(
+            "KD0704",
+            format!(
+                "cannot start node `{}` with {}: {err}",
+                config.name,
+                python.display()
+            ),
+        )
+        .with_fix(format!(
+            "run `kd doctor` in the folder containing {FILE_NAME}"
+        ))
+    })
 }
 
 /// Whether a window can be opened: on Linux, only with a graphical session.
@@ -309,7 +310,8 @@ fn display_available() -> bool {
 
 /// Starts `kd view` with the project's Python, like a node.
 fn spawn_window(python: &Path, root: &Path, endpoint: &str) -> Result<Child, CliError> {
-    Command::new(python)
+    let mut command = Command::new(python);
+    command
         .args(["-m", "kodora", "view"])
         .arg(root)
         .current_dir(root)
@@ -317,12 +319,11 @@ fn spawn_window(python: &Path, root: &Path, endpoint: &str) -> Result<Child, Cli
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| {
-            CliError::new("KD0708", format!("cannot open the simulator window: {err}"))
-                .with_fix("`kd run --headless` runs the robot without the window")
-        })
+        .stderr(Stdio::piped());
+    children::spawn(&mut command).map_err(|err| {
+        CliError::new("KD0708", format!("cannot open the simulator window: {err}"))
+            .with_fix("`kd run --headless` runs the robot without the window")
+    })
 }
 
 struct RunningNode {

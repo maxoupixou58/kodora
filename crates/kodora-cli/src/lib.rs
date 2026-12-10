@@ -3,6 +3,7 @@
 //! The CLI lives in a library so it can be called both from the standalone
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
+mod children;
 pub mod config;
 pub mod doctor;
 pub mod error;

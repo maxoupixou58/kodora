@@ -27,6 +27,13 @@ ctrlc.workspace = true
 anstream.workspace = true
 anstyle.workspace = true
 
+# Processes started by `kd run` end with it (see src/children.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security"] }
+
 [dev-dependencies]
 insta.workspace = true
 tempfile.workspace = true

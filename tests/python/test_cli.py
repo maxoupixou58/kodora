@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -127,3 +128,59 @@ def test_ctrl_c_stops_every_node(tmp_path: Path) -> None:
     assert "[listener] stopped" in out, out
     assert "[quick   ] stopped" in out, out
     assert "exited" not in out, out
+
+
+def process_is_running(pid: int) -> bool:
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return False
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    # A zombie (state Z) has ended; it only waits to be collected.
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+@pytest.mark.skipif(sys.platform not in ("win32", "linux"), reason="Windows and Linux only")
+def test_nodes_end_when_kd_run_is_killed(tmp_path: Path) -> None:
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    project = tmp_path / "hello"
+    (project / "nodes" / "sleeper.py").write_text(
+        "import os\nimport time\n\n"
+        "with open('pid.txt.tmp', 'w') as f:\n"
+        "    f.write(str(os.getpid()))\n"
+        "os.replace('pid.txt.tmp', 'pid.txt')\n"
+        "time.sleep(600)\n"
+    )
+    with (project / "robot.yaml").open("a") as robot:
+        robot.write("  sleeper:\n    run: nodes/sleeper.py\n")
+    run = subprocess.Popen(
+        [sys.executable, "-m", "kodora", "run", "--python", sys.executable]
+        + ["--exit-after", "120"],
+        cwd=project,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pid_file = project / "pid.txt"
+    deadline = time.monotonic() + 30
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    pid = int(pid_file.read_text())
+    assert process_is_running(pid)
+
+    # As with the Task Manager or `kill -9`: no chance to clean up.
+    run.kill()
+    run.wait()
+    deadline = time.monotonic() + 10
+    while process_is_running(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not process_is_running(pid), "the node kept running after kd run was killed"
