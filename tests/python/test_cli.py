@@ -145,7 +145,8 @@ def process_is_running(pid: int) -> bool:
             kernel32.CloseHandle(handle)
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # Gone, or ending while we read (ProcessLookupError).
         return False
     # A zombie (state Z) has ended; it only waits to be collected.
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
