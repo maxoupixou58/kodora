@@ -6,6 +6,7 @@
 pub mod codec;
 pub mod error;
 mod meta;
+pub mod msgs;
 pub mod names;
 pub mod node;
 pub mod schema;

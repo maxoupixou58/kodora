@@ -140,6 +140,15 @@ impl Schema {
         Ok(Self { name, fields })
     }
 
+    /// Creates a schema without checking the names. Only for definitions
+    /// written in Kodora itself, which tests check with [`Schema::new`].
+    pub(crate) fn trusted(name: &str, fields: Vec<Field>) -> Self {
+        Self {
+            name: name.to_owned(),
+            fields,
+        }
+    }
+
     /// The message type name, for example `Chatter`.
     pub fn name(&self) -> &str {
         &self.name

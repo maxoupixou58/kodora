@@ -23,11 +23,22 @@ fn default_endpoint() -> String {
     kodora_core::endpoint_from_env()
 }
 
+/// Fingerprints of the standard messages defined in Rust, by name. Tests use
+/// it to check that `kodora.msgs` defines the very same messages.
+#[pyfunction]
+fn standard_fingerprints() -> std::collections::HashMap<String, u64> {
+    kodora_core::msgs::all_schemas()
+        .iter()
+        .map(|schema| (schema.name().to_owned(), schema.fingerprint()))
+        .collect()
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", kodora_core::VERSION)?;
     m.add_function(wrap_pyfunction!(cli_main, m)?)?;
     m.add_function(wrap_pyfunction!(default_endpoint, m)?)?;
+    m.add_function(wrap_pyfunction!(standard_fingerprints, m)?)?;
     m.add_class::<schema::PySchema>()?;
     m.add_class::<node::PyNode>()?;
     m.add_class::<node::PyPublisher>()?;
