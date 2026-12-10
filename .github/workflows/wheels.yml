@@ -101,13 +101,15 @@ jobs:
         run: |
           uv tool install "$(ls dist/*.whl)"
           echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
-      - name: Create and run a robot
+      # Without the window: runners have no usable graphics on 32-bit
+      # Windows. The window is tested under a virtual screen in ci.yml.
+      - name: Create and run a robot (without its window)
         run: |
           wheel="$(cd dist && pwd)/$(ls dist | grep '\.whl$')"
           cd "$RUNNER_TEMP"
           kd new hello --kodora-source "$wheel"
           cd hello
-          kd run --exit-after 8 | tee run.log
+          kd run --headless --exit-after 8 | tee run.log
           grep -q "received  Chatter" run.log
           kd doctor
       - name: Create and run a simulated robot (without its window)
