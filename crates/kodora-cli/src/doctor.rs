@@ -120,8 +120,11 @@ pub fn check_project(dir: &Path) -> (Check, Option<Robot>) {
     }
     match Robot::load_from_dir(dir) {
         Ok(robot) => {
+            let simulator = robot.simulator.as_ref().map_or_else(String::new, |sim| {
+                format!(" + simulator (world {})", sim.world_file)
+            });
             let check = Check::ok(format!(
-                "{FILE_NAME}: robot `{}`, {} node(s)",
+                "{FILE_NAME}: robot `{}`, {} node(s){simulator}",
                 robot.name,
                 robot.nodes.len()
             ));

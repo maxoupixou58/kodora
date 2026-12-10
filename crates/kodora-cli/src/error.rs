@@ -43,3 +43,9 @@ impl From<kodora_core::Error> for CliError {
         CliError::new(err.code(), err.to_string())
     }
 }
+
+impl From<kodora_sim::SimError> for CliError {
+    fn from(err: kodora_sim::SimError) -> Self {
+        CliError::new(err.code(), err.to_string()).with_fix(err.fix())
+    }
+}

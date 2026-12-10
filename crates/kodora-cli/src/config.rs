@@ -2,6 +2,8 @@
 //!
 //! ```yaml
 //! name: hello
+//! simulator:              # optional: a simulated robot
+//!   world: worlds/room.yaml
 //! nodes:
 //!   talker:
 //!     run: nodes/talker.py
@@ -29,6 +31,19 @@ pub struct Robot {
     pub root: PathBuf,
     /// Nodes, in the order of the file.
     pub nodes: Vec<NodeConfig>,
+    /// The simulated robot, if `robot.yaml` has a `simulator:` section.
+    pub simulator: Option<SimulatorConfig>,
+}
+
+/// The `simulator:` section of `robot.yaml`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimulatorConfig {
+    /// World file path as written in `robot.yaml` (relative to the project).
+    pub world_file: String,
+    /// The loaded world.
+    pub world: kodora_sim::World,
+    /// Add noise to the simulated sensors.
+    pub noise: bool,
 }
 
 /// One node of `robot.yaml`.
@@ -54,8 +69,21 @@ impl NodeConfig {
 #[serde(deny_unknown_fields)]
 struct RawRobot {
     name: String,
+    simulator: Option<RawSimulator>,
     #[serde(default)]
     nodes: IndexMap<String, RawNode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSimulator {
+    world: String,
+    #[serde(default = "enabled")]
+    noise: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,7 +142,8 @@ impl Robot {
                 format!("compare with this example:\n\n{}\n", indent(EXAMPLE)),
             )
         })?;
-        if raw.nodes.is_empty() {
+        // A simulator alone is fine: the robot can be driven with the keyboard.
+        if raw.nodes.is_empty() && raw.simulator.is_none() {
             return Err(
                 CliError::new("KD0505", format!("{FILE_NAME} has no nodes")).with_fix(format!(
                     "add a `nodes:` section, for example:\n\n{}\n",
@@ -151,10 +180,19 @@ impl Robot {
                 params: node.params,
             });
         }
+        let simulator = match raw.simulator {
+            None => None,
+            Some(simulator) => Some(SimulatorConfig {
+                world: kodora_sim::World::load(&root.join(&simulator.world))?,
+                world_file: simulator.world,
+                noise: simulator.noise,
+            }),
+        };
         Ok(Self {
             name: raw.name,
             root: root.to_path_buf(),
             nodes,
+            simulator,
         })
     }
 }
@@ -271,5 +309,42 @@ nodes:
             "name: hello\nnodes:\n  talker:\n    run: nodes/talker.sh\n",
             &["nodes/talker.sh"]
         ));
+    }
+    #[test]
+    fn simulator_section() {
+        let dir = project(&["nodes/avoid.py"]);
+        std::fs::create_dir_all(dir.path().join("worlds")).unwrap();
+        std::fs::write(dir.path().join("worlds/room.yaml"), "size: [8, 6]\n").unwrap();
+        let robot = Robot::parse(
+            "name: rover\nsimulator:\n  world: worlds/room.yaml\n  noise: false\n\
+             nodes:\n  avoid:\n    run: nodes/avoid.py\n",
+            dir.path(),
+        )
+        .unwrap();
+        let simulator = robot.simulator.unwrap();
+        assert_eq!(simulator.world_file, "worlds/room.yaml");
+        assert_eq!(simulator.world.width, 8.0);
+        assert!(!simulator.noise);
+
+        // A simulator alone is a valid project (drive with the keyboard).
+        let robot = Robot::parse(
+            "name: rover\nsimulator: { world: worlds/room.yaml }\n",
+            dir.path(),
+        )
+        .unwrap();
+        assert!(robot.nodes.is_empty());
+        assert!(robot.simulator.unwrap().noise);
+    }
+
+    #[test]
+    fn world_not_found() {
+        let err = Robot::parse(
+            "name: rover\nsimulator: { world: worlds/nope.yaml }\n",
+            project(&[]).path(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "KD0801");
+        assert!(err.to_string().contains("nope.yaml"), "{err}");
+        assert!(err.to_string().contains("simulator:"), "{err}");
     }
 }

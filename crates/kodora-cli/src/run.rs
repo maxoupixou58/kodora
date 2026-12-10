@@ -7,6 +7,8 @@
 //! - Ctrl+C stops everything: the nodes receive Ctrl+C from the terminal
 //!   too, and any node still running after a grace period is killed.
 //! - A node that crashes is reported; the other nodes keep running.
+//! - With a `simulator:` section, the simulated robot runs in a thread of
+//!   `kd run` (see [`crate::sim_node`]).
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use kodora_core::Router;
 
 use crate::config::{FILE_NAME, NodeConfig, Robot};
 use crate::error::CliError;
+use crate::sim_node::{self, SimNode};
 
 /// How long nodes get to stop by themselves after Ctrl+C before being killed.
 const GRACE_PERIOD: Duration = Duration::from_secs(3);
@@ -62,20 +65,55 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     };
 
     let router = Router::start_on_free_port().map_err(CliError::from)?;
-    let width = robot.nodes.iter().map(|n| n.name.len()).max().unwrap_or(0);
+    // Every name gets the same width, so that the output lines up.
+    let names = robot.nodes.iter().map(|node| node.name.as_str());
+    let width = names
+        .chain(robot.simulator.as_ref().map(|_| sim_node::NAME))
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let prefix = |index: usize, name: &str| {
+        let style = Style::new().fg_color(Some(COLORS[index % COLORS.len()].into()));
+        format!("{style}[{name:<width$}]{style:#} ")
+    };
     let bold = Style::new().bold();
     anstream::println!(
-        "{bold}kodora {}{bold:#} · robot `{}` · {} node(s) · router {}",
+        "{bold}kodora {}{bold:#} · robot `{}` · {} node(s){} · router {}",
         kodora_core::VERSION,
         robot.name,
         robot.nodes.len(),
+        if robot.simulator.is_some() {
+            " + simulator"
+        } else {
+            ""
+        },
         router.endpoint()
     );
 
+    // The simulator starts first, so the nodes find its topics.
+    let simulator = match &robot.simulator {
+        None => None,
+        Some(config) => {
+            let sim_prefix = prefix(0, sim_node::NAME);
+            let sim = SimNode::start(config, router.endpoint(), sim_prefix.clone())?;
+            let world = &config.world;
+            anstream::println!(
+                "{sim_prefix}world {} ({} × {} m), robot at ({:.1}, {:.1}){}",
+                config.world_file,
+                world.width,
+                world.height,
+                world.start.x,
+                world.start.y,
+                if config.noise { "" } else { ", no noise" }
+            );
+            Some(sim)
+        }
+    };
+    let first_color = usize::from(simulator.is_some());
+
     let mut nodes = Vec::with_capacity(robot.nodes.len());
     for (i, config) in robot.nodes.iter().enumerate() {
-        let style = Style::new().fg_color(Some(COLORS[i % COLORS.len()].into()));
-        let prefix = format!("{style}[{:<width$}]{style:#} ", config.name);
+        let prefix = prefix(first_color + i, &config.name);
         let child = spawn_node(&python, &robot.root, config, router.endpoint())?;
         anstream::println!("{prefix}started ({})", config.run);
         nodes.push(RunningNode::new(config.name.clone(), prefix, child));
@@ -113,7 +151,10 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         for node in &mut nodes {
             node.poll(stopping_since.is_some());
         }
-        if nodes.iter().all(|node| node.status.is_some()) {
+        // Without nodes left, stop; but the simulator keeps running until
+        // Ctrl+C (the robot can still be driven with the keyboard).
+        let all_exited = nodes.iter().all(|node| node.status.is_some());
+        if all_exited && (simulator.is_none() || stopping_since.is_some()) {
             break;
         }
         thread::sleep(Duration::from_millis(50));
@@ -121,6 +162,9 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
 
     for node in &mut nodes {
         node.finish();
+    }
+    if let Some(simulator) = simulator {
+        simulator.stop();
     }
     // Nodes stopped by Ctrl+C or by kd run itself are not failures.
     let failed = nodes.iter().any(|node| node.crashed);

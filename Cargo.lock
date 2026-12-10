@@ -1084,6 +1084,7 @@ dependencies = [
  "indexmap 2.14.2",
  "insta",
  "kodora-core",
+ "kodora-sim",
  "serde",
  "serde-saphyr",
  "serde_json",

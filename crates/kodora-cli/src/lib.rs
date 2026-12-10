@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod error;
 pub mod new;
 pub mod run;
+pub mod sim_node;
 
 use std::path::PathBuf;
 
