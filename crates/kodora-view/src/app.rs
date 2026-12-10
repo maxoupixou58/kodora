@@ -179,6 +179,15 @@ impl ViewerApp {
 }
 
 impl eframe::App for ViewerApp {
+    /// A screenshot must not depend on where the mouse pointer happens to
+    /// be: on Windows a new window can open under it, and a tooltip would
+    /// then cover part of the picture. Screenshots ignore the pointer.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.options.screenshot.is_some() {
+            raw_input.events.retain(|event| !is_pointer(event));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.automation(&ctx);
@@ -246,6 +255,21 @@ fn plural(count: usize, word: &str) -> String {
     } else {
         format!("{count} {word}s")
     }
+}
+
+/// Events of the mouse, the touchpad and the touch screen.
+fn is_pointer(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::PointerMoved(_)
+            | egui::Event::MouseMoved(_)
+            | egui::Event::PointerButton { .. }
+            | egui::Event::PointerGone
+            | egui::Event::MouseWheel { .. }
+            | egui::Event::Zoom(_)
+            | egui::Event::Rotate(_)
+            | egui::Event::Touch { .. }
+    )
 }
 
 fn save_png(path: &Path, image: &Arc<ColorImage>) -> Result<(), String> {
