@@ -263,7 +263,7 @@ mod tests {
             version: String::new(),
             publishers: infos(publishes),
             subscribers: infos(listens),
-            services: vec![],
+            ..NodeInfo::default()
         }
     }
 

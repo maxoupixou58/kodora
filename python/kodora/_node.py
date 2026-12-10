@@ -9,7 +9,7 @@ import sys
 import time
 import traceback
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar, overload
 
@@ -19,6 +19,7 @@ from kodora._msg import schema_of
 from kodora.msgs import Empty
 
 M = TypeVar("M")
+T = TypeVar("T")
 F = TypeVar("F", bound=Callable[..., Any])
 
 # Longest time spent waiting for messages without returning to Python, so
@@ -55,6 +56,34 @@ class _Timer:
         self.next_time = time.monotonic() + period
 
 
+class Params(Mapping[str, Any]):
+    """The parameters of a node and their current values: ``node.params``.
+
+    Values change when a tool changes them (``kd param set``, the window):
+    read ``node.params["speed"]`` where you use the value, so the node
+    follows. Setting ``node.params["speed"] = 0.5`` checks the kind of the
+    value.
+    """
+
+    def __init__(self, core: _core.Node) -> None:
+        self._core = core
+
+    def __getitem__(self, name: str) -> Any:
+        return json.loads(self._core.param(name))
+
+    def __setitem__(self, name: str, value: Any) -> None:
+        self._core.set_param(name, json.dumps(value))
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._core.param_names())
+
+    def __len__(self) -> int:
+        return len(self._core.param_names())
+
+    def __repr__(self) -> str:
+        return f"Params({dict(self)!r})"
+
+
 @dataclass
 class _Service:
     callback: Callable[..., Any]
@@ -84,7 +113,11 @@ class Node:
         if not name:
             raise TypeError('give your node a name, for example: Node("talker")')
         self._core = _core.Node(name, endpoint or _core.default_endpoint(), _program())
-        self.params: dict[str, Any] = json.loads(os.environ.get("KODORA_PARAMS") or "{}")
+        self.params = Params(self._core)
+        # Parameters from robot.yaml, given by `kd run`.
+        for param, value in json.loads(os.environ.get("KODORA_PARAMS") or "{}").items():
+            self._core.declare_param(param, json.dumps(value))
+        self._param_callbacks: dict[str, list[Callable[[Any], Any]]] = {}
         self._callbacks: dict[int, Callable[[Any], Any]] = {}
         self._services: dict[int, _Service] = {}
         self._timers: list[_Timer] = []
@@ -123,6 +156,42 @@ class Node:
 
         def decorator(callback: F) -> F:
             self.subscriber(topic, msg_type or _message_type_of(callback, topic), callback)
+            return callback
+
+        return decorator
+
+    # -- parameters -----------------------------------------------------------
+
+    def param(self, name: str, default: T) -> T:
+        """Declares the parameter ``name`` and returns its value.
+
+        Tools can change it while the node runs (``kd param set avoid.speed
+        0.5``), so read the current value with ``node.params[name]`` where
+        you use it::
+
+            node.param("speed", 0.3)  # m/s
+
+            @node.subscribe("scan")
+            def on_scan(scan: LaserScan) -> None:
+                cmd.publish(Twist.drive(node.params["speed"], 0.0))
+
+        The value from ``robot.yaml`` (``params:``) wins over ``default``;
+        it must be of the same kind (an integer is accepted for a number).
+        """
+        return json.loads(self._core.declare_param(name, json.dumps(default)))  # type: ignore[no-any-return]
+
+    def on_param(self, name: str) -> Callable[[F], F]:
+        """Decorator: calls the function with the new value when a tool
+        changes the parameter ``name``::
+
+            @node.on_param("speed")
+            def speed_changed(value: float) -> None:
+                print("new speed:", value)
+        """
+        self.params[name]  # an unknown parameter is reported now, not never
+
+        def decorator(callback: F) -> F:
+            self._param_callbacks.setdefault(name, []).append(callback)
             return callback
 
         return decorator
@@ -203,6 +272,11 @@ class Node:
 
     def spin_once(self, timeout: float = _MAX_WAIT) -> None:
         """Runs due timers, then handles at most one message (waiting up to ``timeout``)."""
+        for name, value in self._core.param_changes():
+            new_value = json.loads(value)
+            print(f"parameter `{name}` changed to {value}")
+            for param_callback in self._param_callbacks.get(name, ()):
+                param_callback(new_value)
         now = time.monotonic()
         for timer in self._timers:
             if now >= timer.next_time:

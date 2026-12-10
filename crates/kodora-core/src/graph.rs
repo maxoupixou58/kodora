@@ -28,6 +28,7 @@ use zenoh::sample::{Sample, SampleKind};
 
 use crate::error::Result;
 use crate::node::Node;
+use crate::param::{self, ParamTable};
 use crate::schema::{Schema, fnv1a_64};
 
 /// How long tools wait for the nodes to answer.
@@ -37,7 +38,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// Fields added in later versions have a default, so tools and nodes of
 /// different Kodora versions still understand each other.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NodeInfo {
     /// The node name, for example `avoid`.
     pub name: String,
@@ -62,6 +63,9 @@ pub struct NodeInfo {
     /// Services the node answers.
     #[serde(default)]
     pub services: Vec<ServiceInfo>,
+    /// Parameters, with their current values (see [`Node::declare_param`]).
+    #[serde(default)]
+    pub params: BTreeMap<String, serde_json::Value>,
 }
 
 impl NodeInfo {
@@ -211,6 +215,7 @@ struct PresenceState {
     /// removed when dropped.
     entries: Vec<(u64, Role, TopicInfo)>,
     services: Vec<(u64, ServiceInfo)>,
+    params: ParamTable,
     next_entry: u64,
 }
 
@@ -218,6 +223,7 @@ struct PresenceState {
 pub(crate) struct Declared {
     _token: zenoh::liveliness::LivelinessToken,
     _queryable: zenoh::query::Queryable<()>,
+    _params: zenoh::query::Queryable<()>,
 }
 
 impl Presence {
@@ -239,9 +245,11 @@ impl Presence {
                     publishers: Vec::new(),
                     subscribers: Vec::new(),
                     services: Vec::new(),
+                    params: BTreeMap::new(),
                 },
                 entries: Vec::new(),
                 services: Vec::new(),
+                params: ParamTable::default(),
                 next_entry: 0,
             }),
         });
@@ -257,6 +265,7 @@ impl Presence {
                 let _ = query.reply(&answer.key, answer.json()).wait();
             })
             .wait()?;
+        let params = param::serve(session, &presence, name, &id)?;
         let token = session
             .liveliness()
             .declare_token(presence_key(name, &id))
@@ -265,6 +274,7 @@ impl Presence {
         let declared = Declared {
             _token: token,
             _queryable: queryable,
+            _params: params,
         };
         Ok((presence, declared))
     }
@@ -337,14 +347,21 @@ impl Presence {
                 }
             }
             info.services = state.services.iter().map(|(_, s)| s.clone()).collect();
+            info.params = state.params.values().clone();
             info
         };
         // Serializing plain strings and numbers cannot fail.
         serde_json::to_vec(&info).unwrap_or_default()
     }
 
+    /// Runs `f` on the node's parameters. Call [`announce`](Self::announce)
+    /// after changing them.
+    pub(crate) fn params<R>(&self, f: impl FnOnce(&mut ParamTable) -> R) -> R {
+        f(&mut self.lock().params)
+    }
+
     /// Tells the tools that the description changed.
-    fn announce(&self) {
+    pub(crate) fn announce(&self) {
         // Errors are ignored: tools that missed it will ask again.
         let _ = self.session.put(&self.key, self.json()).wait();
     }
@@ -600,7 +617,7 @@ mod tests {
                 .iter()
                 .map(|(topic, schema)| TopicInfo::new(topic, schema))
                 .collect(),
-            services: Vec::new(),
+            ..NodeInfo::default()
         }
     }
 

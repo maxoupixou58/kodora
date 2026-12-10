@@ -71,6 +71,30 @@ pub enum Error {
         reason: &'static str,
     },
 
+    #[error(
+        "`{name}` is not a valid parameter name: use letters, digits and `_`, \
+         and do not start with a digit (for example `max_speed`)"
+    )]
+    InvalidParamName { name: String },
+
+    #[error("node `{node}` has no parameter `{param}`.\n{hint}")]
+    UnknownParam {
+        node: String,
+        param: String,
+        hint: String,
+    },
+
+    #[error(
+        "the parameter `{param}` of node `{node}` is {expected}: it cannot be set to {got}.\n\
+         Fix: give a value of the same kind (an integer is accepted for a number)."
+    )]
+    WrongParamType {
+        node: String,
+        param: String,
+        expected: String,
+        got: String,
+    },
+
     #[error("no node offers the service `{service}`.\n{hint}")]
     UnknownService { service: String, hint: String },
 
@@ -127,11 +151,14 @@ impl Error {
             Error::TypeMismatch { .. } => "KD0401",
             Error::BadMetadata { .. } => "KD0402",
             Error::InvalidService { .. } => "KD0305",
+            Error::InvalidParamName { .. } => "KD0306",
             Error::UnknownService { .. } => "KD0901",
             Error::ServiceTimeout { .. } => "KD0902",
             Error::ServiceTypeMismatch { .. } => "KD0903",
             Error::ServiceFailed { .. } => "KD0904",
             Error::SelfCall { .. } => "KD0905",
+            Error::UnknownParam { .. } => "KD0906",
+            Error::WrongParamType { .. } => "KD0907",
             Error::Transport(_) => "KD0399",
         }
     }

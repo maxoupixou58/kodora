@@ -12,6 +12,7 @@ mod interrupt;
 pub mod live;
 pub mod new;
 pub mod nodes;
+pub mod param;
 pub mod run;
 pub mod service;
 pub mod sim_node;
@@ -80,6 +81,11 @@ enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
+    /// See and change the parameters of the running robot
+    Param {
+        #[command(subcommand)]
+        command: ParamCommand,
+    },
     /// Open the simulator window of a running robot (`kd run` does it)
     #[command(hide = true)]
     View {
@@ -91,6 +97,28 @@ enum Command {
         /// Save a screenshot of the window to this PNG file, then close it.
         #[arg(long, value_name = "PATH", hide = true)]
         screenshot: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ParamCommand {
+    /// List the parameters of the running nodes, with their values
+    List {
+        /// Also show the parameters of the tools' hidden nodes
+        #[arg(long)]
+        all: bool,
+    },
+    /// Print the value of a parameter, for example: kd param get avoid.speed
+    Get {
+        /// The node, a dot and the parameter, for example `avoid.speed`
+        param: String,
+    },
+    /// Change a parameter while the robot runs, for example: kd param set avoid.speed 0.5
+    Set {
+        /// The node, a dot and the parameter, for example `avoid.speed`
+        param: String,
+        /// The new value, for example `0.5` (robot.yaml is not modified)
+        value: String,
     },
 }
 
@@ -236,6 +264,11 @@ fn execute(command: Command) -> Result<i32, CliError> {
             NodeCommand::List { all } => nodes::list(Path::new("."), all),
         },
         Command::Topic { command } => topic_command(command),
+        Command::Param { command } => match command {
+            ParamCommand::List { all } => param::list(Path::new("."), all),
+            ParamCommand::Get { param } => param::get(Path::new("."), &param),
+            ParamCommand::Set { param, value } => param::set(Path::new("."), &param, &value),
+        },
         Command::Service { command } => match command {
             ServiceCommand::List { all } => service::list(Path::new("."), all),
             ServiceCommand::Call {

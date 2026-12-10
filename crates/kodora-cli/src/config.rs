@@ -155,6 +155,11 @@ impl Robot {
         for (name, node) in raw.nodes {
             kodora_core::names::check_node_name(&name)
                 .map_err(|err| CliError::new("KD0503", format!("in {FILE_NAME}: {err}")))?;
+            for param in node.params.keys() {
+                kodora_core::names::check_param_name(param).map_err(|err| {
+                    CliError::new("KD0507", format!("in {FILE_NAME}, node `{name}`: {err}"))
+                })?;
+            }
             if !node.run.ends_with(".py") {
                 return Err(CliError::new(
                     "KD0506",
@@ -291,6 +296,14 @@ nodes:
     fn invalid_node_name() {
         insta::assert_snapshot!(parse_error(
             "name: hello\nnodes:\n  my-node:\n    run: nodes/a.py\n",
+            &["nodes/a.py"]
+        ));
+    }
+
+    #[test]
+    fn invalid_param_name() {
+        insta::assert_snapshot!(parse_error(
+            "name: hello\nnodes:\n  a:\n    run: nodes/a.py\n    params: { max-speed: 1 }\n",
             &["nodes/a.py"]
         ));
     }

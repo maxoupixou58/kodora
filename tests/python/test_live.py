@@ -1,5 +1,6 @@
 """End-to-end tests of the commands that look at a running robot:
-`kd node list`, `kd topic list|echo|hz|pub`, `kd service list|call`."""
+`kd node list`, `kd topic list|echo|hz|pub`, `kd service list|call`,
+`kd param list|get|set`."""
 
 import re
 import subprocess
@@ -212,6 +213,25 @@ def test_service_call_explains_mistakes(rover: Path) -> None:
     result = kd("service", "call", "sim/reset", "{x: 1}", cwd=rover)
     assert result.returncode == 1
     assert result.stderr.startswith("error[KD0207]: `Empty` has no field `x`"), result.stderr
+
+
+def test_param_set_changes_the_speed_while_the_robot_runs(rover: Path) -> None:
+    out = kd("param", "list", cwd=rover).stdout
+    assert re.search(r"^avoid\.safe_distance\s+0\.5$", out, re.M), out
+    assert re.search(r"^avoid\.speed\s+0\.3$", out, re.M), out
+
+    result = kd("param", "set", "avoid.speed", "0.5", cwd=rover)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.startswith("avoid.speed: 0.3 → 0.5\n"), result.stdout
+    assert kd("param", "get", "avoid.speed", cwd=rover).stdout == "0.5\n"
+    # The node says so in the output of `kd run`.
+    log = rover / "kd-run.log"
+    deadline = time.monotonic() + 10
+    while "parameter `speed` changed to 0.5" not in log.read_text(encoding="utf-8"):
+        assert time.monotonic() < deadline, log.read_text(encoding="utf-8")
+        time.sleep(0.1)
+    # Back to the value of robot.yaml, for the other tests.
+    assert kd("param", "set", "avoid.speed", "0.3", cwd=rover).returncode == 0
 
 
 def test_commands_say_when_no_robot_runs(tmp_path: Path) -> None:

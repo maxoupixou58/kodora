@@ -10,6 +10,7 @@ mod meta;
 pub mod msgs;
 pub mod names;
 pub mod node;
+mod param;
 pub mod schema;
 pub mod service;
 pub mod signature;

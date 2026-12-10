@@ -110,6 +110,49 @@ impl PyNode {
         Ok(id)
     }
 
+    /// Declares the parameter `name` with `default` (JSON text); returns its
+    /// value (JSON text): the one from `robot.yaml` if there is one.
+    fn declare_param(&self, py: Python<'_>, name: &str, default: &str) -> PyResult<String> {
+        let default = parse_json(name, default)?;
+        let value = self
+            .node
+            .declare_param(name, default)
+            .map_err(|err| core_error(py, &err))?;
+        Ok(value.to_string())
+    }
+
+    /// The value of the parameter `name`, as JSON text.
+    fn param(&self, py: Python<'_>, name: &str) -> PyResult<String> {
+        let value = self.node.param(name).map_err(|err| core_error(py, &err))?;
+        Ok(value.to_string())
+    }
+
+    /// Changes the parameter `name` to `value` (JSON text); returns the value
+    /// stored (an integer given for a number becomes a number).
+    fn set_param(&self, py: Python<'_>, name: &str, value: &str) -> PyResult<String> {
+        let value = parse_json(name, value)?;
+        let stored = self
+            .node
+            .set_param(name, value)
+            .map_err(|err| core_error(py, &err))?;
+        Ok(stored.to_string())
+    }
+
+    /// The names of the parameters, sorted.
+    fn param_names(&self) -> Vec<String> {
+        self.node.params().into_keys().collect()
+    }
+
+    /// The parameters changed by tools since the last call:
+    /// `[(name, value as JSON text)]`.
+    fn param_changes(&self) -> Vec<(String, String)> {
+        self.node
+            .param_changes()
+            .into_iter()
+            .map(|(name, value)| (name, value.to_string()))
+            .collect()
+    }
+
     /// Offers the service `name`; returns the id used by `recv`.
     fn serve(
         &self,
@@ -208,6 +251,15 @@ impl PyNode {
             }
         }
     }
+}
+
+/// Reads a parameter value written in JSON by the Python side.
+fn parse_json(name: &str, text: &str) -> PyResult<serde_json::Value> {
+    serde_json::from_str(text).map_err(|_| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "parameter `{name}`: use a number, text, True or False, or a list or dict of them"
+        ))
+    })
 }
 
 impl PyNode {

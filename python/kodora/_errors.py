@@ -24,7 +24,7 @@ class MessageError(KodoraError, TypeError):
 
 
 class TopicError(KodoraError, ValueError):
-    """Invalid topic or node name."""
+    """Invalid topic, node, service or parameter name."""
 
 
 class RouterUnreachableError(KodoraError):
@@ -43,6 +43,18 @@ class ServiceTimeoutError(ServiceError, TimeoutError):
     """A service did not answer in time."""
 
 
+class ParamError(KodoraError):
+    """A parameter is unknown, or a value of the wrong kind was given."""
+
+
+class UnknownParamError(ParamError, KeyError):
+    """No parameter has this name."""
+
+
+class ParamTypeError(ParamError, TypeError):
+    """A value is not of the same kind as the parameter."""
+
+
 _CLASSES: dict[str, type[KodoraError]] = {
     "KD01": MessageError,  # invalid message definition
     "KD02": MessageError,  # encoding / decoding
@@ -50,9 +62,12 @@ _CLASSES: dict[str, type[KodoraError]] = {
     "KD0302": TopicError,
     "KD0303": RouterUnreachableError,
     "KD0305": TopicError,  # invalid service name
+    "KD0306": TopicError,  # invalid parameter name
     "KD0401": TypeMismatchError,
     "KD09": ServiceError,
     "KD0902": ServiceTimeoutError,
+    "KD0906": UnknownParamError,
+    "KD0907": ParamTypeError,
 }
 
 

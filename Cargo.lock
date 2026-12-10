@@ -2458,6 +2458,7 @@ dependencies = [
  "kodora-cli",
  "kodora-core",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]

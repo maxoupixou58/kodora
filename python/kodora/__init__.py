@@ -17,6 +17,7 @@ from kodora._core import __version__
 from kodora._errors import (
     KodoraError,
     MessageError,
+    ParamError,
     RouterUnreachableError,
     ServiceError,
     ServiceTimeoutError,
@@ -30,6 +31,7 @@ __all__ = [
     "KodoraError",
     "MessageError",
     "Node",
+    "ParamError",
     "Publisher",
     "RouterUnreachableError",
     "ServiceError",

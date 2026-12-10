@@ -63,12 +63,28 @@ pub(crate) fn service_key(normalized_service: &str) -> String {
     format!("{KEY_PREFIX}/@srv{normalized_service}")
 }
 
+/// Checks a parameter name (letters, digits and `_`, not starting with a
+/// digit).
+pub fn check_param_name(name: &str) -> Result<()> {
+    if is_identifier(name) {
+        Ok(())
+    } else {
+        Err(Error::InvalidParamName {
+            name: name.to_owned(),
+        })
+    }
+}
+
+/// Letters, digits and `_`, not starting with a digit.
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Checks a node name (letters, digits and `_`, not starting with a digit).
 pub fn check_node_name(name: &str) -> Result<()> {
-    let mut chars = name.chars();
-    let valid = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if valid {
+    if is_identifier(name) {
         Ok(())
     } else {
         Err(Error::InvalidNodeName {

@@ -12,6 +12,15 @@ In the window, the arrow keys (or WASD, ZQSD) drive the robot: the keyboard
 takes over from the nodes while a key is pressed. Drag to move the view,
 scroll to zoom, double-click to see the whole world.
 
+While it runs, look at it and change it from another terminal:
+
+```console
+kd node list                     # the nodes, what they publish and listen to
+kd topic echo scan               # the messages of a topic
+kd param set avoid.speed 0.5     # faster, without restarting
+kd service call sim/reset        # put the robot back at the start
+```
+
 - `robot.yaml`: the simulator (world, noise) and the nodes to start.
 - `nodes/avoid.py`: goes straight and turns away from obstacles. Make it better!
 - `worlds/room.yaml`: the world (size, start, boxes, cylinders, walls).

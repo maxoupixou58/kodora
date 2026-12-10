@@ -128,7 +128,7 @@ mod tests {
             version: String::new(),
             publishers: vec![],
             subscribers: vec![],
-            services: vec![],
+            ..NodeInfo::default()
         }
     }
 

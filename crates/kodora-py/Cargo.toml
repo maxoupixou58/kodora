@@ -16,6 +16,7 @@ crate-type = ["cdylib"]
 kodora-core.workspace = true
 kodora-cli.workspace = true
 pyo3.workspace = true
+serde_json.workspace = true
 
 # PyO3's macros expand to `unsafe` code, so the workspace `unsafe_code` lint
 # is not inherited here.
