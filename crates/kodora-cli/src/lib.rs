@@ -9,6 +9,7 @@ pub mod error;
 pub mod new;
 pub mod run;
 pub mod sim_node;
+pub mod view;
 
 use std::path::PathBuf;
 
@@ -50,6 +51,21 @@ enum Command {
         /// Stop after this many seconds (for tests).
         #[arg(long, value_name = "SECONDS", hide = true)]
         exit_after: Option<f64>,
+        /// Do not open the simulator window (for a Raspberry Pi or a server)
+        #[arg(long)]
+        headless: bool,
+    },
+    /// Open the simulator window of a running robot (`kd run` does it)
+    #[command(hide = true)]
+    View {
+        /// Project folder or robot.yaml file (default: current folder)
+        path: Option<PathBuf>,
+        /// Close the window after this many seconds (for tests).
+        #[arg(long, value_name = "SECONDS", hide = true)]
+        exit_after: Option<f64>,
+        /// Save a screenshot of the window to this PNG file, then close it.
+        #[arg(long, value_name = "PATH", hide = true)]
+        screenshot: Option<PathBuf>,
     },
 }
 
@@ -102,13 +118,25 @@ fn execute(command: Command) -> Result<i32, CliError> {
             path,
             python,
             exit_after,
+            headless,
         } => run::run(run::RunOptions {
             path,
             python,
-            exit_after: exit_after
-                .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok()),
+            exit_after: exit_after.and_then(seconds),
+            headless,
         }),
+        Command::View {
+            path,
+            exit_after,
+            screenshot,
+        } => view::run(path.as_deref(), exit_after.and_then(seconds), screenshot),
     }
+}
+
+/// A number of seconds from the command line as a `Duration` (`None` if
+/// negative or not finite).
+fn seconds(value: f64) -> Option<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64(value).ok()
 }
 
 #[cfg(test)]

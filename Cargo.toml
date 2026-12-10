@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/kodora-core",
     "crates/kodora-sim",
+    "crates/kodora-view",
     "crates/kodora-cli",
     "crates/kodora-py",
 ]
@@ -10,7 +11,7 @@ members = [
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/maxoupixou58/kodora"
 
@@ -18,6 +19,7 @@ repository = "https://github.com/maxoupixou58/kodora"
 kodora-core = { path = "crates/kodora-core", version = "0.0.1" }
 kodora-cli = { path = "crates/kodora-cli", version = "0.0.1" }
 kodora-sim = { path = "crates/kodora-sim", version = "0.0.1" }
+kodora-view = { path = "crates/kodora-view", version = "0.0.1" }
 clap = { version = "4.6", features = ["derive"] }
 thiserror = "2.0"
 serde = { version = "1", features = ["derive"] }
@@ -32,6 +34,7 @@ anstream = "1.0"
 anstyle = "1.0"
 zenoh = { version = "1.10", default-features = false, features = ["transport_tcp"] }
 png = "0.18"
+eframe = "0.38"
 pyo3 = { version = "0.30", features = ["abi3-py311"] }
 
 [workspace.lints.rust]

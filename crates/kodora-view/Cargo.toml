@@ -1,0 +1,17 @@
+[package]
+name = "kodora-view"
+description = "The Kodora window: see the simulated robot and drive it with the keyboard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kodora-core.workspace = true
+kodora-sim.workspace = true
+eframe.workspace = true
+png.workspace = true
+
+[lints]
+workspace = true

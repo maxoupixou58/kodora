@@ -8,7 +8,8 @@
 //!   too, and any node still running after a grace period is killed.
 //! - A node that crashes is reported; the other nodes keep running.
 //! - With a `simulator:` section, the simulated robot runs in a thread of
-//!   `kd run` (see [`crate::sim_node`]).
+//!   `kd run` (see [`crate::sim_node`]), and its window in a separate
+//!   process (`kd view`). Closing the window stops everything.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ pub struct RunOptions {
     pub python: Option<PathBuf>,
     /// Stop everything after this time (used by tests).
     pub exit_after: Option<Duration>,
+    /// Do not open the simulator window.
+    pub headless: bool,
 }
 
 /// Number of Ctrl+C presses since `kd run` started. Shared with the
@@ -66,10 +69,16 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
 
     let router = Router::start_on_free_port().map_err(CliError::from)?;
     // Every name gets the same width, so that the output lines up.
-    let names = robot.nodes.iter().map(|node| node.name.as_str());
+    let mut names: Vec<&str> = robot.nodes.iter().map(|node| node.name.as_str()).collect();
+    if robot.simulator.is_some() {
+        names.push(sim_node::NAME);
+        if !options.headless {
+            names.push(kodora_view::NAME);
+        }
+    }
     let width = names
-        .chain(robot.simulator.as_ref().map(|_| sim_node::NAME))
-        .map(str::len)
+        .iter()
+        .map(|name| name.len())
         .max()
         .unwrap_or(0);
     let prefix = |index: usize, name: &str| {
@@ -109,7 +118,20 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
             Some(sim)
         }
     };
-    let first_color = usize::from(simulator.is_some());
+    let mut window = None;
+    if robot.simulator.is_some() && !options.headless {
+        let view_prefix = prefix(1, kodora_view::NAME);
+        if display_available() {
+            let child = spawn_window(&python, &robot.root, router.endpoint())?;
+            anstream::println!("{view_prefix}opening the window (drive: arrows / WASD / ZQSD)");
+            window =
+                Some(RunningNode::new(kodora_view::NAME.to_owned(), view_prefix, child).window());
+        } else {
+            anstream::println!("{view_prefix}no screen found: running without the window");
+        }
+    }
+    // The simulator and its window use the first two colors.
+    let first_color = if simulator.is_some() { 2 } else { 0 };
 
     let mut nodes = Vec::with_capacity(robot.nodes.len());
     for (i, config) in robot.nodes.iter().enumerate() {
@@ -129,10 +151,11 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         let time_is_up = options
             .exit_after
             .is_some_and(|limit| start.elapsed() >= limit);
-        if stopping_since.is_none() && (interrupted() || time_is_up) {
+        let window_closed = window.as_ref().is_some_and(RunningNode::closed_by_user);
+        if stopping_since.is_none() && (interrupted() || time_is_up || window_closed) {
             anstream::println!("Stopping…");
             stopping_since = Some(Instant::now());
-            if time_is_up {
+            if time_is_up || window_closed {
                 // Nobody pressed Ctrl+C, so the nodes were not told to stop.
                 for node in &mut nodes {
                     node.kill();
@@ -148,7 +171,7 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
                 }
             }
         }
-        for node in &mut nodes {
+        for node in nodes.iter_mut().chain(window.as_mut()) {
             node.poll(stopping_since.is_some());
         }
         // Without nodes left, stop; but the simulator keeps running until
@@ -160,18 +183,25 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         thread::sleep(Duration::from_millis(50));
     }
 
-    for node in &mut nodes {
+    if let Some(window) = &mut window {
+        window.kill();
+        while window.status.is_none() {
+            window.poll(true);
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    for node in nodes.iter_mut().chain(window.as_mut()) {
         node.finish();
     }
     if let Some(simulator) = simulator {
         simulator.stop();
     }
     // Nodes stopped by Ctrl+C or by kd run itself are not failures.
-    let failed = nodes.iter().any(|node| node.crashed);
+    let failed = nodes.iter().chain(window.as_ref()).any(|node| node.crashed);
     Ok(if failed { 1 } else { 0 })
 }
 
-fn load_robot(path: Option<&Path>) -> Result<Robot, CliError> {
+pub(crate) fn load_robot(path: Option<&Path>) -> Result<Robot, CliError> {
     match path {
         None => Robot::load_from_dir(Path::new(".")),
         Some(path) if path.is_dir() => Robot::load_from_dir(path),
@@ -271,6 +301,34 @@ fn spawn_node(
         })
 }
 
+/// Whether a window can be opened: on Linux, only with a graphical session.
+fn display_available() -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        return true;
+    }
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// Starts `kd view` with the project's Python, like a node.
+fn spawn_window(python: &Path, root: &Path, endpoint: &str) -> Result<Child, CliError> {
+    Command::new(python)
+        .args(["-m", "kodora", "view"])
+        .arg(root)
+        .current_dir(root)
+        .env(kodora_core::ENDPOINT_ENV, endpoint)
+        .env("PYTHONUTF8", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            CliError::new("KD0708", format!("cannot open the simulator window: {err}"))
+                .with_fix("`kd run --headless` runs the robot without the window")
+        })
+}
+
 struct RunningNode {
     name: String,
     prefix: Arc<String>,
@@ -280,6 +338,8 @@ struct RunningNode {
     killed: bool,
     /// Exited with an error before being asked to stop.
     crashed: bool,
+    /// This is the simulator window, not a node.
+    is_window: bool,
 }
 
 impl RunningNode {
@@ -300,7 +360,19 @@ impl RunningNode {
             status: None,
             killed: false,
             crashed: false,
+            is_window: false,
         }
+    }
+
+    /// Marks this process as the simulator window.
+    fn window(mut self) -> Self {
+        self.is_window = true;
+        self
+    }
+
+    /// The window was closed by the user (it exited by itself, without error).
+    fn closed_by_user(&self) -> bool {
+        !self.killed && self.status.is_some_and(|status| status.success())
     }
 
     /// Checks whether the node has exited, and reports it once.
@@ -322,7 +394,9 @@ impl RunningNode {
 
     fn report(&self, status: ExitStatus, stopping: bool) {
         let prefix = &self.prefix;
-        if self.killed || stopping {
+        if self.is_window {
+            self.report_window(status, stopping);
+        } else if self.killed || stopping {
             anstream::println!("{prefix}stopped");
         } else if status.success() {
             anstream::println!("{prefix}exited");
@@ -342,6 +416,21 @@ impl RunningNode {
         if self.status.is_none() && !self.killed {
             self.killed = true;
             let _ = self.child.kill();
+        }
+    }
+
+    fn report_window(&self, status: ExitStatus, stopping: bool) {
+        let prefix = &self.prefix;
+        if self.killed || stopping {
+            anstream::println!("{prefix}closed");
+        } else if status.success() {
+            anstream::println!("{prefix}window closed");
+        } else {
+            let red = Style::new().fg_color(Some(AnsiColor::Red.into())).bold();
+            anstream::println!(
+                "{prefix}{red}the window stopped with an error{red:#} (the robot keeps running; \
+                 `kd run --headless` runs without the window)"
+            );
         }
     }
 

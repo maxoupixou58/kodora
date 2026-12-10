@@ -50,5 +50,16 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest -v
+      # The window tests need a screen: a virtual one (Xvfb) on Linux, with
+      # the libraries a desktop has and a software renderer (lavapipe).
+      - name: Install a virtual screen (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libxkbcommon-x11-0 libegl1 mesa-vulkan-drivers
+      - name: pytest
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}uv run pytest -v
+        env:
+          KODORA_TEST_WINDOW: "1"
       - run: uv run kd --version

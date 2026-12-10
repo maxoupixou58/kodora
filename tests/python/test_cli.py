@@ -9,10 +9,13 @@ from pathlib import Path
 import pytest
 
 
-def kd(*args: str, cwd: Path, timeout: float = 120) -> subprocess.CompletedProcess[str]:
+def kd(
+    *args: str, cwd: Path, timeout: float = 120, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "kodora", *args],
         cwd=cwd,
+        env={**os.environ, **env} if env else None,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -21,10 +24,21 @@ def kd(*args: str, cwd: Path, timeout: float = 120) -> subprocess.CompletedProce
     )
 
 
-def kd_run(project: Path, seconds: float) -> subprocess.CompletedProcess[str]:
+def kd_run(
+    project: Path,
+    seconds: float,
+    *,
+    python: str = sys.executable,
+    headless: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     # --python: use this test environment (where kodora is installed) instead
     # of creating the project's own environment with uv.
-    return kd("run", "--python", sys.executable, "--exit-after", str(seconds), cwd=project)
+    # --headless: no simulator window, unless a test asks for one.
+    args = ["run", "--python", python, "--exit-after", str(seconds)]
+    if headless:
+        args.append("--headless")
+    return kd(*args, cwd=project, env=env)
 
 
 def test_new_then_run_exchanges_messages(tmp_path: Path) -> None:

@@ -125,10 +125,10 @@ impl Running {
                     pose.position.x, pose.position.y
                 ));
             }
-            if steps % ODOM_EVERY == 0 {
+            if steps.is_multiple_of(ODOM_EVERY) {
                 self.publish_odometry();
             }
-            if steps % SCAN_EVERY == 0 {
+            if steps.is_multiple_of(SCAN_EVERY) {
                 let scan = self.sim.scan();
                 self.publish(Which::Scan, &scan.to_value());
             }
