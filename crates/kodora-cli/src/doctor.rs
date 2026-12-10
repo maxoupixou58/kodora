@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use anstyle::{AnsiColor, Style};
 use kodora_core::{Field, FieldType, Inbox, Node, Router, Schema, Value};
 
+use kodora_core::graph::{Graph, NodeInfo, host_name, topics};
+
 use crate::config::{FILE_NAME, Robot};
+use crate::{diagnose, live, nodes, topic};
 
 /// Result of one check.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,10 +63,12 @@ pub fn run(dir: &Path) -> i32 {
     anstream::println!("{bold}kodora {} doctor{bold:#}", kodora_core::VERSION);
 
     let mut checks = vec![check_uv()];
+    let mut is_project = false;
     match check_project(dir) {
         (check, Some(robot)) => {
             checks.push(check);
             checks.push(check_python(&robot.root));
+            is_project = true;
         }
         (check, None) => checks.push(check),
     }
@@ -72,8 +77,37 @@ pub fn run(dir: &Path) -> i32 {
     for check in &checks {
         print_check(check);
     }
+    let mut running = false;
+    let mut live_warnings = 0;
+    if is_project {
+        match check_running_robot(dir) {
+            Some(live_checks) => {
+                running = true;
+                for check in &live_checks {
+                    print_check(check);
+                }
+                live_warnings = live_checks
+                    .iter()
+                    .filter(|check| check.status == Status::Warning)
+                    .count();
+                checks.extend(live_checks);
+            }
+            None => anstream::println!(
+                "  - the robot is not running (while `kd run` runs, `kd doctor` also checks \
+                 its nodes)"
+            ),
+        }
+    }
     let failed = checks.iter().filter(|c| c.status == Status::Failed).count();
-    if failed == 0 {
+    if failed == 0 && live_warnings > 0 {
+        anstream::println!(
+            "The robot runs, but its nodes may not talk to each other: see the `fix:` lines above."
+        );
+        0
+    } else if failed == 0 && running {
+        anstream::println!("All good!");
+        0
+    } else if failed == 0 {
         anstream::println!("All good! Start your robot with `kd run`.");
         0
     } else {
@@ -206,6 +240,60 @@ pub fn check_python(root: &Path) -> Check {
         );
     }
     Check::ok(format!("Python {python} with kodora {kodora}"))
+}
+
+/// When the robot of the project in `dir` is running: prints its nodes and
+/// topics, and returns the problems found between them (see
+/// [`diagnose`]). `None` when it is not running.
+fn check_running_robot(dir: &Path) -> Option<Vec<Check>> {
+    let endpoint = live::find_endpoint(dir).ok()?;
+    let bold = Style::new().bold();
+    anstream::println!("{bold}The robot is running{bold:#} (router {endpoint}):");
+    let connected = live::connect("doctor", dir).and_then(|node| {
+        let graph = Graph::watch(&node)?;
+        Ok((node, graph))
+    });
+    let (node, graph) = match connected {
+        Ok(connected) => connected,
+        Err(err) => {
+            return Some(vec![Check::failed(
+                format!(
+                    "cannot connect to the robot: [{}] {}",
+                    err.code, err.message
+                ),
+                err.fix.unwrap_or_else(|| "restart `kd run`".to_owned()),
+            )]);
+        }
+    };
+    let all = graph.nodes();
+    let visible: Vec<NodeInfo> = all.iter().filter(|n| !n.is_hidden()).cloned().collect();
+    anstream::print!("{}", indent(&nodes::table(&visible, &host_name())));
+    let summaries = topics(&visible);
+    if !summaries.is_empty() {
+        match topic::table(&node, &summaries) {
+            Ok(table) => anstream::print!("{}", indent(&table)),
+            Err(err) => anstream::println!("  cannot measure the topics: {err}"),
+        }
+    }
+    let warnings = diagnose::check(&all);
+    if warnings.is_empty() {
+        return Some(vec![Check::ok("the nodes agree on their topics")]);
+    }
+    Some(
+        warnings
+            .into_iter()
+            .map(|warning| {
+                Check::warning(
+                    format!("[{}] {}", warning.code, warning.message),
+                    warning.hint,
+                )
+            })
+            .collect(),
+    )
+}
+
+fn indent(text: &str) -> String {
+    text.lines().map(|line| format!("  {line}\n")).collect()
 }
 
 /// Can two nodes exchange a message through a local router?

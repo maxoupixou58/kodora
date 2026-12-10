@@ -83,6 +83,7 @@ def test_doctor_in_a_new_project(tmp_path: Path) -> None:
     assert "local messaging works" in out, out
     # The environment is created by the first `kd run`: only a warning.
     assert "not created yet" in out, out
+    assert "the robot is not running (while `kd run` runs, `kd doctor` also checks" in out, out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT to a process group")

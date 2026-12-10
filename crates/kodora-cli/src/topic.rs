@@ -7,10 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anstyle::Style;
-use kodora_core::graph::{Graph, NodeInfo, topics};
+use kodora_core::graph::{Graph, NodeInfo, TopicSummary, topics};
 use kodora_core::names::normalize_topic;
 use kodora_core::signature::parse_signature;
-use kodora_core::{RawMessage, Schema, Value, msgs, text};
+use kodora_core::{Node, RawMessage, Schema, Value, msgs, text};
 
 use crate::diagnose::did_you_mean;
 use crate::error::CliError;
@@ -48,10 +48,16 @@ pub fn list(dir: &Path, all: bool) -> Result<i32, CliError> {
         println!("No topic is used.");
         return Ok(0);
     }
-    // Listen to every topic for a moment to measure its rate.
+    anstream::print!("{}", table(&node, &summaries)?);
+    Ok(0)
+}
+
+/// The topics as a table, with rates measured by listening to every
+/// topic for a moment.
+pub fn table(node: &Node, summaries: &[TopicSummary]) -> Result<String, CliError> {
     let mut arrivals = Vec::new();
     let mut taps = Vec::new();
-    for summary in &summaries {
+    for summary in summaries {
         let times = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&times);
         taps.push(node.tap(&summary.topic, move |_| {
@@ -84,14 +90,10 @@ pub fn list(dir: &Path, all: bool) -> Result<i32, CliError> {
             ]
         })
         .collect();
-    anstream::print!(
-        "{}",
-        format_table(
-            &["TOPIC", "TYPE", "RATE", "PUBLISHED BY", "LISTENED TO BY"],
-            &rows
-        )
-    );
-    Ok(0)
+    Ok(format_table(
+        &["TOPIC", "TYPE", "RATE", "PUBLISHED BY", "LISTENED TO BY"],
+        &rows,
+    ))
 }
 
 /// Messages per second, from their arrival times.

@@ -168,6 +168,15 @@ def test_node_list_shows_the_program_of_each_node(hello: tuple[Path, Path]) -> N
     assert re.search(r"^talker\s+nodes/talker\.py\s+/chatter\s+-$", out, re.M), out
 
 
+def test_doctor_checks_the_running_robot(rover: Path) -> None:
+    out = kd("doctor", cwd=rover).stdout
+    assert "The robot is running (router 127.0.0.1:" in out, out
+    assert re.search(r"^  avoid\s+nodes/avoid\.py\s+/cmd_vel\s+/scan$", out, re.M), out
+    assert re.search(r"^  /scan\s+LaserScan\s+\d+\.\d Hz\s+sim\s+avoid$", out, re.M), out
+    assert "✓ the nodes agree on their topics" in out, out
+    assert out.endswith("All good!\n"), out
+
+
 def test_commands_say_when_no_robot_runs(tmp_path: Path) -> None:
     assert kd("new", "idle", cwd=tmp_path).returncode == 0
     result = kd("topic", "list", cwd=tmp_path / "idle")
