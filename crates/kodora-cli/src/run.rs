@@ -7,8 +7,14 @@
 //! - `uv sync` prepares the project's Python environment, then each node is
 //!   started with that environment's Python interpreter.
 //! - Node output is shown line by line, prefixed with the node name.
-//! - Ctrl+C stops everything: the nodes receive Ctrl+C from the terminal
-//!   too, and any node still running after a grace period is killed.
+//! - Ctrl+C stops everything, and so does `kd stop` (see
+//!   [`kodora_core::lifecycle`]): the nodes are asked to end (they receive
+//!   Ctrl+C from the terminal too), and any node still running after a
+//!   grace period is killed.
+//! - `kd restart` reads robot.yaml again, stops the nodes and the
+//!   simulator, and starts them again on the same router: the window and
+//!   the tools stay connected. If robot.yaml has an error, the restart is
+//!   refused and the robot keeps running.
 //! - A node that crashes is reported; the other nodes keep running.
 //! - With a `simulator:` section, the simulated robot runs in a thread of
 //!   `kd run` (see [`crate::sim_node`]).
@@ -21,15 +27,17 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anstyle::{AnsiColor, Style};
 use kodora_core::discovery::{self, NETWORK_PORT, ROBOT_DATA, RobotInfo};
 use kodora_core::graph::{Graph, host_name};
+use kodora_core::lifecycle::{self, RequestAnswer};
 use kodora_core::log::{Level, LogBook};
-use kodora_core::{Node, Router};
+use kodora_core::{Node, Offer, Router};
 
 use crate::children;
 use crate::diagnose::{self, Warning};
@@ -39,7 +47,7 @@ use crate::live;
 use crate::sim_node::{self, SimNode};
 use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
 
-/// How long nodes get to stop by themselves after Ctrl+C before being killed.
+/// How long nodes get to stop by themselves before being killed.
 const GRACE_PERIOD: Duration = Duration::from_secs(3);
 
 /// Label of the window's lines in the output of `kd run`.
@@ -72,107 +80,66 @@ pub struct RunOptions {
 }
 
 pub fn run(options: RunOptions) -> Result<i32, CliError> {
-    let robot = load_robot(options.path.as_deref())?;
+    let mut robot = load_robot(options.path.as_deref())?;
     let interrupts = Interrupts::watch()?;
 
-    let python = match options.python {
-        Some(python) => python,
+    let mut python = match &options.python {
+        Some(python) => python.clone(),
         None => prepare_environment(&robot.root)?,
     };
 
     let network = options.network || robot.network;
     let router = start_router(network)?;
+    let endpoint = router.endpoint().to_owned();
     // Lets `kd node list`, `kd topic echo`… find this robot. Removed when
     // `kd run` ends.
-    let _run_file = live::write_run_file(
-        &robot.root,
-        &live::RunInfo {
-            endpoint: router.endpoint().to_owned(),
-            pid: std::process::id(),
-            robot: robot.name.clone(),
-        },
-    );
-    // Every name gets the same width, so that the output lines up.
-    let mut names: Vec<&str> = robot.nodes.iter().map(|node| node.name.as_str()).collect();
-    if robot.simulator.is_some() {
-        names.push(sim_node::NAME);
-    }
-    if !options.headless {
-        names.push(WINDOW_LABEL);
-    }
-    let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
-    let prefix = |index: usize, name: &str| {
-        let style = Style::new().fg_color(Some(COLORS[index % COLORS.len()].into()));
-        format!("{style}[{name:<width$}]{style:#} ")
-    };
+    let mut run_file = write_run_file(&robot, &endpoint);
     let bold = Style::new().bold();
     anstream::println!(
-        "{bold}kodora {}{bold:#} · robot `{}` · {} node(s){} · router {}",
+        "{bold}kodora {}{bold:#} · {} · router {endpoint}",
         kodora_core::VERSION,
-        robot.name,
-        robot.nodes.len(),
-        if robot.simulator.is_some() {
-            " + simulator"
-        } else {
-            ""
-        },
-        router.endpoint()
+        summary(&robot),
     );
-
     if network {
         print_network(&robot.name, router.port());
     }
 
     // `kd run`'s own connection: it publishes the output of the nodes,
-    // watches them, and tells the tools which robot this is (`kd robots`,
-    // `--robot`). The robot runs without it if it cannot connect.
-    let run_node = Node::connect("_run", router.endpoint()).ok();
+    // watches them, tells the tools which robot this is (`kd robots`,
+    // `--robot`) and answers their requests (`kd stop`, `kd restart`). The
+    // robot runs without it if it cannot connect.
+    let run_node = Node::connect("_run", &endpoint).ok();
     if let Some(node) = &run_node {
         node.set_program(RUN_LABEL);
     }
-    let info = RobotInfo {
-        name: robot.name.clone(),
-        version: kodora_core::VERSION.to_owned(),
-        host: host_name(),
-        nodes: robot.nodes.len(),
-        simulator: robot.simulator.is_some(),
-    };
-    let _described = run_node
-        .as_ref()
-        .and_then(|node| node.offer(ROBOT_DATA, move || info.to_json()).ok());
+    // Shared with the answer to the tools, and updated when the robot
+    // restarts.
+    let info = Arc::new(Mutex::new(robot_info(&robot)));
+    let _described = run_node.as_ref().and_then(|node| {
+        let info = Arc::clone(&info);
+        node.offer(ROBOT_DATA, move || lock(&info).to_json()).ok()
+    });
     let log: Log = run_node
         .as_ref()
         .and_then(|node| LogBook::start(node).ok())
         .map(Arc::new);
+    let requests = Arc::new(Requests::default());
+    let _answers = run_node.as_ref().map(|node| {
+        let path = options.path.clone();
+        answer_requests(&requests, node, log.clone(), move || {
+            load_robot(path.as_deref())
+        })
+    });
 
     // Colors are given in order: the simulator, the window, the nodes.
-    let mut colors = 0..;
+    let mut prefixes = Prefixes::new(&robot, !options.headless);
     // The simulator starts first, so the nodes find its topics.
-    let simulator = match &robot.simulator {
-        None => None,
-        Some(config) => {
-            let sim_prefix = prefix(colors.next().unwrap_or(0), sim_node::NAME);
-            let sim = SimNode::start(config, router.endpoint(), sim_prefix.clone(), log.clone())?;
-            let world = &config.world;
-            let text = format!(
-                "world {} ({} × {} m), robot at ({:.1}, {:.1}){}",
-                config.world_file,
-                world.width,
-                world.height,
-                world.start.x,
-                world.start.y,
-                if config.noise { "" } else { ", no noise" }
-            );
-            anstream::println!("{sim_prefix}{text}");
-            publish(&log, sim_node::NAME, &text, Level::Info);
-            Some(sim)
-        }
-    };
+    let simulator = start_simulator(&robot, &endpoint, &mut prefixes, &log)?;
     let mut window = None;
     if !options.headless {
-        let view_prefix = prefix(colors.next().unwrap_or(0), WINDOW_LABEL);
+        let view_prefix = prefixes.next(WINDOW_LABEL);
         if display_available() {
-            let child = spawn_window(&python, &robot.root, router.endpoint())?;
+            let child = spawn_window(&python, &robot.root, &endpoint)?;
             let keys = if robot.simulator.is_some() {
                 " (drive: arrows / WASD / ZQSD)"
             } else {
@@ -185,85 +152,380 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
             anstream::println!("{view_prefix}no screen found: running without the window");
         }
     }
+    let mut started = Started {
+        simulator,
+        nodes: start_nodes(&robot, &python, &endpoint, &mut prefixes, &log)?,
+    };
+    anstream::println!("Press Ctrl+C to stop.");
 
+    let control = Control {
+        // The time limit counts from now, not from before `uv sync`.
+        interrupts: interrupts.with_limit(options.exit_after),
+        requests,
+        run_node: run_node.as_ref(),
+        log: log.clone(),
+    };
+    let mut failed = false;
+    loop {
+        let mut watcher = run_node
+            .as_ref()
+            .and_then(|node| Watcher::start(node, log.clone()));
+        let ending = supervise(&mut started, &mut window, &control, watcher.as_mut());
+        failed |= started.end();
+        let Ending::Restart(new_robot) = ending else {
+            break;
+        };
+
+        // Same router, same window: the tools stay connected.
+        robot = *new_robot;
+        if options.python.is_none() {
+            match prepare_environment(&robot.root) {
+                Ok(new_python) => python = new_python,
+                Err(err) => {
+                    close_window(&mut window);
+                    return Err(err);
+                }
+            }
+        }
+        *lock(&info) = robot_info(&robot);
+        // The robot's name may have changed. The old file goes first: it
+        // removes the file when dropped.
+        drop(run_file.take());
+        run_file = write_run_file(&robot, &endpoint);
+        anstream::println!("{bold}restarted{bold:#} · {}", summary(&robot));
+        if robot.network != network && !options.network {
+            anstream::println!(
+                "note: `network:` changes when the robot starts again, not when it restarts"
+            );
+        }
+        let mut prefixes = Prefixes::new(&robot, !options.headless);
+        let simulator = start_simulator(&robot, &endpoint, &mut prefixes, &log)?;
+        if !options.headless {
+            // The window keeps running: skip its color, so that every
+            // process keeps the color it had.
+            prefixes.next(WINDOW_LABEL);
+        }
+        started = Started {
+            simulator,
+            nodes: start_nodes(&robot, &python, &endpoint, &mut prefixes, &log)?,
+        };
+    }
+    drop(run_file);
+
+    close_window(&mut window);
+    // Nodes stopped by Ctrl+C or by kd run itself are not failures.
+    failed |= window.as_ref().is_some_and(|window| window.crashed);
+    Ok(if failed { 1 } else { 0 })
+}
+
+/// `robot `rover` · 2 node(s) + simulator`
+fn summary(robot: &Robot) -> String {
+    format!(
+        "robot `{}` · {} node(s){}",
+        robot.name,
+        robot.nodes.len(),
+        if robot.simulator.is_some() {
+            " + simulator"
+        } else {
+            ""
+        }
+    )
+}
+
+/// What `kd run` tells the tools about the robot (`kd robots`, `--robot`).
+fn robot_info(robot: &Robot) -> RobotInfo {
+    RobotInfo {
+        name: robot.name.clone(),
+        version: kodora_core::VERSION.to_owned(),
+        host: host_name(),
+        nodes: robot.nodes.len(),
+        simulator: robot.simulator.is_some(),
+    }
+}
+
+fn write_run_file(robot: &Robot, endpoint: &str) -> Option<live::RunFile> {
+    live::write_run_file(
+        &robot.root,
+        &live::RunInfo {
+            endpoint: endpoint.to_owned(),
+            pid: std::process::id(),
+            robot: robot.name.clone(),
+        },
+    )
+}
+
+/// Locks `mutex`, even if a thread panicked while holding it (the data is
+/// still usable here).
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The `[name]` prefixes of the output lines: one color per process, and
+/// every name of the same width, so that the output lines up.
+struct Prefixes {
+    width: usize,
+    colors: usize,
+}
+
+impl Prefixes {
+    fn new(robot: &Robot, window: bool) -> Self {
+        let mut names: Vec<&str> = robot.nodes.iter().map(|node| node.name.as_str()).collect();
+        if robot.simulator.is_some() {
+            names.push(sim_node::NAME);
+        }
+        if window {
+            names.push(WINDOW_LABEL);
+        }
+        Self {
+            width: names.iter().map(|name| name.len()).max().unwrap_or(0),
+            colors: 0,
+        }
+    }
+
+    /// The prefix of the next process: colors are given in order.
+    fn next(&mut self, name: &str) -> String {
+        let style = Style::new().fg_color(Some(COLORS[self.colors % COLORS.len()].into()));
+        self.colors += 1;
+        let width = self.width;
+        format!("{style}[{name:<width$}]{style:#} ")
+    }
+}
+
+/// Starts the simulated robot, if robot.yaml has a `simulator:` section.
+fn start_simulator(
+    robot: &Robot,
+    endpoint: &str,
+    prefixes: &mut Prefixes,
+    log: &Log,
+) -> Result<Option<SimNode>, CliError> {
+    let Some(config) = &robot.simulator else {
+        return Ok(None);
+    };
+    let sim_prefix = prefixes.next(sim_node::NAME);
+    let sim = SimNode::start(config, endpoint, sim_prefix.clone(), log.clone())?;
+    let world = &config.world;
+    let text = format!(
+        "world {} ({} × {} m), robot at ({:.1}, {:.1}){}",
+        config.world_file,
+        world.width,
+        world.height,
+        world.start.x,
+        world.start.y,
+        if config.noise { "" } else { ", no noise" }
+    );
+    anstream::println!("{sim_prefix}{text}");
+    publish(log, sim_node::NAME, &text, Level::Info);
+    Ok(Some(sim))
+}
+
+/// Starts every node of robot.yaml.
+fn start_nodes(
+    robot: &Robot,
+    python: &Path,
+    endpoint: &str,
+    prefixes: &mut Prefixes,
+    log: &Log,
+) -> Result<Vec<RunningNode>, CliError> {
     let mut nodes = Vec::with_capacity(robot.nodes.len());
     for config in &robot.nodes {
-        let prefix = prefix(colors.next().unwrap_or(0), &config.name);
-        let child = spawn_node(&python, &robot.root, config, router.endpoint())?;
-        anstream::println!("{prefix}started ({})", config.run);
-        publish(
-            &log,
-            &config.name,
-            &format!("started ({})", config.run),
-            Level::Info,
-        );
-        nodes.push(RunningNode::new(config.name.clone(), prefix, child, &log));
+        let prefix = prefixes.next(&config.name);
+        let child = spawn_node(python, &robot.root, config, endpoint)?;
+        let text = format!("started ({})", config.run);
+        anstream::println!("{prefix}{text}");
+        publish(log, &config.name, &text, Level::Info);
+        nodes.push(RunningNode::new(config.name.clone(), prefix, child, log));
     }
-    anstream::println!("Press Ctrl+C to stop.");
-    let mut watcher = run_node
-        .as_ref()
-        .and_then(|node| Watcher::start(node, log.clone()));
+    Ok(nodes)
+}
 
-    // The time limit counts from now, not from before `uv sync`.
-    let interrupts = interrupts.with_limit(options.exit_after);
-    let mut stopping_since: Option<Instant> = None;
-    loop {
-        // Look for Ctrl+C *before* looking at the nodes: they receive Ctrl+C
-        // too and may already have quit, and they must then be reported as
-        // stopped, not as exited on their own.
-        let time_is_up = interrupts.time_is_up();
-        let window_closed = window.as_ref().is_some_and(RunningNode::closed_by_user);
-        if stopping_since.is_none() && (interrupts.count() > 0 || time_is_up || window_closed) {
-            anstream::println!("Stopping…");
-            stopping_since = Some(Instant::now());
-            if time_is_up || window_closed {
-                // Nobody pressed Ctrl+C, so the nodes were not told to stop.
-                for node in &mut nodes {
-                    node.kill();
-                }
-            }
+/// The simulator and the nodes of one robot.yaml: replaced when the robot
+/// restarts.
+struct Started {
+    simulator: Option<SimNode>,
+    nodes: Vec<RunningNode>,
+}
+
+impl Started {
+    /// Stops the simulator once the nodes have stopped. Returns whether a
+    /// node crashed.
+    fn end(&mut self) -> bool {
+        if let Some(simulator) = self.simulator.take() {
+            simulator.stop();
         }
-        if let Some(since) = stopping_since {
-            let force = since.elapsed() >= GRACE_PERIOD || interrupts.count() > 1;
-            if force {
-                for node in &mut nodes {
-                    node.kill();
-                }
-            }
+        for node in &mut self.nodes {
+            node.finish();
         }
-        for node in nodes.iter_mut().chain(window.as_mut()) {
-            node.poll(stopping_since.is_some());
-        }
-        if stopping_since.is_none()
-            && let Some(watcher) = &mut watcher
-        {
-            watcher.report_new_problems();
-        }
-        // Without nodes left, stop; but the simulator keeps running until
-        // Ctrl+C (the robot can still be driven with the keyboard).
-        let all_exited = nodes.iter().all(|node| node.status.is_some());
-        if all_exited && (simulator.is_none() || stopping_since.is_some()) {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
+        self.nodes.iter().any(|node| node.crashed)
     }
+}
 
-    if let Some(window) = &mut window {
+/// Closes the window, if it is still open.
+fn close_window(window: &mut Option<RunningNode>) {
+    if let Some(window) = window {
         window.kill();
         while window.status.is_none() {
             window.poll(true);
             thread::sleep(Duration::from_millis(20));
         }
+        window.finish();
     }
-    for node in nodes.iter_mut().chain(window.as_mut()) {
-        node.finish();
+}
+
+/// What the tools asked `kd run` (`kd stop`, `kd restart`, the window's
+/// buttons): see [`lifecycle`].
+#[derive(Default)]
+struct Requests {
+    stop: AtomicBool,
+    /// robot.yaml, read again for a restart.
+    restart: Mutex<Option<Robot>>,
+}
+
+/// Answers the requests of the tools. `reload` reads robot.yaml again: if
+/// it has an error, the restart is refused and the robot keeps running as
+/// it was.
+fn answer_requests(
+    requests: &Arc<Requests>,
+    node: &Node,
+    log: Log,
+    reload: impl Fn() -> Result<Robot, CliError> + Send + Sync + 'static,
+) -> Vec<Offer> {
+    let mut answers = Vec::new();
+    // Each answer runs on a Zenoh thread, and owns its handle on the
+    // requests (an `Arc` is a shared pointer).
+    let to_stop = Arc::clone(requests);
+    let stop = node.offer(lifecycle::STOP_REQUEST, move || {
+        to_stop.stop.store(true, Ordering::SeqCst);
+        RequestAnswer::default().to_json()
+    });
+    let to_restart = Arc::clone(requests);
+    let restart = node.offer(lifecycle::RESTART_REQUEST, move || {
+        let answer = match reload() {
+            Ok(robot) => {
+                *lock(&to_restart.restart) = Some(robot);
+                RequestAnswer::default()
+            }
+            Err(err) => {
+                let text = format!("cannot restart: {err}\nThe robot keeps running as it was.");
+                anstream::eprintln!("{text}");
+                publish(&log, RUN_LABEL, &text, Level::Error);
+                RequestAnswer {
+                    error: Some(err.to_string()),
+                }
+            }
+        };
+        answer.to_json()
+    });
+    // Without them, the robot runs anyway: Ctrl+C still stops it.
+    answers.extend(stop.ok());
+    answers.extend(restart.ok());
+    answers
+}
+
+/// Why the nodes of the robot stopped.
+enum Ending {
+    /// `kd run` ends.
+    Stop,
+    /// The robot restarts with this robot.yaml.
+    Restart(Box<Robot>),
+}
+
+/// What makes the robot stop or restart.
+struct Control<'a> {
+    interrupts: Interrupts,
+    requests: Arc<Requests>,
+    run_node: Option<&'a Node>,
+    log: Log,
+}
+
+impl Control<'_> {
+    /// Says that the robot stops or restarts, and asks the nodes to end.
+    /// Returns whether they could be asked.
+    fn announce(&self, ending: &Ending) -> bool {
+        let text = match ending {
+            Ending::Stop => "Stopping…",
+            Ending::Restart(_) => "Restarting…",
+        };
+        anstream::println!("{text}");
+        publish(&self.log, RUN_LABEL, text, Level::Info);
+        self.run_node
+            .is_some_and(|node| node.request_shutdown().is_ok())
     }
-    if let Some(simulator) = simulator {
-        simulator.stop();
+}
+
+/// Watches the nodes of the robot until it stops or restarts. When it does,
+/// the nodes are asked to end, and the ones still running after
+/// [`GRACE_PERIOD`] are killed.
+fn supervise(
+    started: &mut Started,
+    window: &mut Option<RunningNode>,
+    control: &Control,
+    mut watcher: Option<&mut Watcher>,
+) -> Ending {
+    let mut stopping: Option<(Instant, Ending)> = None;
+    loop {
+        // Look for Ctrl+C *before* looking at the nodes: they receive Ctrl+C
+        // too and may already have quit, and they must then be reported as
+        // stopped, not as exited on their own.
+        let presses = control.interrupts.count();
+        let stop = presses > 0
+            || control.interrupts.time_is_up()
+            || window.as_ref().is_some_and(RunningNode::closed_by_user)
+            || control.requests.stop.load(Ordering::SeqCst);
+        let restart = if stop || stopping.is_some() {
+            None
+        } else {
+            lock(&control.requests.restart).take()
+        };
+        match &mut stopping {
+            None => {
+                let ending = if stop {
+                    Some(Ending::Stop)
+                } else {
+                    restart.map(|robot| Ending::Restart(Box::new(robot)))
+                };
+                if let Some(ending) = ending {
+                    let told = control.announce(&ending);
+                    if !told && presses == 0 {
+                        // Nobody told the nodes to stop: no need to wait.
+                        for node in &mut started.nodes {
+                            node.kill();
+                        }
+                    }
+                    stopping = Some((Instant::now(), ending));
+                }
+            }
+            // Stopping wins over restarting.
+            Some((_, ending @ Ending::Restart(_))) if stop => {
+                anstream::println!("Stopping…");
+                *ending = Ending::Stop;
+            }
+            Some(_) => {}
+        }
+        if let Some((since, _)) = &stopping
+            && (since.elapsed() >= GRACE_PERIOD || presses > 1)
+        {
+            for node in &mut started.nodes {
+                node.kill();
+            }
+        }
+        for node in started.nodes.iter_mut().chain(window.as_mut()) {
+            node.poll(stopping.is_some());
+        }
+        if stopping.is_none()
+            && let Some(watcher) = watcher.as_mut()
+        {
+            watcher.report_new_problems();
+        }
+        // Without nodes left, stop; but the simulator keeps running until
+        // Ctrl+C (the robot can still be driven with the keyboard).
+        let all_exited = started.nodes.iter().all(|node| node.status.is_some());
+        if all_exited && (started.simulator.is_none() || stopping.is_some()) {
+            return stopping.map_or(Ending::Stop, |(_, ending)| ending);
+        }
+        thread::sleep(Duration::from_millis(50));
     }
-    // Nodes stopped by Ctrl+C or by kd run itself are not failures.
-    let failed = nodes.iter().chain(window.as_ref()).any(|node| node.crashed);
-    Ok(if failed { 1 } else { 0 })
 }
 
 /// Starts the router: on `127.0.0.1` only, or visible from the local
@@ -332,11 +594,10 @@ fn prepare_environment(root: &Path) -> Result<PathBuf, CliError> {
         )
     };
     println!("Preparing the Python environment (uv sync)…");
-    let status = Command::new("uv")
-        .args(["sync", "--quiet"])
-        .current_dir(root)
-        .status()
-        .map_err(uv_missing)?;
+    let mut sync = Command::new("uv");
+    sync.args(["sync", "--quiet"]).current_dir(root);
+    children::hide_console(&mut sync);
+    let status = sync.status().map_err(uv_missing)?;
     if !status.success() {
         return Err(
             CliError::new("KD0702", "`uv sync` failed (see the messages above)").with_fix(format!(
@@ -345,7 +606,8 @@ fn prepare_environment(root: &Path) -> Result<PathBuf, CliError> {
             )),
         );
     }
-    let output = Command::new("uv")
+    let mut find_python = Command::new("uv");
+    find_python
         .args([
             "run",
             "--no-sync",
@@ -353,9 +615,9 @@ fn prepare_environment(root: &Path) -> Result<PathBuf, CliError> {
             "-c",
             "import sys; print(sys.executable)",
         ])
-        .current_dir(root)
-        .output()
-        .map_err(uv_missing)?;
+        .current_dir(root);
+    children::hide_console(&mut find_python);
+    let output = find_python.output().map_err(uv_missing)?;
     let python = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !output.status.success() || python.is_empty() {
         return Err(CliError::new(

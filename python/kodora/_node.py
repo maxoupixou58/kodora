@@ -325,10 +325,15 @@ class Node:
             responder.fail(f"{type(exc).__name__}: {exc}")
 
     def spin(self) -> None:
-        """Runs the node until Ctrl+C (or until :meth:`stop` is called)."""
+        """Runs the node until the robot stops (Ctrl+C, or ``kd run`` stops or
+        restarts it), or until :meth:`stop` is called.
+
+        The code after ``spin()`` then runs: a node can say goodbye or stop
+        its motors there.
+        """
         self._running = True
         try:
-            while self._running:
+            while self._running and not self._core.shutdown_requested():
                 self.spin_once(_MAX_WAIT)
         except KeyboardInterrupt:
             pass

@@ -22,7 +22,8 @@ crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
                      graph.rs (nodes describe themselves; Graph follows them),
                      signature.rs (a type from its signature), text.rs (values
                      as YAML), service.rs, param.rs, data.rs (data offered on
-                     request), log.rs, diagnose.rs (KD11xx warnings),
+                     request), lifecycle.rs (stop and restart requests,
+                     shutdown), log.rs, diagnose.rs (KD11xx warnings),
                      discovery.rs (robots of the network), names.rs, meta.rs,
                      error.rs
 crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
@@ -38,7 +39,8 @@ crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
 crates/kodora-cli    `kodora` / `kd` command: run.rs (+ children.rs, interrupt.rs),
                      sim_node.rs (simulator thread of `kd run`), view.rs
                      (`kd view`), live.rs (finding the running robot,
-                     `--robot`), nodes.rs, topic.rs, service.rs, param.rs,
+                     `--robot`), control.rs (`kd stop`, `kd restart`),
+                     nodes.rs, topic.rs, service.rs, param.rs,
                      robots.rs (the `kd` commands of the same names),
                      diagnose.rs, doctor.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
@@ -81,13 +83,24 @@ Key decisions:
   and take priority over `/cmd_vel`.
 - `node.spin()` handles timers and messages one at a time on the Python
   thread; waits release the GIL and return every 100 ms so Ctrl+C works.
+  It also returns when `kd run` publishes `kd/@shutdown` (stop or restart):
+  nodes end normally even where Ctrl+C does not reach them (Windows without
+  a console), and are killed after a grace period otherwise.
+- `kd run` answers `kd/@run/stop` and `kd/@run/restart` (`kd stop`,
+  `kd restart`, later the app's buttons). A restart reads robot.yaml again
+  (refused if it has an error) and restarts the nodes and the simulator on
+  the same router, so the window and the tools stay connected. Processes
+  started without a console get `CREATE_NO_WINDOW` on Windows
+  (`children.rs`).
 - Internal Zenoh keys start with `kd/@` (a `@` segment is never matched by
   `kd/**`, so they never mix with topics): `kd/@node/<name>/<id>` (liveliness:
   the node runs), `kd/@info/<name>/<id>` (its description, JSON),
   `kd/@param/<name>/<id>`, `kd/@srv/<service>`, `kd/@log` and `kd/@logs`
   (output of the nodes, published by `kd run`), `kd/@robot` (`kd run`'s
-  RobotInfo), `kd/@sim/world`. Descriptions in JSON tolerate unknown and
-  missing fields, so tools and nodes of different versions get along.
+  RobotInfo), `kd/@sim/world`, `kd/@run/stop` and `kd/@run/restart`
+  (requests to `kd run`), `kd/@shutdown` (nodes must end). Descriptions in
+  JSON tolerate unknown and missing fields, so tools and nodes of different
+  versions get along.
 - Tools (CLI commands, the window) connect as hidden nodes: names starting
   with `_` (`_run`, `_view`, `_kd_<command>_<pid>`) are left out of lists
   unless `--all`.

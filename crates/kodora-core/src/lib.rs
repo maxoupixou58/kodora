@@ -9,6 +9,7 @@ pub mod diagnose;
 pub mod discovery;
 pub mod error;
 pub mod graph;
+pub mod lifecycle;
 pub mod log;
 mod meta;
 pub mod msgs;

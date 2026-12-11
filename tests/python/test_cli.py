@@ -1,9 +1,12 @@
 """End-to-end tests of the `kd` command: kd new, then kd run."""
 
+import json
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -72,6 +75,115 @@ def test_renamed_topics_connect_nodes_without_changing_their_code(tmp_path: Path
     robot.write_text(robot.read_text(encoding="utf-8") + rename)
     out = kd_run(project, seconds=5).stdout
     assert "[listener] received  Chatter(text='hello'" in out, out
+
+
+POLITE_NODE = """\
+from kodora import Node
+
+node = Node("polite")
+print(f"says {node.params.get('word', '?')}")
+node.spin()
+print("goodbye")
+"""
+
+
+def hello_with_polite_node(tmp_path: Path, word: str) -> Path:
+    """The hello project, plus a node that says goodbye when it stops."""
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    project = tmp_path / "hello"
+    (project / "nodes" / "polite.py").write_text(POLITE_NODE)
+    with (project / "robot.yaml").open("a") as robot:
+        robot.write(f"  polite:\n    run: nodes/polite.py\n    params:\n      word: {word}\n")
+    return project
+
+
+def test_nodes_finish_their_work_when_the_robot_stops(tmp_path: Path) -> None:
+    project = hello_with_polite_node(tmp_path, "first")
+    result = kd_run(project, seconds=3)
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    assert "[polite  ] says first" in out, out
+    # `node.spin()` returned: the code after it ran.
+    assert "[polite  ] goodbye" in out, out
+    assert "[polite  ] stopped" in out, out
+
+
+class Running:
+    """`kd run` in the background, its output read line by line."""
+
+    def __init__(self, project: Path) -> None:
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "kodora", "run", "--python", sys.executable, "--headless"]
+            + ["--exit-after", "120"],
+            cwd=project,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+        )
+        self.seen: list[str] = []
+        self._lines: queue.Queue[str] = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        assert self.process.stdout is not None
+        for line in self.process.stdout:
+            self._lines.put(line)
+
+    def wait_for(self, text: str, timeout: float = 30) -> None:
+        """Waits for a line containing `text`, after the lines already seen."""
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty:
+                break
+            self.seen.append(line)
+            if text in line:
+                return
+        raise AssertionError(f"{text!r} not found in:\n{''.join(self.seen)}")
+
+
+def test_kd_restart_and_kd_stop(tmp_path: Path) -> None:
+    project = hello_with_polite_node(tmp_path, "first")
+    robot = project / "robot.yaml"
+    run = Running(project)
+    try:
+        run.wait_for("[polite  ] says first")
+        endpoint = json.loads((project / ".kodora" / "run.json").read_text())["endpoint"]
+
+        robot.write_text(robot.read_text().replace("word: first", "word: second"))
+        restarted = kd("restart", cwd=project)
+        assert restarted.returncode == 0, restarted.stderr
+        assert "Restarting robot `hello`" in restarted.stdout, restarted.stdout
+        # The nodes stop properly, then start again with the new robot.yaml,
+        # on the same router.
+        run.wait_for("Restarting…")
+        run.wait_for("[polite  ] goodbye")
+        run.wait_for("restarted · robot `hello` · 3 node(s)")
+        run.wait_for("[polite  ] says second")
+        run.wait_for("[listener] received")
+        info = json.loads((project / ".kodora" / "run.json").read_text())
+        assert info["endpoint"] == endpoint
+
+        # robot.yaml has an error: the restart is refused, the robot keeps
+        # running.
+        robot.write_text("nodes: [\n")
+        refused = kd("restart", cwd=project)
+        assert refused.returncode == 1
+        assert refused.stderr.startswith("error[KD05"), refused.stderr
+        assert "The robot keeps running as it was" in refused.stderr, refused.stderr
+        run.wait_for("cannot restart")
+        run.wait_for("[listener] received")
+
+        stopped = kd("stop", cwd=project)
+        assert stopped.returncode == 0, stopped.stderr
+        assert "Stopping robot `hello`" in stopped.stdout, stopped.stdout
+        run.wait_for("Stopping…")
+        run.wait_for("[polite  ] goodbye")
+        assert run.process.wait(timeout=15) == 0, "".join(run.seen)
+    finally:
+        run.process.kill()
 
 
 def test_crashing_node_is_reported_and_others_keep_running(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
 mod children;
+pub mod control;
 pub mod diagnose;
 pub mod doctor;
 pub mod error;
@@ -91,6 +92,16 @@ enum Command {
         /// network (`kd robots`, `--robot`): anyone on it can control it
         #[arg(long)]
         network: bool,
+    },
+    /// Stop the running robot (as Ctrl+C in the terminal of `kd run`)
+    Stop {
+        #[command(flatten)]
+        robot: RobotArg,
+    },
+    /// Read robot.yaml again and restart the running robot (the window stays open)
+    Restart {
+        #[command(flatten)]
+        robot: RobotArg,
     },
     /// List the robots of the local network (started with `kd run --network`)
     Robots,
@@ -323,6 +334,8 @@ fn execute(command: Command) -> Result<i32, CliError> {
             headless,
             network,
         }),
+        Command::Stop { robot } => control::stop(&robot.target()),
+        Command::Restart { robot } => control::restart(&robot.target()),
         Command::Robots => robots::list(),
         Command::Node { command, robot } => match command {
             NodeCommand::List { all } => nodes::list(&robot.target(), all),

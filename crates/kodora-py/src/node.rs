@@ -107,6 +107,12 @@ impl PyNode {
             .map_err(|err| core_error(py, &err))
     }
 
+    /// Whether the robot was asked to stop (`kd run` stops or restarts it):
+    /// `spin()` then returns.
+    fn shutdown_requested(&self) -> bool {
+        self.node.shutdown_requested()
+    }
+
     /// Subscribes to `topic`; returns the subscription id used by `recv`.
     fn subscribe(&self, py: Python<'_>, topic: &str, schema: Py<PySchema>) -> PyResult<u64> {
         let subscriber = self

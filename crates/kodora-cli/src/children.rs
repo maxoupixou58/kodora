@@ -9,6 +9,10 @@
 //! - Other systems: not yet (macOS is not supported).
 //!
 //! This is a safety net: when it cannot be set up, processes start anyway.
+//!
+//! On Windows, a console program (Python, uv) started by a program without
+//! a console (the app, or `kd run` started by it) opens a black console
+//! window of its own: [`spawn`] and [`hide_console`] ask for none.
 
 // Talking to the operating system needs `unsafe` calls; each one says why it
 // is sound.
@@ -19,12 +23,22 @@ use std::process::{Child, Command};
 
 /// Starts `command`; its process ends when this process ends.
 pub fn spawn(command: &mut Command) -> io::Result<Child> {
+    hide_console(command);
     #[cfg(target_os = "linux")]
     linux::end_with_parent(command);
     let child = command.spawn()?;
     #[cfg(windows)]
     windows::add_to_job(&child);
     Ok(child)
+}
+
+/// On Windows, when this process has no console, makes `command` start
+/// without opening a console window. Elsewhere, does nothing.
+pub fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    windows::hide_console(command);
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 #[cfg(target_os = "linux")]
@@ -57,8 +71,12 @@ mod linux {
 mod windows {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
     use std::sync::OnceLock;
+
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
@@ -108,6 +126,15 @@ mod windows {
             return None;
         }
         Some(Job(handle))
+    }
+
+    pub fn hide_console(command: &mut Command) {
+        // SAFETY: GetConsoleWindow takes nothing and only reads; it returns
+        // null when this process has no console.
+        let has_console = !unsafe { GetConsoleWindow() }.is_null();
+        if !has_console {
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
     }
 
     pub fn add_to_job(child: &Child) {

@@ -276,6 +276,8 @@ block discovery), use the address that `kd run --network` prints:
 | `kd run` | Start the simulator, its window and every node of `robot.yaml` (Ctrl+C to stop) |
 | `kd run --headless` | The same, without the window (Raspberry Pi, server) |
 | `kd run --network` | Also make the robot visible from the other computers of the network |
+| `kd restart` | Read `robot.yaml` again and restart the running robot (the window stays open) |
+| `kd stop` | Stop the running robot |
 | `kd doctor` | Check your setup and explain how to fix problems |
 | `kd node list` | The running nodes, with what they publish and listen to |
 | `kd topic list \| echo \| hz \| pub` | See, measure and send the messages of a topic |

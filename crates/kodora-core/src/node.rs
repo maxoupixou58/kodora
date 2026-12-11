@@ -16,6 +16,7 @@ use zenoh::sample::Sample;
 use crate::codec::{self, Value};
 use crate::error::{Error, Result};
 use crate::graph::{Declared, Presence, Role};
+use crate::lifecycle::ShutdownListener;
 use crate::meta::Metadata;
 use crate::names::{check_node_name, normalize_topic, topic_key};
 use crate::schema::Schema;
@@ -164,6 +165,7 @@ pub struct Node {
     /// Topics renamed by `topics:` in robot.yaml: name in the code → name
     /// used (both normalized).
     renames: Mutex<HashMap<String, String>>,
+    shutdown: ShutdownListener,
     _declared: Declared,
 }
 
@@ -187,12 +189,16 @@ impl Node {
         let session = zenoh::open(config)
             .wait()
             .map_err(|err| unreachable(err.to_string()))?;
+        // Listen for a stop request before telling the tools that this node
+        // runs: a tool that sees the node can then stop it.
+        let shutdown = ShutdownListener::start(&session)?;
         let (presence, declared) = Presence::declare(&session, name)?;
         Ok(Self {
             name: name.to_owned(),
             session,
             presence,
             renames: Mutex::new(HashMap::new()),
+            shutdown,
             _declared: declared,
         })
     }
@@ -273,6 +279,11 @@ impl Node {
     /// What this node tells the tools about itself.
     pub(crate) fn presence(&self) -> &Arc<Presence> {
         &self.presence
+    }
+
+    /// Whether the robot was asked to stop, for [`crate::lifecycle`].
+    pub(crate) fn shutdown_listener(&self) -> &ShutdownListener {
+        &self.shutdown
     }
 
     /// The Zenoh session, for the other modules of this crate.
