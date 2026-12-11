@@ -384,6 +384,7 @@ fn spawn_node(
         .env("KODORA_NODE_NAME", &config.name)
         .env("KODORA_NODE_PROGRAM", &config.run)
         .env("KODORA_PARAMS", config.params_json())
+        .env("KODORA_TOPICS", config.topics_json())
         // Show output immediately, and in UTF-8 even on Windows consoles.
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONUTF8", "1")

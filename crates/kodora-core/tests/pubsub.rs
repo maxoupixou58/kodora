@@ -175,3 +175,39 @@ fn one_inbox_collects_several_topics() {
         }
     }
 }
+
+/// `topics:` in robot.yaml: a node uses another topic than the one written
+/// in its code, for its publishers, subscribers and services.
+#[test]
+fn renamed_topics_connect_nodes_without_changing_their_code() {
+    let router = Router::start_on_free_port().unwrap();
+    let talker = Node::connect("talker", router.endpoint()).unwrap();
+    talker.rename_topic("chatter", "/robot1/chatter").unwrap();
+    let listener = Node::connect("listener", router.endpoint()).unwrap();
+    listener.rename_topic("/chatter", "robot1/chatter").unwrap();
+
+    let publisher = talker.publisher("chatter", chatter()).unwrap();
+    let inbox = Inbox::new();
+    let subscriber = listener.subscriber("chatter", chatter(), &inbox).unwrap();
+    assert_eq!(publisher.topic(), "/robot1/chatter");
+    assert_eq!(subscriber.topic(), "/robot1/chatter");
+    // Other topics keep their names.
+    assert_eq!(
+        talker.publisher("other", chatter()).unwrap().topic(),
+        "/other"
+    );
+
+    assert!(publisher.wait_for_subscribers(Duration::from_secs(10)));
+    publisher.publish(&chatter_value(1)).unwrap();
+    let received = inbox.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(received.result.unwrap(), chatter_value(1));
+
+    // A wrong name is refused when it is given, not later.
+    assert_eq!(
+        talker
+            .rename_topic("chatter", "bad name")
+            .unwrap_err()
+            .code(),
+        "KD0301"
+    );
+}

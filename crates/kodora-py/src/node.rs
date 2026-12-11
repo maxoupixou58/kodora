@@ -99,6 +99,14 @@ impl PyNode {
         Ok(PyPublisher { publisher, schema })
     }
 
+    /// Uses the topic `to` wherever the node's code says `topic` (`topics:`
+    /// in robot.yaml).
+    fn rename_topic(&self, py: Python<'_>, topic: &str, to: &str) -> PyResult<()> {
+        self.node
+            .rename_topic(topic, to)
+            .map_err(|err| core_error(py, &err))
+    }
+
     /// Subscribes to `topic`; returns the subscription id used by `recv`.
     fn subscribe(&self, py: Python<'_>, topic: &str, schema: Py<PySchema>) -> PyResult<u64> {
         let subscriber = self

@@ -11,6 +11,8 @@
 //!     params: { rate_hz: 2 }
 //!   listener:
 //!     run: nodes/listener.py
+//!     topics:             # optional: use other topics than the code says
+//!       chatter: robot1/chatter
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -60,12 +62,21 @@ pub struct NodeConfig {
     pub script: PathBuf,
     /// Parameters, as a JSON object.
     pub params: serde_json::Map<String, serde_json::Value>,
+    /// Renamed topics (`topics:`): name in the code → name used, as
+    /// written in `robot.yaml`.
+    pub topics: IndexMap<String, String>,
 }
 
 impl NodeConfig {
     /// Parameters encoded as JSON, as passed to the node in `KODORA_PARAMS`.
     pub fn params_json(&self) -> String {
         serde_json::Value::Object(self.params.clone()).to_string()
+    }
+
+    /// Renamed topics encoded as JSON, as passed to the node in
+    /// `KODORA_TOPICS`.
+    pub fn topics_json(&self) -> String {
+        serde_json::to_string(&self.topics).unwrap_or_else(|_| "{}".to_owned())
     }
 }
 
@@ -98,6 +109,8 @@ struct RawNode {
     run: String,
     #[serde(default)]
     params: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    topics: IndexMap<String, String>,
 }
 
 const EXAMPLE: &str = "name: my_robot
@@ -167,6 +180,17 @@ impl Robot {
                     Error::new("KD0507", format!("in {FILE_NAME}, node `{name}`: {err}"))
                 })?;
             }
+            for (topic, to) in &node.topics {
+                for topic_name in [topic, to] {
+                    kodora_core::names::normalize_topic(topic_name).map_err(|err| {
+                        Error::new("KD0511", format!("in {FILE_NAME}, node `{name}`: {err}"))
+                            .with_fix(
+                                "under `topics:`, write `name_in_the_code: name_to_use`, \
+                                 for example `cmd_vel: robot1/cmd_vel`",
+                            )
+                    })?;
+                }
+            }
             if !node.run.ends_with(".py") {
                 return Err(Error::new(
                     "KD0506",
@@ -190,6 +214,7 @@ impl Robot {
                 run: node.run,
                 script,
                 params: node.params,
+                topics: node.topics,
             });
         }
         let simulator = match raw.simulator {
@@ -262,6 +287,29 @@ nodes:
         assert_eq!(robot.nodes[1].params_json(), "{}");
         assert_eq!(robot.nodes[0].script, dir.path().join("nodes/talker.py"));
         assert!(!robot.network, "only visible from this computer by default");
+    }
+
+    #[test]
+    fn topics_can_be_renamed() {
+        let dir = project(&["nodes/avoid.py"]);
+        let robot = Robot::parse(
+            "name: rover\nnodes:\n  avoid:\n    run: nodes/avoid.py\n    \
+             topics: { cmd_vel: cmd_vel/raw, /scan: front/scan }\n",
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            robot.nodes[0].topics_json(),
+            r#"{"cmd_vel":"cmd_vel/raw","/scan":"front/scan"}"#
+        );
+        let err = Robot::parse(
+            "name: rover\nnodes:\n  avoid:\n    run: nodes/avoid.py\n    \
+             topics: { cmd_vel: cmd vel }\n",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "KD0511");
+        assert!(err.to_string().contains("`cmd vel`"), "{err}");
     }
 
     #[test]

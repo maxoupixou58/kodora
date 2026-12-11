@@ -1016,6 +1016,11 @@ nodes:
             let first = robot.nodes[0].name.clone();
             for change in [
                 set_param(&first, "extra", json!(1.5)),
+                Change::SetTopic {
+                    node: first.clone(),
+                    topic: "scan".into(),
+                    to: "front/scan".into(),
+                },
                 Change::AddNode {
                     name: "copy".into(),
                     source: Source::Run(robot.nodes[0].run.clone()),
@@ -1029,6 +1034,7 @@ nodes:
             let robot = crate::config::Robot::load(&path).unwrap();
             assert_eq!(robot.nodes.last().unwrap().name, "copy");
             assert_eq!(robot.nodes[0].params["extra"], json!(1.5));
+            assert_eq!(robot.nodes[0].topics["scan"], "front/scan");
         }
     }
 }

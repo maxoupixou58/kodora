@@ -114,9 +114,11 @@ class Node:
             raise TypeError('give your node a name, for example: Node("talker")')
         self._core = _core.Node(name, endpoint or _core.default_endpoint(), _program())
         self.params = Params(self._core)
-        # Parameters from robot.yaml, given by `kd run`.
+        # Parameters and renamed topics from robot.yaml, given by `kd run`.
         for param, value in json.loads(os.environ.get("KODORA_PARAMS") or "{}").items():
             self._core.declare_param(param, json.dumps(value))
+        for topic, to in json.loads(os.environ.get("KODORA_TOPICS") or "{}").items():
+            self._core.rename_topic(topic, to)
         self._param_callbacks: dict[str, list[Callable[[Any], Any]]] = {}
         self._callbacks: dict[int, Callable[[Any], Any]] = {}
         self._services: dict[int, _Service] = {}

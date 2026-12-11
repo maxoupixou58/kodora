@@ -2,13 +2,13 @@
 source: crates/kodora-project/src/config.rs
 expression: "parse_error(\"name: hello\\nnodes:\\n  talker:\\n    run: nodes/talker.py\\n    param: {}\\n\",\n&[\"nodes/talker.py\"])"
 ---
-error[KD0502]: robot.yaml is not valid: line 5 column 5: unknown field `param`, expected `run` or `params`
+error[KD0502]: robot.yaml is not valid: line 5 column 5: unknown field `param`, expected one of `run`, `params`, `topics`
  --> robot.yaml:5:5
   |
 3 |   talker:
 4 |     run: nodes/talker.py
 5 |     param: {}
-  |     ^ unknown field `param`, expected `run` or `params`
+  |     ^ unknown field `param`, expected one of `run`, `params`, `topics`
   fix: compare with this example:
 
     name: my_robot

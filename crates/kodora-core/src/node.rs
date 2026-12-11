@@ -4,7 +4,7 @@
 //! `kd run`. The router only listens on the local machine (`127.0.0.1`), so
 //! nothing is exposed to the network and no firewall prompt appears.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -161,6 +161,9 @@ pub struct Node {
     name: String,
     session: zenoh::Session,
     presence: Arc<Presence>,
+    /// Topics renamed by `topics:` in robot.yaml: name in the code → name
+    /// used (both normalized).
+    renames: Mutex<HashMap<String, String>>,
     _declared: Declared,
 }
 
@@ -189,8 +192,31 @@ impl Node {
             name: name.to_owned(),
             session,
             presence,
+            renames: Mutex::new(HashMap::new()),
             _declared: declared,
         })
+    }
+
+    /// Makes this node use the topic `to` wherever its code says `topic`
+    /// (`topics:` in robot.yaml), so that a node can be connected to other
+    /// nodes without changing its code. It applies to the publishers,
+    /// subscribers and services created afterwards, and to service calls.
+    pub fn rename_topic(&self, topic: &str, to: &str) -> Result<()> {
+        let topic = normalize_topic(topic)?;
+        let to = normalize_topic(to)?;
+        self.lock_renames().insert(topic, to);
+        Ok(())
+    }
+
+    /// The name used for the normalized name `name` of the code.
+    pub(crate) fn renamed(&self, name: String) -> String {
+        self.lock_renames().get(&name).cloned().unwrap_or(name)
+    }
+
+    fn lock_renames(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.renames
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The node name.
@@ -256,7 +282,7 @@ impl Node {
 
     /// Creates a publisher of `schema` messages on `topic`.
     pub fn publisher(&self, topic: &str, schema: Arc<Schema>) -> Result<Publisher> {
-        let topic = normalize_topic(topic)?;
+        let topic = self.renamed(normalize_topic(topic)?);
         let metadata = Metadata {
             fingerprint: schema.fingerprint(),
             node: self.name.clone(),
@@ -289,7 +315,7 @@ impl Node {
         inbox: &Inbox,
     ) -> Result<Subscriber> {
         let topic = Arc::new(TopicCheck {
-            topic: normalize_topic(topic)?,
+            topic: self.renamed(normalize_topic(topic)?),
             schema,
             reported: Mutex::new(HashSet::new()),
         });

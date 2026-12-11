@@ -54,6 +54,26 @@ def test_new_then_run_exchanges_messages(tmp_path: Path) -> None:
     assert "[talker  ] stopped" in out, out
 
 
+def test_renamed_topics_connect_nodes_without_changing_their_code(tmp_path: Path) -> None:
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    project = tmp_path / "hello"
+    robot = project / "robot.yaml"
+    rename = "    topics:\n      chatter: robot1/chatter\n"
+    text = robot.read_text(encoding="utf-8")
+    robot.write_text(text.replace("      rate_hz: 2\n", "      rate_hz: 2\n" + rename))
+
+    # Only the talker is renamed: the listener hears nothing, and is told so.
+    out = kd_run(project, seconds=6).stdout
+    assert "[talker  ] published" in out, out
+    assert "received" not in out, out
+    assert "node `listener` listens to /chatter, but nobody publishes it" in out, out
+
+    # Both renamed: they talk again, on the new topic.
+    robot.write_text(robot.read_text(encoding="utf-8") + rename)
+    out = kd_run(project, seconds=5).stdout
+    assert "[listener] received  Chatter(text='hello'" in out, out
+
+
 def test_crashing_node_is_reported_and_others_keep_running(tmp_path: Path) -> None:
     assert kd("new", "hello", cwd=tmp_path).returncode == 0
     project = tmp_path / "hello"

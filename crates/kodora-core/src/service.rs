@@ -295,7 +295,7 @@ impl Node {
         response: Arc<Schema>,
         inbox: &Inbox,
     ) -> Result<Service> {
-        let name = normalize_service(name)?;
+        let name = self.renamed(normalize_service(name)?);
         let id = NEXT_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
         let info = ServiceInfo {
             name: name.clone(),
@@ -360,7 +360,7 @@ impl Node {
         value: &Value,
         timeout: Duration,
     ) -> Result<Answer> {
-        let name = normalize_service(name)?;
+        let name = self.renamed(normalize_service(name)?);
         if self.presence().offers(&name) {
             return Err(Error::SelfCall {
                 node: self.name().to_owned(),
