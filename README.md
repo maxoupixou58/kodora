@@ -5,88 +5,68 @@ obstacles in a few minutes, on Windows and Linux. Create, run and debug your
 robot in the Kodora app; write its nodes in Python. No ROS install, no build
 step, no workspace to source.
 
-> **Status: pre-alpha (v0.4 in progress).** The app, Python nodes,
-> publish/subscribe, the 2D simulator and the debugging tools work. Coming
-> in v0.4: a Windows installer, a code editor in the app and ready-made
-> nodes. Then v0.5: build your robot from real parts in a 3D view. See the
+> **Status: pre-alpha (v0.4 in progress).** The Windows installer, the app,
+> Python nodes, publish/subscribe, the 2D simulator and the debugging tools
+> work. Coming in v0.4: a code editor in the app and ready-made nodes. Then
+> v0.5: build your robot from real parts in a 3D view. See the
 > [roadmap](ROADMAP.md) and the [vision](VISION.md).
 
 ## Install
 
-Kodora is not on PyPI yet, and its Windows installer is on its way. Until
-then, installing takes four steps, once.
+Kodora is not on PyPI yet and has no public release: its installer is
+built automatically on GitHub, for every change.
 
 ### On Windows
 
-**1. Install uv**, the tool that installs Kodora and Python. Open
-**PowerShell** (in the Start menu, type `PowerShell`, then Enter), paste
-this line and press Enter:
-
-```powershell
-winget install --id astral-sh.uv -e
-```
-
-Then close PowerShell.
-
-**2. Download Kodora.** Every change to Kodora is built automatically, on
-GitHub:
+**1. Download the installer.**
 
 1. Open the [list of Kodora builds](https://github.com/maxoupixou58/kodora/actions/workflows/wheels.yml?query=branch%3Amain+is%3Asuccess).
    Sign in to GitHub: downloads need an account (it is free).
 2. Click the first line of the list: the latest build.
 3. At the bottom of its page, under **Artifacts**, click
-   **wheels-windows-x64**. Your browser downloads `wheels-windows-x64.zip`.
-4. In your **Downloads** folder, right-click `wheels-windows-x64.zip`, then
-   **Extract All…** and **Extract**. You get a folder `wheels-windows-x64`
-   with one file inside, `kodora-0.0.1-cp311-abi3-win_amd64.whl`.
+   **installer-windows-x64**. Your browser downloads
+   `installer-windows-x64.zip`.
+4. In your **Downloads** folder, right-click `installer-windows-x64.zip`,
+   then **Extract All…** and **Extract**. You get a folder with one file
+   inside, `kodora-setup.exe`.
 
-Keep this file where it is: until Kodora is on PyPI, your projects install
-Kodora from it.
+**2. Run it.** Double-click `kodora-setup.exe`.
 
-**3. Install Kodora.** Open PowerShell again, paste these two lines and press
-Enter:
+- Windows may say *Windows protected your PC*: the installer is not signed
+  yet. Click **More info**, then **Run anyway**.
+- Click **Next**, **Install**, then **Finish**. It needs no administrator
+  rights, but it needs Internet: it downloads Python (a minute or two).
 
-```powershell
-uv tool install --force (Get-ChildItem $HOME\Downloads\wheels-windows-x64\*.whl).FullName
-uv tool update-shell
-```
+At the end, the Kodora app opens. It is in the Start menu: type `Kodora`,
+then Enter. In a terminal (opened after the installation), `kd` works too.
 
-uv says `Installed 3 executables: kd, kodora, kodora-app`. Close PowerShell.
-
-(If you extracted the file somewhere else: type `uv tool install --force `,
-drag the `.whl` file from the File Explorer into the PowerShell window, and
-press Enter.)
-
-**4. Open Kodora.** Open PowerShell and type:
-
-```powershell
-kodora-app
-```
-
-The Kodora app opens. Next time, only this step is needed. To update
-Kodora, delete the old `wheels-windows-x64` folder and zip, then do steps 2
-and 3 again.
+To update Kodora, download and run the new installer: your projects stay.
+To uninstall it: **Settings › Apps › Installed apps › Kodora ›
+Uninstall**.
 
 **If something goes wrong**
 
-- *`kodora-app` is not recognized*: close every PowerShell window and open a
-  new one (step 3 changed where Windows looks for programs).
-- *uv says the wheel is compatible with Windows (`win_amd64`), but you're on
-  Windows (`win32`)*: the Python that uv found first is a 32-bit one.
-  Download **wheels-windows-x86** at step 2 instead, and use
-  `wheels-windows-x86` in the command of step 3.
-- Anything else: run `kd doctor` in PowerShell. It checks your setup and
+- *The installer says that Kodora could not be installed*: check your
+  Internet connection and run the installer again. Its message ends with the
+  name of its full log.
+- *You installed Kodora with uv before (`uv tool install`)*: remove that
+  copy with `uv tool uninstall kodora` in PowerShell, so that `kd` in a
+  terminal is the installed one.
+- Anything else: run `kd doctor` in a terminal. It checks your setup and
   says how to fix what is wrong.
 
-### On Linux
+### On Linux, or without the installer
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then
+download the artifact **wheels-linux-x86_64** (or **wheels-windows-x64**)
+from the [list of Kodora builds](https://github.com/maxoupixou58/kodora/actions/workflows/wheels.yml?query=branch%3Amain+is%3Asuccess),
+as in step 1 above:
 
 ```console
-curl -LsSf https://astral.sh/uv/install.sh | sh     # 1. install uv
-# 2. download wheels-linux-x86_64 as above, then:
 unzip ~/Downloads/wheels-linux-x86_64.zip -d ~/kodora-wheel
-uv tool install --force ~/kodora-wheel/*.whl         # 3. install Kodora
-uv tool update-shell
-kd app                                               # 4. open Kodora
+uv tool install --force ~/kodora-wheel/*.whl         # keep the .whl file:
+uv tool update-shell                                 # projects install Kodora from it
+kd app                                               # open Kodora
 ```
 
 If the window does not open, `kd app` says which graphics libraries to
