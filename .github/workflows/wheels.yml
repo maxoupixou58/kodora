@@ -101,6 +101,9 @@ jobs:
         run: |
           uv tool install "$(ls dist/*.whl)"
           echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+      # Only installed: it would show its errors in a dialog box.
+      - name: The app is installed too (kodora-app, no console on Windows)
+        run: command -v kodora-app
       # Without the window: runners have no usable graphics on 32-bit
       # Windows. The window is tested under a virtual screen in ci.yml.
       - name: Create and run a robot (without its window)
