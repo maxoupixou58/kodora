@@ -61,7 +61,16 @@ pub struct ProjectScreen {
     /// The latest problem, shown in the bar.
     problem: Option<String>,
     /// Leaving, once the user says what becomes of unsaved changes.
-    leaving: Option<ProjectAction>,
+    leaving: Option<Leaving>,
+}
+
+/// What waits for the user to say what becomes of unsaved changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    /// Back to the home screen, or the window closes.
+    App(ProjectAction),
+    /// The robot stops, and with it `kd run` and its window.
+    StopRobot,
 }
 
 enum Mode {
@@ -282,11 +291,20 @@ impl ProjectScreen {
     /// Whether the window must wait before closing: the user is asked what
     /// becomes of unsaved changes, then [`ProjectAction::Close`] comes.
     pub fn ask_before_closing(&mut self) -> bool {
-        self.leave(ProjectAction::Close).is_none()
+        self.leave(Leaving::App(ProjectAction::Close)).is_none()
+    }
+
+    /// ■ Stop. In the window of `kd run`, stopping closes the window: the
+    /// user is asked about unsaved changes first.
+    fn ask_then_stop(&mut self) {
+        let closes_window = matches!(self.mode, Mode::Attached { .. });
+        if !closes_window || self.leave(Leaving::StopRobot).is_some() {
+            self.stop();
+        }
     }
 
     /// Leaves now if nothing is unsaved; else asks first.
-    fn leave(&mut self, action: ProjectAction) -> Option<ProjectAction> {
+    fn leave(&mut self, action: Leaving) -> Option<Leaving> {
         if self.view.code_mut().unsaved().is_empty() {
             Some(action)
         } else {
@@ -296,7 +314,7 @@ impl ProjectScreen {
     }
 
     /// Asks what becomes of unsaved changes before leaving.
-    fn ask_about_unsaved(&mut self, ctx: &egui::Context) -> Option<ProjectAction> {
+    fn ask_about_unsaved(&mut self, ctx: &egui::Context) -> Option<Leaving> {
         let leaving = self.leaving?;
         let unsaved = self.view.code_mut().unsaved();
         let mut answer = None;
@@ -423,10 +441,15 @@ impl ProjectScreen {
             ui.horizontal(|ui| action = self.bar(ui, state));
         });
         if let Some(asked) = action {
-            action = self.leave(asked);
+            action = match self.leave(Leaving::App(asked)) {
+                Some(Leaving::App(action)) => Some(action),
+                _ => None,
+            };
         }
-        if let Some(answered) = self.ask_about_unsaved(&ctx) {
-            action = Some(answered);
+        match self.ask_about_unsaved(&ctx) {
+            Some(Leaving::App(answered)) => action = Some(answered),
+            Some(Leaving::StopRobot) => self.stop(),
+            None => {}
         }
         let changed =
             state == State::Running && self.files.as_mut().is_some_and(FileWatch::changed);
@@ -483,7 +506,7 @@ impl ProjectScreen {
                 "stop the robot: `kd run` ends, and this window closes"
             });
         if stop.clicked() {
-            self.stop();
+            self.ask_then_stop();
         }
         // Stopped, the robot starts with ▶ Start.
         let can_restart = state == State::Running;

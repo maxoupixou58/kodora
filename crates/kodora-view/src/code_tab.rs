@@ -594,10 +594,10 @@ impl CodeTab {
                         let length = document
                             .text
                             .split('\n')
-                            .nth(line - 1)
+                            .nth(line.saturating_sub(1))
                             .map_or(0, |text| text.chars().count());
-                        let start =
-                            line_char_index(&document.text, line) + (column - 1).min(length);
+                        let start = line_char_index(&document.text, line)
+                            + column.saturating_sub(1).min(length);
                         let at = galley.pos_from_cursor(CCursor::new(start));
                         let next = galley.pos_from_cursor(CCursor::new(start + 1));
                         let width = (next.left() - at.left()).max(char_width);
