@@ -30,13 +30,17 @@ crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      and PNG worlds), sim.rs (kinematics, collisions,
                      odometry), lidar.rs, geometry.rs, rng.rs
 crates/kodora-project Robot projects, shared by the CLI and the window:
-                     config.rs (robot.yaml), new.rs (+ templates/), error.rs
+                     config.rs (robot.yaml), new.rs (+ templates/), edit.rs
+                     (changes to robot.yaml that keep its comments),
+                     recent.rs + places.rs (recent projects, settings and
+                     Documents folders), children.rs (processes that end
+                     with their parent, no console window), error.rs
                      (errors with a code and a fix)
 crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
                      link.rs (connection), robot.rs, graph_tab.rs + layout.rs
                      + panel.rs (a node's parameters and services),
                      topics_tab.rs + watch.rs (rates), logs_tab.rs
-crates/kodora-cli    `kodora` / `kd` command: run.rs (+ children.rs, interrupt.rs),
+crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
                      sim_node.rs (simulator thread of `kd run`), view.rs
                      (`kd view`), live.rs (finding the running robot,
                      `--robot`), control.rs (`kd stop`, `kd restart`),
@@ -91,7 +95,7 @@ Key decisions:
   (refused if it has an error) and restarts the nodes and the simulator on
   the same router, so the window and the tools stay connected. Processes
   started without a console get `CREATE_NO_WINDOW` on Windows
-  (`children.rs`).
+  (`kodora-project/src/children.rs`).
 - Internal Zenoh keys start with `kd/@` (a `@` segment is never matched by
   `kd/**`, so they never mix with topics): `kd/@node/<name>/<id>` (liveliness:
   the node runs), `kd/@info/<name>/<id>` (its description, JSON),

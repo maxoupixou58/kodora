@@ -3,14 +3,20 @@
 //! - [`config`]: `robot.yaml`, loaded and checked.
 //! - [`new`]: the templates of new projects.
 //! - [`edit`]: changes to `robot.yaml` that keep its comments.
+//! - [`recent`]: the projects opened recently, and [`places`]: where
+//!   Kodora keeps things on this computer.
+//! - [`children`]: the processes Kodora starts (they end with it).
 //! - [`Error`]: errors with a stable code and how to fix them.
 //!
 //! The command line and the window both read and change projects through
 //! this crate, so they agree on what a project is.
 
+pub mod children;
 pub mod config;
 pub mod edit;
 pub mod error;
 pub mod new;
+pub mod places;
+pub mod recent;
 
 pub use error::Error;

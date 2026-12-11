@@ -3,7 +3,6 @@
 //! The CLI lives in a library so it can be called both from the standalone
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
-mod children;
 pub mod control;
 pub mod diagnose;
 pub mod doctor;
@@ -42,6 +41,8 @@ enum TemplateArg {
     Hello,
     /// A simulated mobile robot with a lidar, and a node that avoids obstacles
     MobileRobot,
+    /// A simulated mobile robot, with no nodes yet
+    Empty,
 }
 
 impl From<TemplateArg> for new::Template {
@@ -49,6 +50,7 @@ impl From<TemplateArg> for new::Template {
         match template {
             TemplateArg::Hello => new::Template::Hello,
             TemplateArg::MobileRobot => new::Template::MobileRobot,
+            TemplateArg::Empty => new::Template::Empty,
         }
     }
 }
@@ -309,7 +311,8 @@ fn execute(command: Command) -> Result<i32, CliError> {
             template,
             kodora_source,
         } => {
-            let name = new::create(&path, template.into(), kodora_source.as_deref())?;
+            let source = kodora_source.or_else(new::kodora_source_from_env);
+            let name = new::create(&path, template.into(), source.as_deref())?;
             println!("Created robot project `{name}` in {}", path.display());
             println!();
             println!("Next steps:");

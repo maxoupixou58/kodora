@@ -2434,12 +2434,10 @@ dependencies = [
  "kodora-project",
  "kodora-sim",
  "kodora-view",
- "libc",
  "serde",
  "serde-saphyr",
  "serde_json",
  "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2460,10 +2458,12 @@ dependencies = [
  "insta",
  "kodora-core",
  "kodora-sim",
+ "libc",
  "serde",
  "serde-saphyr",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

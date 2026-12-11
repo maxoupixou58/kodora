@@ -1,11 +1,14 @@
-//! Processes started by `kd run` (nodes, window) end with it, even when
-//! `kd run` itself is killed (Task Manager, `kill -9`): nodes left running
-//! out of sight would keep driving the robot.
+//! Processes started by Kodora (by `kd run`: the nodes and the window; by
+//! the app: `kd run`) end with the program that started them, even when it
+//! is killed (Task Manager, `kill -9`): nodes left running out of sight
+//! would keep driving the robot.
 //!
 //! - Windows: the processes are put in a job object that kills them when it
-//!   is closed, and Windows closes it when `kd run` ends, however it ends.
-//! - Linux: each process asks the kernel for SIGTERM when `kd run` ends
-//!   (`PR_SET_PDEATHSIG`).
+//!   is closed, and Windows closes it when the program ends, however it
+//!   ends.
+//! - Linux: each process asks the kernel for SIGTERM when the program ends
+//!   (`PR_SET_PDEATHSIG`; precisely, when the thread that started it ends:
+//!   start them from a thread that lasts, such as the main one).
 //! - Other systems: not yet (macOS is not supported).
 //!
 //! This is a safety net: when it cannot be set up, processes start anyway.
@@ -57,7 +60,7 @@ mod linux {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
                     return Err(io::Error::last_os_error());
                 }
-                // kd run may have ended before prctl took effect.
+                // The parent may have ended before prctl took effect.
                 if libc::getppid() as u32 != parent {
                     return Err(io::Error::from(io::ErrorKind::BrokenPipe));
                 }
@@ -85,8 +88,8 @@ mod windows {
         SetInformationJobObject,
     };
 
-    /// The job of the processes started by `kd run`. Its handle is never
-    /// closed by hand: Windows closes it when `kd run` ends.
+    /// The job of the processes started by this program. Its handle is
+    /// never closed by hand: Windows closes it when the program ends.
     struct Job(HANDLE);
 
     // SAFETY: a job handle is a plain kernel handle; Windows allows using it

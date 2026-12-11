@@ -114,11 +114,13 @@ jobs:
           kd doctor
       - name: Create and run a simulated robot, and look at it (without its window)
         run: |
-          wheel="$(cd dist && pwd)/$(ls dist | grep '\.whl$')"
           cd "$RUNNER_TEMP"
-          kd new rover --template mobile-robot --kodora-source "$wheel"
+          # Without --kodora-source: the project uses the wheel kd was
+          # installed from.
+          kd new rover --template mobile-robot
           cd rover
-          kd run --headless --exit-after 25 > run.log 2>&1 &
+          grep -q "tool.uv.sources" pyproject.toml
+          kd run --headless --exit-after 90 > run.log 2>&1 &
           # While it runs, as from a second terminal. The first run prepares
           # the Python environment first.
           for i in $(seq 1 120); do
@@ -131,10 +133,17 @@ jobs:
           grep -q "^--- /scan (LaserScan from sim)" scan.txt
           kd param set avoid.speed 0.4
           kd service call sim/reset
+          kd restart
+          for i in $(seq 1 30); do
+            if grep -q "restarted" run.log; then break; fi
+            sleep 1
+          done
+          sleep 2
+          kd stop
           wait
           cat run.log
           grep -q "world worlds/room.yaml" run.log
-          grep -q "\[avoid\] started" run.log
+          test "$(grep -c "\[avoid\] started" run.log)" -eq 2
           if grep -q "bump!" run.log; then exit 1; fi
           kd doctor
       - name: Check that the robot really ran on a 32-bit Python

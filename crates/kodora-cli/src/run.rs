@@ -39,12 +39,12 @@ use kodora_core::lifecycle::{self, RequestAnswer};
 use kodora_core::log::{Level, LogBook};
 use kodora_core::{Node, Offer, Router};
 
-use crate::children;
 use crate::diagnose::{self, Warning};
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
 use crate::live;
 use crate::sim_node::{self, SimNode};
+use kodora_project::children;
 use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
 
 /// How long nodes get to stop by themselves before being killed.

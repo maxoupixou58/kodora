@@ -200,6 +200,22 @@ def test_crashing_node_is_reported_and_others_keep_running(tmp_path: Path) -> No
     assert "[listener] received" in result.stdout, result.stdout
 
 
+def test_new_projects_use_the_kodora_of_the_command(tmp_path: Path) -> None:
+    # This test environment installs Kodora from its source folder, not
+    # from PyPI: new projects use that folder.
+    assert kd("new", "hello", cwd=tmp_path).returncode == 0
+    pyproject = (tmp_path / "hello" / "pyproject.toml").read_text()
+    assert "[tool.uv.sources]" in pyproject, pyproject
+    source = pyproject.split("kodora = { path = '")[1].split("'")[0]
+    assert Path(source).resolve() == Path(__file__).resolve().parents[2], pyproject
+
+    # Unless another one is named.
+    wheel = tmp_path / "kodora-0.0.1-py3-none-any.whl"
+    wheel.write_bytes(b"")
+    assert kd("new", "rover", cwd=tmp_path, env={"KODORA_SOURCE": str(wheel)}).returncode == 0
+    assert str(wheel) in (tmp_path / "rover" / "pyproject.toml").read_text()
+
+
 def test_run_outside_a_project_explains_what_to_do(tmp_path: Path) -> None:
     result = kd("run", cwd=tmp_path)
     assert result.returncode == 1

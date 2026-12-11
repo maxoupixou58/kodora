@@ -13,6 +13,33 @@ pub enum Template {
     /// A simulated mobile robot with a lidar, and a node that avoids
     /// obstacles.
     MobileRobot,
+    /// A simulated mobile robot, with no nodes yet.
+    Empty,
+}
+
+impl Template {
+    /// Every template, in the order the app shows them.
+    pub const ALL: [Self; 3] = [Self::MobileRobot, Self::Hello, Self::Empty];
+
+    /// Its name, as shown in the app.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Hello => "Hello",
+            Self::MobileRobot => "Mobile robot",
+            Self::Empty => "Empty",
+        }
+    }
+
+    /// What it contains, in a sentence.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Hello => "Two nodes that exchange messages: the basics of Kodora.",
+            Self::MobileRobot => {
+                "A simulated robot with a lidar, and a node that avoids obstacles."
+            }
+            Self::Empty => "A simulated robot with no nodes yet: drive it, then add yours.",
+        }
+    }
 }
 
 /// The content of a template file, embedded in the binary.
@@ -87,21 +114,50 @@ const MOBILE_ROBOT: &[(&str, Content)] = &[
     ),
 ];
 
+const EMPTY: &[(&str, Content)] = &[
+    (
+        "robot.yaml",
+        Text(include_str!("../templates/empty/robot.yaml")),
+    ),
+    (
+        "README.md",
+        Text(include_str!("../templates/empty/README.md")),
+    ),
+    (
+        "worlds/room.yaml",
+        Text(include_str!("../templates/mobile-robot/worlds/room.yaml")),
+    ),
+];
+
 impl Template {
     fn files(self) -> impl Iterator<Item = &'static (&'static str, Content)> {
         let own = match self {
             Template::Hello => HELLO,
             Template::MobileRobot => MOBILE_ROBOT,
+            Template::Empty => EMPTY,
         };
         COMMON.iter().chain(own)
     }
+}
+
+/// Environment variable naming a local copy of the `kodora` package (a
+/// wheel or a source folder) for new projects to use instead of PyPI. The
+/// Python package sets it to what it was installed from, when that is not
+/// PyPI, so that new projects use the same Kodora as the app.
+pub const SOURCE_ENV: &str = "KODORA_SOURCE";
+
+/// The local copy of `kodora` named by [`SOURCE_ENV`], if any.
+pub fn kodora_source_from_env() -> Option<PathBuf> {
+    std::env::var_os(SOURCE_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Creates a project in `dir`; its name is the last component of `dir`.
 ///
 /// `kodora_source`, when set, makes the project use that local copy of the
 /// `kodora` package (a wheel or a source folder) instead of the one from
-/// PyPI. It is meant for developing Kodora itself.
+/// PyPI (see [`SOURCE_ENV`]).
 pub fn create(
     dir: &Path,
     template: Template,
@@ -239,6 +295,25 @@ mod tests {
         let maze = World::load(&dir.join("worlds/maze.yaml")).unwrap();
         assert!(maze.grid.is_some());
         assert_eq!((maze.width, maze.height), (8.0, 6.0));
+    }
+
+    #[test]
+    fn creates_an_empty_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("blank");
+        create(&dir, Template::Empty, None).unwrap();
+
+        let robot = Robot::load_from_dir(&dir).unwrap();
+        assert!(robot.nodes.is_empty());
+        assert_eq!(robot.simulator.unwrap().world_file, "worlds/room.yaml");
+    }
+
+    #[test]
+    fn every_template_is_described() {
+        for template in Template::ALL {
+            assert!(!template.title().is_empty());
+            assert!(template.description().ends_with('.'));
+        }
     }
 
     /// What `nodes/avoid.py` of the mobile-robot template does.

@@ -1,0 +1,8 @@
+# Your robot: a simulated mobile robot, with no nodes yet.
+# Drive it with the keyboard in the window, then add nodes under `nodes:`.
+# Start everything with: kd run   (or kd run --headless, without the window)
+name: {{name}}
+simulator:
+  world: worlds/room.yaml   # the world: size, start, boxes, cylinders, walls
+  noise: true               # false: perfect lidar and wheels
+nodes: {}
