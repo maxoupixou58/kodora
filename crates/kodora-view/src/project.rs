@@ -1,5 +1,7 @@
 //! The window of a project: a bar with ▶ Start, ■ Stop and ↻ Restart, a
-//! banner when files changed since the robot started, and the tabs.
+//! banner when files changed since the robot started, and the tabs. Files
+//! edited in the Code tab are saved when the robot starts or restarts; the
+//! window asks before unsaved changes are lost.
 //!
 //! Two cases:
 //! - **The app runs the robot** ([`ProjectScreen::owned`]): it starts
@@ -20,6 +22,7 @@ use eframe::egui::{self, RichText};
 use kodora_core::Node;
 use kodora_core::lifecycle::{RESTART_REQUEST, RequestAnswer, STOP_REQUEST};
 use kodora_project::config::Robot;
+use kodora_project::python::installed_python;
 use kodora_sim::{SimConfig, SimInfo};
 
 use crate::Tab;
@@ -35,9 +38,12 @@ const ANSWER_TIME: Duration = Duration::from_secs(5);
 const STOP_TIME: Duration = Duration::from_secs(8);
 
 /// What the project window asks of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectAction {
     /// Back to the home screen.
     Home,
+    /// Close the window: the user answered about unsaved changes.
+    Close,
 }
 
 pub struct ProjectScreen {
@@ -54,6 +60,8 @@ pub struct ProjectScreen {
     request: Option<Pending>,
     /// The latest problem, shown in the bar.
     problem: Option<String>,
+    /// Leaving, once the user says what becomes of unsaved changes.
+    leaving: Option<ProjectAction>,
 }
 
 enum Mode {
@@ -93,22 +101,29 @@ impl ProjectScreen {
     /// The window of a robot run by `kd run` (started from a terminal).
     pub fn attached(link: Link, name: String, root: Option<PathBuf>) -> Self {
         let files = root.as_deref().map(FileWatch::new);
+        let mut view = RobotView::default();
+        view.code_mut()
+            .set_project(root.clone(), installed_python());
         Self {
             root,
             name,
             mode: Mode::Attached {
                 link: Box::new(link),
             },
-            view: RobotView::default(),
+            view,
             files,
             world: None,
             request: None,
             problem: None,
+            leaving: None,
         }
     }
 
     /// The project in `root`, whose robot the app runs.
     pub fn owned(root: PathBuf, launcher: Launcher) -> Self {
+        let mut view = RobotView::default();
+        view.code_mut()
+            .set_project(Some(root.clone()), Some(launcher.python.clone()));
         let mut screen = Self {
             name: project_name(&root),
             root: Some(root),
@@ -117,11 +132,12 @@ impl ProjectScreen {
                 output: Arc::new(Output::default()),
                 run: None,
             },
-            view: RobotView::default(),
+            view,
             files: None,
             world: None,
             request: None,
             problem: None,
+            leaving: None,
         };
         screen.read_robot_yaml();
         screen
@@ -205,6 +221,11 @@ impl ProjectScreen {
             return;
         }
         self.problem = None;
+        // The robot runs the code as the Code tab shows it.
+        if let Err(err) = self.view.code_mut().save_all() {
+            self.problem = Some(err);
+            return;
+        }
         match Runner::start(launcher, &root, output) {
             Ok(runner) => {
                 *run = Some(Box::new(Running {
@@ -250,7 +271,78 @@ impl ProjectScreen {
     pub fn restart(&mut self) {
         if let Some(node) = self.link().map(|link| Arc::clone(link.node())) {
             self.problem = None;
+            if let Err(err) = self.view.code_mut().save_all() {
+                self.problem = Some(err);
+                return;
+            }
             self.request = Some(Pending::send(node, Request::Restart));
+        }
+    }
+
+    /// Whether the window must wait before closing: the user is asked what
+    /// becomes of unsaved changes, then [`ProjectAction::Close`] comes.
+    pub fn ask_before_closing(&mut self) -> bool {
+        self.leave(ProjectAction::Close).is_none()
+    }
+
+    /// Leaves now if nothing is unsaved; else asks first.
+    fn leave(&mut self, action: ProjectAction) -> Option<ProjectAction> {
+        if self.view.code_mut().unsaved().is_empty() {
+            Some(action)
+        } else {
+            self.leaving = Some(action);
+            None
+        }
+    }
+
+    /// Asks what becomes of unsaved changes before leaving.
+    fn ask_about_unsaved(&mut self, ctx: &egui::Context) -> Option<ProjectAction> {
+        let leaving = self.leaving?;
+        let unsaved = self.view.code_mut().unsaved();
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("kodora_unsaved_changes")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading("Save your changes?");
+            ui.add_space(6.0);
+            ui.label("These files have changes that are not saved:");
+            for file in &unsaved {
+                ui.label(RichText::new(format!("  {file}")).monospace());
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    answer = Some(Answer::Save);
+                }
+                if ui.button("Don't save").clicked() {
+                    answer = Some(Answer::Discard);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+            });
+        });
+        if answer.is_none() && modal.should_close() {
+            answer = Some(Answer::Cancel);
+        }
+        match answer? {
+            Answer::Save => {
+                self.leaving = None;
+                match self.view.code_mut().save_all() {
+                    Ok(()) => Some(leaving),
+                    Err(err) => {
+                        self.problem = Some(err);
+                        None
+                    }
+                }
+            }
+            Answer::Discard => {
+                self.leaving = None;
+                Some(leaving)
+            }
+            Answer::Cancel => {
+                self.leaving = None;
+                None
+            }
         }
     }
 
@@ -330,6 +422,12 @@ impl ProjectScreen {
         egui::Panel::top("project_bar").show(ui, |ui| {
             ui.horizontal(|ui| action = self.bar(ui, state));
         });
+        if let Some(asked) = action {
+            action = self.leave(asked);
+        }
+        if let Some(answered) = self.ask_about_unsaved(&ctx) {
+            action = Some(answered);
+        }
         let changed =
             state == State::Running && self.files.as_mut().is_some_and(FileWatch::changed);
         if changed {
@@ -414,6 +512,13 @@ impl ProjectScreen {
         });
         action
     }
+}
+
+/// What the user answers about unsaved changes.
+enum Answer {
+    Save,
+    Discard,
+    Cancel,
 }
 
 /// The name of a project before robot.yaml is read: its folder.

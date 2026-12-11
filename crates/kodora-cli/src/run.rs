@@ -620,7 +620,7 @@ fn prepare_environment(root: &Path) -> Result<PathBuf, CliError> {
         )
     };
     println!("Preparing the Python environment (uv sync)…");
-    let mut sync = sync_command(root, crate::app::installed_python().as_deref());
+    let mut sync = sync_command(root, kodora_project::python::installed_python().as_deref());
     children::hide_console(&mut sync);
     let status = sync.status().map_err(uv_missing)?;
     if !status.success() {

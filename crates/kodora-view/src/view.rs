@@ -1,6 +1,7 @@
-//! The tabs of a robot (Robot, Graph, Topics, Logs) and driving with the
-//! keyboard. The same tabs serve the window of `kd run` and the app.
+//! The tabs of a robot (Robot, Graph, Code, Topics, Logs) and driving with
+//! the keyboard. The same tabs serve the window of `kd run` and the app.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,7 @@ use kodora_core::msgs::Twist;
 use kodora_sim::SimInfo;
 
 use crate::Tab;
+use crate::code_tab::CodeTab;
 use crate::graph_tab::{GraphAction, GraphTab, System};
 use crate::link::{Latest, Link};
 use crate::logs_tab::{LogSource, LogsTab};
@@ -37,6 +39,7 @@ pub struct RobotView {
     chosen: Option<Tab>,
     robot: RobotTab,
     graph: GraphTab,
+    code: CodeTab,
     topics: TopicsTab,
     logs: LogsTab,
     /// A driving key was held at the last frame.
@@ -56,11 +59,23 @@ impl RobotView {
         self.chosen = self.chosen.or(Some(Tab::Graph));
     }
 
+    /// The Code tab.
+    pub fn code_mut(&mut self) -> &mut CodeTab {
+        &mut self.code
+    }
+
+    /// Opens `path` in the Code tab, at `line` if given, and shows it.
+    pub fn open_file(&mut self, path: &Path, line: Option<usize>) {
+        self.code.open(path, line);
+        self.chosen = Some(Tab::Code);
+    }
+
     /// The tab shown: the one chosen, else the robot when there is a
     /// simulated world, else the graph.
     fn tab(&self, simulated: bool) -> Tab {
         match self.chosen {
             Some(Tab::Robot) if !simulated => Tab::Graph,
+            Some(Tab::Code) if !self.code.available() => Tab::Graph,
             Some(tab) => tab,
             None if simulated => Tab::Robot,
             None => Tab::Graph,
@@ -105,7 +120,9 @@ impl RobotView {
             self.tab_bar(ui, tab, sim.is_some(), link.is_some().then_some(counts));
         });
         let link = link.as_deref();
+        let mut opened: Option<(PathBuf, usize)> = None;
         egui::CentralPanel::no_frame().show(ui, |ui| match (tab, &sim, link) {
+            (Tab::Code, _, _) => self.code.show(ui),
             (Tab::Robot, Some(sim), _) => {
                 let latest = match (link, &live) {
                     (Some(link), Some(_)) => link.latest(),
@@ -113,11 +130,18 @@ impl RobotView {
                 };
                 self.robot.show(ui, sim, &latest, link.is_some());
             }
-            (Tab::Logs, _, _) => match (logs, link) {
-                (Some(logs), _) => self.logs.show(ui, logs),
-                (None, Some(link)) => self.logs.show(ui, link.logs()),
-                (None, None) => not_running(ui),
-            },
+            (Tab::Logs, _, _) => {
+                let root = self.code.root().map(Path::to_path_buf);
+                let root = root.as_deref();
+                opened = match (logs, link) {
+                    (Some(logs), _) => self.logs.show(ui, logs, root),
+                    (None, Some(link)) => self.logs.show(ui, link.logs(), root),
+                    (None, None) => {
+                        not_running(ui);
+                        None
+                    }
+                };
+            }
             (_, _, None) => not_running(ui),
             (Tab::Robot | Tab::Graph, _, Some(link)) => {
                 let system = System {
@@ -139,6 +163,10 @@ impl RobotView {
                     .show(ui, &summaries, link.topic_watch(), &warnings);
             }
         });
+        // A file and line clicked in the Logs.
+        if let Some((path, line)) = opened {
+            self.open_file(&path, Some(line));
+        }
     }
 
     fn drive_with_keyboard(&mut self, ctx: &egui::Context, link: &Link) {
@@ -183,8 +211,24 @@ impl RobotView {
         ui.horizontal(|ui| {
             let mut chosen = shown;
             for tab in Tab::ALL {
-                if tab != Tab::Robot || simulated {
-                    ui.selectable_value(&mut chosen, tab, tab.label());
+                match tab {
+                    Tab::Robot if !simulated => {}
+                    Tab::Code if !self.code.available() => {}
+                    Tab::Code => {
+                        let unsaved = self.code.unsaved();
+                        let label = if unsaved.is_empty() {
+                            "Code".to_owned()
+                        } else {
+                            "Code ●".to_owned()
+                        };
+                        let response = ui.selectable_value(&mut chosen, tab, label);
+                        if !unsaved.is_empty() {
+                            response.on_hover_text(format!("unsaved: {}", unsaved.join(", ")));
+                        }
+                    }
+                    _ => {
+                        ui.selectable_value(&mut chosen, tab, tab.label());
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -266,5 +310,16 @@ mod tests {
         assert_eq!(view.tab(false), Tab::Graph);
         view.choose(Tab::Logs);
         assert_eq!(view.tab(true), Tab::Logs);
+    }
+
+    #[test]
+    fn the_code_tab_needs_the_project_folder() {
+        let mut view = RobotView::default();
+        view.choose(Tab::Code);
+        assert_eq!(view.tab(false), Tab::Graph);
+        let tmp = tempfile::tempdir().unwrap();
+        view.code_mut()
+            .set_project(Some(tmp.path().to_path_buf()), None);
+        assert_eq!(view.tab(false), Tab::Code);
     }
 }

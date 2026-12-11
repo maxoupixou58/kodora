@@ -7,15 +7,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kodora_project::config::FILE_NAME;
+use kodora_project::python::{console_python, installed_python};
 use kodora_view::{AppOptions, Automation, Launcher, Tab, ViewError};
 
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
 use crate::view::window_failed;
-
-/// Environment variable set by the Python package: the interpreter where
-/// Kodora is installed (`sys.executable`). It runs `kd run` for the app.
-const PYTHON_ENV: &str = "KODORA_PYTHON";
 
 /// Options of `kd app`.
 #[derive(Debug, Default)]
@@ -29,6 +26,9 @@ pub struct AppArgs {
     pub tab: Option<String>,
     /// Open the panel of this node (screenshots).
     pub node: Option<String>,
+    /// Open this file in the Code tab: `PATH` or `PATH:LINE`, relative to
+    /// the project (tests and screenshots).
+    pub file: Option<String>,
     pub exit_after: Option<Duration>,
     pub screenshot: Option<PathBuf>,
     /// Show errors in a dialog box too.
@@ -50,6 +50,10 @@ pub fn run(args: AppArgs) -> Result<i32, CliError> {
 
 fn open(args: AppArgs) -> Result<i32, CliError> {
     let project = args.path.as_deref().map(project_folder).transpose()?;
+    let file = match (&project, &args.file) {
+        (Some(root), Some(file)) => Some(file_and_line(root, file)),
+        _ => None,
+    };
     let mut run_args = Vec::new();
     if let Some(python) = args.python {
         run_args.push(OsString::from("--python"));
@@ -63,6 +67,7 @@ fn open(args: AppArgs) -> Result<i32, CliError> {
         start: args.start,
         tab: args.tab.as_deref().and_then(Tab::from_name),
         node: args.node,
+        file,
         launcher: Launcher {
             python: kodora_python(),
             run_args,
@@ -99,6 +104,18 @@ fn project_folder(path: &Path) -> Result<PathBuf, CliError> {
     }
 }
 
+/// `PATH` or `PATH:LINE`, relative to the project in `root` (a drive
+/// letter, `C:\…`, is not a line).
+fn file_and_line(root: &Path, text: &str) -> (PathBuf, Option<usize>) {
+    let (path, line) = match text.rsplit_once(':') {
+        Some((path, line)) if !line.is_empty() && line.chars().all(|c| c.is_ascii_digit()) => {
+            (path, line.parse().ok())
+        }
+        _ => (text, None),
+    };
+    (root.join(path), line)
+}
+
 /// The Python interpreter where Kodora is installed.
 fn kodora_python() -> PathBuf {
     installed_python().unwrap_or_else(|| {
@@ -107,47 +124,9 @@ fn kodora_python() -> PathBuf {
     })
 }
 
-/// The Python interpreter where Kodora is installed, as the `kodora`
-/// package tells it (`KODORA_PYTHON`): always known, except when `kd` was
-/// built from source and runs directly.
-pub(crate) fn installed_python() -> Option<PathBuf> {
-    std::env::var_os(PYTHON_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .map(console_python)
-}
-
-/// `pythonw.exe` (which runs the app without a console) prints nowhere:
-/// `kd run` runs with the `python.exe` next to it, whose console window
-/// [`children::spawn`] hides.
-fn console_python(python: PathBuf) -> PathBuf {
-    let windowless = python
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("pythonw.exe"));
-    let console = python.with_file_name("python.exe");
-    if windowless && console.is_file() {
-        console
-    } else {
-        python
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn kd_run_gets_a_python_that_prints() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pythonw = tmp.path().join("pythonw.exe");
-        let python = tmp.path().join("python.exe");
-        std::fs::write(&pythonw, "").unwrap();
-        assert_eq!(console_python(pythonw.clone()), pythonw);
-        std::fs::write(&python, "").unwrap();
-        assert_eq!(console_python(pythonw), python);
-        let linux = PathBuf::from("/usr/bin/python3");
-        assert_eq!(console_python(linux.clone()), linux);
-    }
 
     #[test]
     fn the_project_must_have_a_robot_yaml() {
@@ -156,5 +135,20 @@ mod tests {
         std::fs::write(tmp.path().join(FILE_NAME), "name: rover\n").unwrap();
         let from_file = project_folder(&tmp.path().join(FILE_NAME)).unwrap();
         assert_eq!(from_file, project_folder(tmp.path()).unwrap());
+    }
+
+    #[test]
+    fn files_are_given_with_a_line_or_not() {
+        let root = Path::new("project");
+        assert_eq!(
+            file_and_line(root, "nodes/avoid.py:12"),
+            (root.join("nodes/avoid.py"), Some(12))
+        );
+        assert_eq!(
+            file_and_line(root, "robot.yaml"),
+            (root.join("robot.yaml"), None)
+        );
+        assert_eq!(file_and_line(root, "C:\\x.py").1, None);
+        assert_eq!(file_and_line(root, "C:\\x.py:3").1, Some(3));
     }
 }

@@ -96,16 +96,25 @@ The app opens on its home screen:
 
 ### Change it
 
-A project is a folder: here `Documents\Kodora\my_robot`. Open its
-`robot.yaml` with any text editor (Notepad, or [VS Code](https://code.visualstudio.com/)
-for the Python files), change `speed: 0.3` to `speed: 0.5` and save. The app
-notices the change:
+Click the **Code** tab: the files of the project, with `nodes/avoid.py`
+open, the robot's behavior. Click `robot.yaml`, change `speed: 0.3` to
+`speed: 0.5`, and save with **Ctrl+S**. The app notices the change:
 
 ![The project window with the banner "Files changed since the robot started: restart it to apply them" and its Restart button](docs/images/app-changed.png)
 
-Click **↻ Restart**: the robot starts again with your change, faster. The
-same goes for the nodes, in the `nodes` folder: the robot's behavior is in
-`nodes/avoid.py`.
+Click **↻ Restart**: the robot starts again with your change, faster
+(**▶ Start** and **↻ Restart** save the files first).
+
+- **Mistakes show when you save**: the line number turns red, a red mark
+  shows where, and the message is below the code (click it to go to the
+  line). Python files are checked by Python, `robot.yaml` and the worlds as
+  the robot reads them.
+- **A node crashed?** In the **Logs** tab, the lines of its traceback that
+  point to your files are underlined: click one, the Code tab opens the file
+  at that line.
+- A project is a folder (here `Documents\Kodora\my_robot`): you can also
+  edit its files with another editor, such as [VS Code](https://code.visualstudio.com/).
+  The Code tab reads them again, and asks first if it has unsaved changes.
 
 Then follow the **[tutorial](docs/tutorial.md)**, step by step: your own
 nodes, parameters and services, what to do when nodes do not talk to each

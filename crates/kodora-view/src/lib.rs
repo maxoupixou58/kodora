@@ -11,6 +11,8 @@
 //! - **Robot**: the simulated world, the robot and what its lidar sees; the
 //!   keyboard drives it. Shown only with a simulator.
 //! - **Graph**: the nodes and the topics that connect them.
+//! - **Code**: the files of the project, edited in the window; saving
+//!   checks their syntax. Shown when the project is on this computer.
 //! - **Topics**: every topic with its type and rate, and the latest message
 //!   of the one selected.
 //! - **Logs**: what the nodes print, and the warnings of `kd run`.
@@ -20,7 +22,10 @@
 //! world.
 
 mod app;
+mod code_files;
+mod code_tab;
 mod graph_tab;
+mod highlight;
 mod home;
 mod layout;
 mod link;
@@ -74,6 +79,9 @@ pub struct AppOptions {
     pub tab: Option<Tab>,
     /// Open the panel of this node (screenshots).
     pub node: Option<String>,
+    /// Open this file of the project in the Code tab, at this line (tests
+    /// and screenshots).
+    pub file: Option<(PathBuf, Option<usize>)>,
     /// How the app starts `kd run`.
     pub launcher: Launcher,
     pub automation: Automation,
@@ -86,15 +94,23 @@ pub struct AppOptions {
 pub enum Tab {
     Robot,
     Graph,
+    Code,
     Topics,
     Logs,
 }
 
 impl Tab {
     /// All the tabs, in the order they are shown.
-    pub const ALL: [Self; 4] = [Self::Robot, Self::Graph, Self::Topics, Self::Logs];
+    pub const ALL: [Self; 5] = [
+        Self::Robot,
+        Self::Graph,
+        Self::Code,
+        Self::Topics,
+        Self::Logs,
+    ];
 
-    /// The tab of this name (`robot`, `graph`, `topics` or `logs`).
+    /// The tab of this name (`robot`, `graph`, `code`, `topics` or
+    /// `logs`).
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -105,6 +121,7 @@ impl Tab {
         match self {
             Self::Robot => "Robot",
             Self::Graph => "Graph",
+            Self::Code => "Code",
             Self::Topics => "Topics",
             Self::Logs => "Logs",
         }
@@ -151,6 +168,9 @@ pub fn run_app(options: AppOptions) -> Result<(), ViewError> {
             }
             if let Some(node) = &options.node {
                 project.view_mut().select_node(node);
+            }
+            if let Some((file, line)) = &options.file {
+                project.view_mut().open_file(file, *line);
             }
             if options.start {
                 project.start();
@@ -234,6 +254,7 @@ mod tests {
     fn tabs_are_found_by_name() {
         assert_eq!(Tab::from_name("graph"), Some(Tab::Graph));
         assert_eq!(Tab::from_name("Logs"), Some(Tab::Logs));
+        assert_eq!(Tab::from_name("code"), Some(Tab::Code));
         assert_eq!(Tab::from_name("map"), None);
     }
 

@@ -47,6 +47,9 @@ pub struct KodoraApp {
     screenshot_requested: bool,
     /// The title shown, to change it only when needed.
     title: String,
+    /// The window may close without asking about unsaved changes: the
+    /// user answered, or the app closes it itself (tests, Ctrl+C).
+    may_close: bool,
 }
 
 impl KodoraApp {
@@ -86,6 +89,7 @@ impl KodoraApp {
             started: Instant::now(),
             screenshot_requested: false,
             title: String::new(),
+            may_close: false,
         }
     }
 
@@ -108,12 +112,14 @@ impl KodoraApp {
                     window.send_viewport_cmd(egui::ViewportCommand::Close);
                     window.request_repaint();
                 });
+                self.may_close = true;
             }
         } else if self
             .automation
             .exit_after
             .is_some_and(|limit| elapsed >= limit)
         {
+            self.may_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.automation.exit_after.is_some() || self.automation.screenshot.is_some() {
@@ -152,7 +158,16 @@ impl eframe::App for KodoraApp {
             .as_ref()
             .is_some_and(|interrupted| interrupted())
         {
+            self.may_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        // Closing the window with unsaved changes: ask first.
+        if ctx.input(|input| input.viewport().close_requested())
+            && !self.may_close
+            && let Screen::Project(project) = &mut self.screen
+            && project.ask_before_closing()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.set_title(&ctx);
         match &mut self.screen {
@@ -165,12 +180,17 @@ impl eframe::App for KodoraApp {
                     self.screen = Screen::Project(Box::new(project));
                 }
             }
-            Screen::Project(project) => {
-                if let Some(ProjectAction::Home) = project.show(ui) {
+            Screen::Project(project) => match project.show(ui) {
+                Some(ProjectAction::Home) => {
                     project.shut_down();
                     self.screen = Screen::Home(Home::default());
                 }
-            }
+                Some(ProjectAction::Close) => {
+                    self.may_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                None => {}
+            },
         }
         ctx.request_repaint_after(REFRESH);
     }

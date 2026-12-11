@@ -9,6 +9,7 @@ The tests that open the window need a screen (KODORA_TEST_WINDOW=1).
 import json
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 from test_cli import Running, kd
@@ -89,3 +90,45 @@ def test_the_app_follows_its_robot(tmp_path: Path) -> None:
     finally:
         running.process.terminate()
         running.process.wait(timeout=30)
+
+
+def reddish(colors: Counter[bytes]) -> int:
+    """How many pixels have the color of errors (crates/kodora-view/src/style.rs),
+    or nearly: text is anti-aliased."""
+    return sum(
+        count
+        for (r, g, b), count in colors.items()
+        if r >= 200 and g <= 150 and b <= 150 and r - g >= 80
+    )
+
+
+@needs_screen
+def test_the_code_tab_shows_a_syntax_error_at_its_line(tmp_path: Path) -> None:
+    assert kd("new", "rover", "--template", "mobile-robot", cwd=tmp_path).returncode == 0
+    project = tmp_path / "rover"
+    avoid = project / "nodes" / "avoid.py"
+    code = avoid.read_text(encoding="utf-8")
+
+    def shot(name: str) -> Counter[bytes]:
+        path = tmp_path / f"{name}.png"
+        args = ["--file", "nodes/avoid.py:20", "--screenshot", str(path), "--exit-after", "5"]
+        result = kd("app", str(project), *args, cwd=tmp_path, env=settings(tmp_path))
+        assert result.returncode == 0, result.stdout + result.stderr
+        width, height, colors = png_colors(path.read_bytes())
+        assert (width, height) == (960, 720)
+        return colors
+
+    # Checked by Python when opened: no error, nothing red.
+    fine = reddish(shot("code"))
+    assert fine < 50, fine
+
+    # A parenthesis left open: the error shows at its line, in red (the line
+    # number, a mark, the message), and the file is left as it is.
+    broken = code.replace(
+        "cmd.publish(Twist.drive(0.0, 1.0))", "cmd.publish(Twist.drive(0.0, 1.0)", 1
+    )
+    assert broken != code
+    avoid.write_text(broken, encoding="utf-8")
+    errors = reddish(shot("code-error"))
+    assert errors > 300, errors
+    assert avoid.read_text(encoding="utf-8") == broken

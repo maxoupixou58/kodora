@@ -1,11 +1,20 @@
-//! The Logs tab: what the nodes print, and the warnings of `kd run`.
+//! The Logs tab: what the nodes print, and the warnings of `kd run`. A
+//! line that points to a file of the project (a Python traceback) opens it
+//! in the Code tab when clicked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Label, RichText, TextStyle};
+use eframe::egui::{self, CursorIcon, Label, RichText, Sense, TextStyle};
 use kodora_core::log::{Level, LogFeed, LogLine};
 
+use crate::code_files::output_location;
 use crate::style::{ERROR, MUTED, WARNING};
+
+/// A file of the project, and a line.
+type Location = Option<(PathBuf, usize)>;
+/// Enough places remembered; more are looked for again.
+const KEPT_LOCATIONS: usize = 10_000;
 
 /// Where the Logs tab reads its lines: what `kd run` publishes
 /// ([`LogFeed`]), or the output of the `kd run` the app started.
@@ -63,21 +72,36 @@ pub struct LogsTab {
     lines: Vec<LogLine>,
     /// [`LogSource::changes`] when `lines` was copied.
     copied_at: Option<u64>,
+    /// The file each line points to, by line number ([`LogLine::seq`]).
+    locations: HashMap<u64, Location>,
 }
 
 impl LogsTab {
-    pub fn show(&mut self, ui: &mut egui::Ui, source: &dyn LogSource) {
+    /// Shows the lines of `source`. `root`: the project folder, whose files
+    /// can be opened from the lines that point to them; returns the one
+    /// clicked.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: &dyn LogSource,
+        root: Option<&Path>,
+    ) -> Location {
         let changes = source.changes();
         if self.copied_at != Some(changes) {
             self.lines = source.lines();
             self.copied_at = Some(changes);
         }
+        if self.locations.len() > KEPT_LOCATIONS {
+            self.locations.clear();
+        }
+        let mut clicked = None;
         let count = self.filter.apply(&self.lines).len();
         egui::Panel::top("log_filter").show(ui, |ui| {
             ui.horizontal(|ui| self.filter_bar(ui, count));
         });
         // The filter may have just changed.
         let shown = self.filter.apply(&self.lines);
+        let locations = &mut self.locations;
         egui::CentralPanel::default().show(ui, |ui| {
             if self.lines.is_empty() {
                 ui.colored_label(MUTED, "No output yet: what the nodes print appears here.");
@@ -94,10 +118,21 @@ impl LogsTab {
                 .stick_to_bottom(true)
                 .show_rows(ui, row_height, shown.len(), |ui, rows| {
                     for line in &shown[rows] {
-                        ui.horizontal(|ui| row(ui, line, width));
+                        let location = match root {
+                            Some(root) => locations
+                                .entry(line.seq)
+                                .or_insert_with(|| output_location(&line.text, root))
+                                .as_ref(),
+                            None => None,
+                        };
+                        let opened = ui.horizontal(|ui| row(ui, line, width, location)).inner;
+                        if opened {
+                            clicked = location.cloned();
+                        }
                     }
                 });
         });
+        clicked
     }
 
     fn filter_bar(&mut self, ui: &mut egui::Ui, shown: usize) {
@@ -127,8 +162,14 @@ impl LogsTab {
     }
 }
 
-/// One line: who printed it, then what, colored by level.
-fn row(ui: &mut egui::Ui, line: &LogLine, width: usize) {
+/// One line: who printed it, then what, colored by level. Returns true
+/// when the file it points to is to be opened.
+fn row(
+    ui: &mut egui::Ui,
+    line: &LogLine,
+    width: usize,
+    location: Option<&(PathBuf, usize)>,
+) -> bool {
     let color = match line.level {
         Level::Info => ui.visuals().text_color(),
         Level::Warning => WARNING,
@@ -139,7 +180,23 @@ fn row(ui: &mut egui::Ui, line: &LogLine, width: usize) {
             .monospace()
             .color(MUTED),
     );
-    ui.add(Label::new(RichText::new(&line.text).monospace().color(color)).extend());
+    let text = RichText::new(&line.text).monospace().color(color);
+    match location {
+        Some((path, number)) => {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.add(Label::new(text.underline()).extend().sense(Sense::click()))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("open {name} at line {number}"))
+                .clicked()
+        }
+        None => {
+            ui.add(Label::new(text).extend());
+            false
+        }
+    }
 }
 
 #[cfg(test)]

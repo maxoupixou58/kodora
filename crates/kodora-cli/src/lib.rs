@@ -74,6 +74,10 @@ enum Command {
         /// Open the panel of this node (for tests and screenshots).
         #[arg(long, hide = true)]
         node: Option<String>,
+        /// Open this file of the project in the Code tab, at a line if
+        /// given as `PATH:LINE` (for tests and screenshots).
+        #[arg(long, value_name = "PATH[:LINE]", hide = true)]
+        file: Option<String>,
         /// Close the app after this many seconds (for tests).
         #[arg(long, value_name = "SECONDS", hide = true)]
         exit_after: Option<f64>,
@@ -340,6 +344,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             python,
             tab,
             node,
+            file,
             exit_after,
             screenshot,
             error_dialog,
@@ -349,6 +354,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             python,
             tab,
             node,
+            file,
             exit_after: exit_after.and_then(seconds),
             screenshot,
             error_dialog,

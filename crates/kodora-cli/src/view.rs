@@ -12,7 +12,7 @@ use crate::live;
 use crate::run::load_robot;
 
 /// The names accepted by the hidden `--tab` option.
-pub const TABS: [&str; 4] = ["robot", "graph", "topics", "logs"];
+pub const TABS: [&str; 5] = ["robot", "graph", "code", "topics", "logs"];
 
 /// What the window shows first, and when it closes (tests and
 /// screenshots).

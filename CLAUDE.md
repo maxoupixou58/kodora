@@ -37,15 +37,19 @@ crates/kodora-project Robot projects, shared by the CLI and the window:
                      project), recent.rs + places.rs (recent projects,
                      settings and Documents folders), children.rs (processes
                      that end with their parent, no console window),
-                     error.rs (errors with a code and a fix)
+                     python.rs (the Python where Kodora is installed),
+                     check.rs (syntax of a project's files, for the Code
+                     tab), error.rs (errors with a code and a fix)
 crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      screenshots), home.rs (new project, open, recent ones),
                      project.rs (Start/Stop/Restart bar, changed files),
                      runner.rs (`kd run` started by the app, its output),
                      view.rs (the tabs, keyboard), link.rs (connection),
                      robot.rs, graph_tab.rs + layout.rs + panel.rs (a node's
-                     parameters and services), topics_tab.rs + watch.rs
-                     (rates), logs_tab.rs
+                     parameters and services), code_tab.rs + code_files.rs
+                     + highlight.rs (the editor: files, saving, editing
+                     keys, colors), topics_tab.rs + watch.rs (rates),
+                     logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
                      sim_node.rs (simulator thread of `kd run`), app.rs
                      (`kd app`), view.rs (`kd view`), live.rs (finding the
@@ -121,6 +125,13 @@ Key decisions:
   `KODORA_RUN_ID`) and shows its output in the Logs tab. ■ Stop and
   ↻ Restart are the requests of `kd stop` and `kd restart`, so the window
   of `kd run` has the same buttons. Closing the app stops its robot.
+- The Code tab edits the project's files in the window (no external
+  editor needed). Saving checks the syntax: Python files are compiled, not
+  run, by the Python where Kodora is installed; robot.yaml and the worlds
+  are read as `kd run` reads them (`kodora-project/src/check.rs`). ▶ Start
+  and ↻ Restart save the files first; leaving with unsaved changes asks.
+  Files keep their line endings (CRLF) and byte order mark. Colors come
+  from small hand-written scanners (no dependency).
 - A project's environment uses the Python where Kodora is installed:
   `kd run` gives `KODORA_PYTHON` to `uv sync --python`. The project then
   takes the same Kodora wheel (a 32-bit Python first in the PATH would
