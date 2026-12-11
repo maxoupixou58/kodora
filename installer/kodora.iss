@@ -151,9 +151,10 @@ begin
   DelTree(ExpandConstant('{app}\python'), True, True, True);
 end;
 
-{ `uv tool install` of the wheel, with every folder of uv in {app}: the
-  installation does not depend on (or change) another uv or Python of the
-  computer. Its cache is temporary. }
+{ `uv tool install` of the wheel, with every folder of uv in the installation
+  folder: it does not depend on (or change) another uv or Python of the
+  computer. Its cache is temporary. (No braces in these comments: the first
+  closing brace ends the comment.) }
 procedure InstallKodora;
 var
   App, Params: String;
