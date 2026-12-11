@@ -1,5 +1,5 @@
 ---
-source: crates/kodora-cli/src/config.rs
+source: crates/kodora-project/src/config.rs
 expression: "parse_error(\"name: hello\\nnodes:\\n  a:\\n    run: nodes/a.py\\n    params: { max-speed: 1 }\\n\",\n&[\"nodes/a.py\"])"
 ---
 error[KD0507]: in robot.yaml, node `a`: `max-speed` is not a valid parameter name: use letters, digits and `_`, and do not start with a digit (for example `max_speed`)

@@ -16,8 +16,8 @@ use kodora_core::discovery::{self, FoundRobot, NETWORK_PORT};
 use kodora_core::names::did_you_mean;
 use serde::{Deserialize, Serialize};
 
-use crate::config::FILE_NAME;
 use crate::error::CliError;
+use kodora_project::config::FILE_NAME;
 
 /// Folder of the project where `kd run` keeps what it shares with the
 /// other commands. Not meant to be committed (see the template .gitignore).

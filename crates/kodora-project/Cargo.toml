@@ -1,0 +1,23 @@
+[package]
+name = "kodora-project"
+description = "Kodora robot projects: robot.yaml, templates, and editing them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kodora-core.workspace = true
+kodora-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+indexmap.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

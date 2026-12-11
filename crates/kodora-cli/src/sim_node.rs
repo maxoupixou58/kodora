@@ -26,8 +26,8 @@ use kodora_core::msgs::{Empty, LaserScan, Message, Odometry, Pose, Twist};
 use kodora_core::{Inbox, Node, Offer, Publisher, Received, Service};
 use kodora_sim::{SimConfig, SimInfo, Simulation};
 
-use crate::config::SimulatorConfig;
 use crate::error::CliError;
+use kodora_project::config::SimulatorConfig;
 
 /// Name of the simulator node.
 pub const NAME: &str = "sim";

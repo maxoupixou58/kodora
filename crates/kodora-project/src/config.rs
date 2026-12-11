@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-use crate::error::CliError;
+use crate::Error;
 
 /// Name of the project file.
 pub const FILE_NAME: &str = "robot.yaml";
@@ -108,13 +108,13 @@ nodes:
 
 impl Robot {
     /// Finds `robot.yaml` in `dir` and loads it.
-    pub fn load_from_dir(dir: &Path) -> Result<Self, CliError> {
+    pub fn load_from_dir(dir: &Path) -> Result<Self, Error> {
         // An absolute folder gives readable paths in messages (no `./`).
         let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         let path = dir.join(FILE_NAME);
         if !path.is_file() {
             return Err(
-                CliError::new("KD0501", format!("no `{FILE_NAME}` in {}", dir.display())).with_fix(
+                Error::new("KD0501", format!("no `{FILE_NAME}` in {}", dir.display())).with_fix(
                     "run this command from your project folder, \
                  or create a project with `kd new <name>`",
                 ),
@@ -124,10 +124,10 @@ impl Robot {
     }
 
     /// Loads and checks a `robot.yaml` file.
-    pub fn load(path: &Path) -> Result<Self, CliError> {
+    pub fn load(path: &Path) -> Result<Self, Error> {
         let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let text = std::fs::read_to_string(path).map_err(|err| {
-            CliError::new("KD0501", format!("cannot read {}: {err}", path.display()))
+            Error::new("KD0501", format!("cannot read {}: {err}", path.display()))
         })?;
         let root = path
             .parent()
@@ -138,20 +138,21 @@ impl Robot {
 
     /// Parses the content of a `robot.yaml` whose folder is `root`, and
     /// checks it (node names, scripts exist).
-    pub fn parse(text: &str, root: &Path) -> Result<Self, CliError> {
+    pub fn parse(text: &str, root: &Path) -> Result<Self, Error> {
         let raw: RawRobot = serde_saphyr::from_str(text).map_err(|err| {
             // Make the parser's message refer to the file by its name.
             let details = err.to_string();
             let details = details.strip_prefix("error: ").unwrap_or(&details);
             let details = details.replace("<input>", FILE_NAME);
-            CliError::new("KD0502", format!("{FILE_NAME} is not valid: {details}")).with_fix(
-                format!("compare with this example:\n\n{}\n", indent(EXAMPLE)),
-            )
+            Error::new("KD0502", format!("{FILE_NAME} is not valid: {details}")).with_fix(format!(
+                "compare with this example:\n\n{}\n",
+                indent(EXAMPLE)
+            ))
         })?;
         // A simulator alone is fine: the robot can be driven with the keyboard.
         if raw.nodes.is_empty() && raw.simulator.is_none() {
             return Err(
-                CliError::new("KD0505", format!("{FILE_NAME} has no nodes")).with_fix(format!(
+                Error::new("KD0505", format!("{FILE_NAME} has no nodes")).with_fix(format!(
                     "add a `nodes:` section, for example:\n\n{}\n",
                     indent(EXAMPLE)
                 )),
@@ -160,14 +161,14 @@ impl Robot {
         let mut nodes = Vec::with_capacity(raw.nodes.len());
         for (name, node) in raw.nodes {
             kodora_core::names::check_node_name(&name)
-                .map_err(|err| CliError::new("KD0503", format!("in {FILE_NAME}: {err}")))?;
+                .map_err(|err| Error::new("KD0503", format!("in {FILE_NAME}: {err}")))?;
             for param in node.params.keys() {
                 kodora_core::names::check_param_name(param).map_err(|err| {
-                    CliError::new("KD0507", format!("in {FILE_NAME}, node `{name}`: {err}"))
+                    Error::new("KD0507", format!("in {FILE_NAME}, node `{name}`: {err}"))
                 })?;
             }
             if !node.run.ends_with(".py") {
-                return Err(CliError::new(
+                return Err(Error::new(
                     "KD0506",
                     format!("node `{name}`: `run: {}` is not a Python file", node.run),
                 )
@@ -175,7 +176,7 @@ impl Robot {
             }
             let script = root.join(&node.run);
             if !script.is_file() {
-                return Err(CliError::new(
+                return Err(Error::new(
                     "KD0504",
                     format!("node `{name}`: file `{}` not found", node.run),
                 )

@@ -11,8 +11,8 @@ use kodora_core::{Field, FieldType, Inbox, Node, Router, Schema, Value};
 
 use kodora_core::graph::{Graph, NodeInfo, host_name, topics};
 
-use crate::config::{FILE_NAME, Robot};
 use crate::{diagnose, live, nodes, topic};
+use kodora_project::config::{FILE_NAME, Robot};
 
 /// Result of one check.
 #[derive(Debug, Clone, PartialEq)]

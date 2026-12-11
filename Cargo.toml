@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/kodora-core",
     "crates/kodora-sim",
+    "crates/kodora-project",
     "crates/kodora-view",
     "crates/kodora-cli",
     "crates/kodora-py",
@@ -19,6 +20,7 @@ repository = "https://github.com/maxoupixou58/kodora"
 kodora-core = { path = "crates/kodora-core", version = "0.0.1" }
 kodora-cli = { path = "crates/kodora-cli", version = "0.0.1" }
 kodora-sim = { path = "crates/kodora-sim", version = "0.0.1" }
+kodora-project = { path = "crates/kodora-project", version = "0.0.1" }
 kodora-view = { path = "crates/kodora-view", version = "0.0.1" }
 clap = { version = "4.6", features = ["derive"] }
 thiserror = "2.0"

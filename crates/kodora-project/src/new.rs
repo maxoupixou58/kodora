@@ -2,15 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::error::CliError;
+use crate::Error;
 
 /// A project template, chosen with `kd new <name> --template <template>`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Template {
-    /// Two nodes that exchange messages
+    /// Two nodes that exchange messages.
     #[default]
     Hello,
-    /// A simulated mobile robot with a lidar, and a node that avoids obstacles
+    /// A simulated mobile robot with a lidar, and a node that avoids
+    /// obstacles.
     MobileRobot,
 }
 
@@ -105,10 +106,10 @@ pub fn create(
     dir: &Path,
     template: Template,
     kodora_source: Option<&Path>,
-) -> Result<String, CliError> {
+) -> Result<String, Error> {
     let name = project_name(dir)?;
     if dir.exists() && !is_empty_dir(dir) {
-        return Err(CliError::new(
+        return Err(Error::new(
             "KD0602",
             format!("folder `{}` already exists and is not empty", dir.display()),
         )
@@ -134,7 +135,7 @@ pub fn create(
     Ok(name)
 }
 
-fn project_name(dir: &Path) -> Result<String, CliError> {
+fn project_name(dir: &Path) -> Result<String, Error> {
     let name = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -146,7 +147,7 @@ fn project_name(dir: &Path) -> Result<String, CliError> {
     if valid {
         Ok(name)
     } else {
-        Err(CliError::new(
+        Err(Error::new(
             "KD0601",
             format!("`{}` is not a valid project name", dir.display()),
         )
@@ -164,15 +165,15 @@ fn is_empty_dir(dir: &Path) -> bool {
 }
 
 /// `[tool.uv.sources]` section pointing to a local copy of `kodora`.
-fn local_source(source: &Path) -> Result<String, CliError> {
+fn local_source(source: &Path) -> Result<String, Error> {
     let source: PathBuf = std::path::absolute(source).map_err(|err| {
-        CliError::new(
+        Error::new(
             "KD0603",
             format!("invalid path `{}`: {err}", source.display()),
         )
     })?;
     if !source.exists() {
-        return Err(CliError::new(
+        return Err(Error::new(
             "KD0603",
             format!("`{}` does not exist", source.display()),
         ));
@@ -185,9 +186,9 @@ fn local_source(source: &Path) -> Result<String, CliError> {
     ))
 }
 
-fn write(path: &Path, content: &[u8]) -> Result<(), CliError> {
+fn write(path: &Path, content: &[u8]) -> Result<(), Error> {
     let fail = |err: std::io::Error| {
-        CliError::new(
+        Error::new(
             "KD0604",
             format!("cannot write `{}`: {err}", path.display()),
         )

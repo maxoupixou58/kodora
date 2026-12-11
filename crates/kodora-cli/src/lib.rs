@@ -4,13 +4,11 @@
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
 mod children;
-pub mod config;
 pub mod diagnose;
 pub mod doctor;
 pub mod error;
 mod interrupt;
 pub mod live;
-pub mod new;
 pub mod nodes;
 pub mod param;
 pub mod robots;
@@ -23,6 +21,7 @@ pub mod view;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
+use kodora_project::new;
 
 use crate::error::CliError;
 
@@ -34,6 +33,25 @@ struct Cli {
     command: Command,
 }
 
+/// The templates of `kd new` (see [`new::Template`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum TemplateArg {
+    /// Two nodes that exchange messages
+    #[default]
+    Hello,
+    /// A simulated mobile robot with a lidar, and a node that avoids obstacles
+    MobileRobot,
+}
+
+impl From<TemplateArg> for new::Template {
+    fn from(template: TemplateArg) -> Self {
+        match template {
+            TemplateArg::Hello => new::Template::Hello,
+            TemplateArg::MobileRobot => new::Template::MobileRobot,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Create a new robot project
@@ -42,7 +60,7 @@ enum Command {
         path: PathBuf,
         /// What the project starts with
         #[arg(long, value_enum, default_value_t)]
-        template: new::Template,
+        template: TemplateArg,
         /// Use this local copy of the kodora package (wheel or source
         /// folder) instead of PyPI. For developing Kodora itself.
         #[arg(long, value_name = "PATH", hide = true)]
@@ -280,7 +298,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             template,
             kodora_source,
         } => {
-            let name = new::create(&path, template, kodora_source.as_deref())?;
+            let name = new::create(&path, template.into(), kodora_source.as_deref())?;
             println!("Created robot project `{name}` in {}", path.display());
             println!();
             println!("Next steps:");

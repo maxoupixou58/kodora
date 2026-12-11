@@ -28,17 +28,19 @@ crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
 crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      and PNG worlds), sim.rs (kinematics, collisions,
                      odometry), lidar.rs, geometry.rs, rng.rs
+crates/kodora-project Robot projects, shared by the CLI and the window:
+                     config.rs (robot.yaml), new.rs (+ templates/), error.rs
+                     (errors with a code and a fix)
 crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
                      link.rs (connection), robot.rs, graph_tab.rs + layout.rs
                      + panel.rs (a node's parameters and services),
                      topics_tab.rs + watch.rs (rates), logs_tab.rs
-crates/kodora-cli    `kodora` / `kd` command: config.rs (robot.yaml), new.rs
-                     (+ templates/), run.rs (+ children.rs, interrupt.rs),
+crates/kodora-cli    `kodora` / `kd` command: run.rs (+ children.rs, interrupt.rs),
                      sim_node.rs (simulator thread of `kd run`), view.rs
                      (`kd view`), live.rs (finding the running robot,
                      `--robot`), nodes.rs, topic.rs, service.rs, param.rs,
                      robots.rs (the `kd` commands of the same names),
-                     diagnose.rs, doctor.rs, error.rs
+                     diagnose.rs, doctor.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
 python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py:

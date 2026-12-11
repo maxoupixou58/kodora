@@ -32,12 +32,12 @@ use kodora_core::log::{Level, LogBook};
 use kodora_core::{Node, Router};
 
 use crate::children;
-use crate::config::{FILE_NAME, NodeConfig, Robot};
 use crate::diagnose::{self, Warning};
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
 use crate::live;
 use crate::sim_node::{self, SimNode};
+use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
 
 /// How long nodes get to stop by themselves after Ctrl+C before being killed.
 const GRACE_PERIOD: Duration = Duration::from_secs(3);

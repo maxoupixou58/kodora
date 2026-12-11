@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 kodora-core.workspace = true
 kodora-sim.workspace = true
+kodora-project.workspace = true
 kodora-view.workspace = true
 clap.workspace = true
 serde.workspace = true

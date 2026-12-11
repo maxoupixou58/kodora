@@ -2431,6 +2431,7 @@ dependencies = [
  "indexmap 2.14.2",
  "insta",
  "kodora-core",
+ "kodora-project",
  "kodora-sim",
  "kodora-view",
  "libc",
@@ -2449,6 +2450,20 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "zenoh",
+]
+
+[[package]]
+name = "kodora-project"
+version = "0.0.1"
+dependencies = [
+ "indexmap 2.14.2",
+ "insta",
+ "kodora-core",
+ "kodora-sim",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 ---
-source: crates/kodora-cli/src/config.rs
+source: crates/kodora-project/src/config.rs
 expression: "parse_error(\"name: hello\\nnodes:\\n  talker:\\n    params: {}\\n\", &[])"
 ---
 error[KD0502]: robot.yaml is not valid: line 4 column 5: missing field `run`

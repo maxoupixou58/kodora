@@ -1,5 +1,5 @@
 ---
-source: crates/kodora-cli/src/config.rs
+source: crates/kodora-project/src/config.rs
 expression: "parse_error(\"name: hello\\n\", &[])"
 ---
 error[KD0505]: robot.yaml has no nodes
