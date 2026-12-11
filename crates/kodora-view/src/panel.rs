@@ -352,7 +352,8 @@ mod tests {
             Ok("called /reset: done (`avoid` answered)".to_owned())
         );
         panel.call(&ctx, &window, "/nothing");
-        assert!(outcome(&panel).unwrap_err().starts_with("error[KD0901]"));
+        let error = outcome(&panel).unwrap_err();
+        assert!(error.starts_with("error[KD0901]"), "{error}");
     }
 
     #[test]

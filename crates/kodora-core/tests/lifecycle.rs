@@ -6,6 +6,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kodora_core::graph::Graph;
 use kodora_core::{Node, Router};
 
 /// Waits until `condition` holds, or fails after a few seconds.
@@ -24,6 +25,18 @@ fn every_node_hears_the_shutdown_request() {
     let talker = Node::connect("talker", router.endpoint()).unwrap();
     let listener = Node::connect("listener", router.endpoint()).unwrap();
     assert!(!talker.shutdown_requested());
+
+    // A node declares its shutdown listener before it announces itself, and
+    // the router receives a session's declarations in order: once `_run`
+    // sees both nodes, the router knows where to send the request (as when
+    // `kd run` stops nodes that have been running for a while).
+    let graph = Graph::watch(&run).unwrap();
+    wait_for("both nodes", || {
+        let nodes = graph.nodes();
+        ["talker", "listener"]
+            .iter()
+            .all(|name| nodes.iter().any(|node| node.name == *name))
+    });
 
     run.request_shutdown().unwrap();
     wait_for("the shutdown request", || {

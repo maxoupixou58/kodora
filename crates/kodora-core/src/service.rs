@@ -33,6 +33,11 @@ const TIMEOUT_MARGIN: Duration = Duration::from_millis(500);
 /// How often a call asks again for a service nobody offers yet.
 const RETRY_PERIOD: Duration = Duration::from_millis(100);
 
+/// How long a call to a service nobody offers may take to end after its
+/// deadline. Shorter than [`TIMEOUT_MARGIN`]: a query still waiting for its
+/// node's answer then is a timeout, not an unknown service.
+const LAST_END: Duration = Duration::from_millis(250);
+
 /// How long to look for close service names when a service is unknown.
 const SUGGEST_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -384,7 +389,15 @@ impl Node {
                 .consolidation(ConsolidationMode::None)
                 .timeout(deadline.saturating_duration_since(Instant::now()) + TIMEOUT_MARGIN)
                 .wait()?;
-            match replies.recv_deadline(deadline) {
+            let reply = match replies.recv_deadline(deadline) {
+                // The deadline passed. On a busy computer, a call to a
+                // service nobody offers may just not have ended yet: give
+                // it a moment, so that it is reported as unknown, not as
+                // too slow.
+                Ok(None) => replies.recv_timeout(LAST_END),
+                other => other,
+            };
+            match reply {
                 Ok(Some(reply)) => {
                     return match reply.result() {
                         Ok(sample) => Answer::from_sample(&name, sample),
