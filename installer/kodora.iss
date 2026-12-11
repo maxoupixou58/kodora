@@ -182,13 +182,14 @@ begin
   end;
   if not Started then begin
     RemoveUvFolders;
-    RaiseException(FmtMessage(CustomMessage('UvNotStarted'),
-      [SysErrorMessage(ResultCode), ExpandConstant('{log}')]));
+    { (A line of the script must not start with "[": that starts a section.) }
+    RaiseException(FmtMessage(CustomMessage('UvNotStarted'), [
+      SysErrorMessage(ResultCode), ExpandConstant('{log}')]));
   end;
   if ResultCode <> 0 then begin
     RemoveUvFolders;
-    RaiseException(FmtMessage(CustomMessage('UvFailed'),
-      [IntToStr(ResultCode), UvOutput, ExpandConstant('{log}')]));
+    RaiseException(FmtMessage(CustomMessage('UvFailed'), [
+      IntToStr(ResultCode), UvOutput, ExpandConstant('{log}')]));
   end;
   ChangeUserPath(BinDir, True);
   { The app started at the end of the installation inherits this PATH: it
