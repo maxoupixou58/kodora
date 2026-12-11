@@ -156,3 +156,113 @@ jobs:
           bits=$(uv run --no-sync python -c "import struct; print(struct.calcsize('P') * 8)")
           echo "Python: $bits-bit"
           test "$bits" = 32
+
+  installer:
+    name: Build the installer (windows-x64)
+    needs: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheels-windows-x64
+          path: installer/build
+      # The installer bundles uv at a fixed version, checked against the
+      # checksum published with it.
+      - name: Get uv
+        env:
+          UV_VERSION: "0.11.32"
+          UV_SHA256: acfde570451cfdb8689fa159a138ee805ba4e241c466432750302c86254b0984
+        run: |
+          $zip = "$env:RUNNER_TEMP\uv.zip"
+          Invoke-WebRequest "https://github.com/astral-sh/uv/releases/download/$env:UV_VERSION/uv-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:UV_SHA256) { throw "uv.zip has the SHA-256 $hash, not $env:UV_SHA256" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\uv"
+          Copy-Item "$env:RUNNER_TEMP\uv\uv.exe" installer\build\
+      # Inno Setup is installed on the CI machine only.
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build the installer
+        working-directory: installer
+        run: |
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe (Inno Setup) not found" }
+          $wheel = (Get-ChildItem build\*.whl | Select-Object -First 1).Name
+          $version = $wheel.Split('-')[1]
+          & $iscc.FullName /Qp "/DAppVersion=$version" "/DWheel=$wheel" kodora.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          $size = (Get-Item build\kodora-setup.exe).Length
+          "kodora-setup.exe: $([math]::Round($size / 1MB)) MB"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-windows-x64
+          path: installer/build/kodora-setup.exe
+
+  try-installer:
+    name: Try the installer as a user (windows-x64)
+    needs: installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-windows-x64
+      - name: Install silently (no administrator rights needed)
+        timeout-minutes: 15
+        run: |
+          $log = "$env:RUNNER_TEMP\install.log"
+          $setup = Start-Process .\kodora-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"" -Wait -PassThru
+          Get-Content $log -Tail 30
+          if ($setup.ExitCode -ne 0) { throw "the installer stopped with code $($setup.ExitCode)" }
+      - name: Check what was installed
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Kodora"
+          foreach ($file in 'bin\uv.exe', 'bin\kd.exe', 'bin\kodora.exe', 'bin\kodora-app.exe') {
+            if (-not (Test-Path "$app\$file")) { throw "$file is missing" }
+          }
+          $path = (Get-ItemProperty HKCU:\Environment).Path
+          if (($path -split ';') -notcontains "$app\bin") { throw "the user's PATH lacks $app\bin: $path" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Kodora.lnk")) { throw "no Start menu shortcut" }
+          # As in a new terminal, where the user's PATH applies.
+          "$app\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Create and run a robot with the installed kd
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          # Without --kodora-source: the project uses the installed wheel.
+          kd new hello
+          grep -F 'Programs\Kodora\wheels\' hello/pyproject.toml
+          cd hello
+          kd run --headless --exit-after 8 | tee run.log
+          grep -q "received  Chatter" run.log
+          # The project uses the Python that the installer installed.
+          base=$(uv run --no-sync python -c "import sys; print(sys.base_prefix)")
+          echo "project Python: $base"
+          case "$base" in *'\Programs\Kodora\python\'*) ;; *) exit 1 ;; esac
+          kd doctor
+          cd "$RUNNER_TEMP"
+          kd new rover --template mobile-robot
+          cd rover
+          kd run --headless --exit-after 20 > run.log 2>&1
+          cat run.log
+          grep -q "\[avoid\] started" run.log
+      - name: Uninstall silently
+        timeout-minutes: 5
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Kodora"
+          $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "the uninstaller stopped with code $($uninstall.ExitCode)" }
+          # The uninstaller finishes in a copy of itself: wait for it.
+          for ($i = 0; ($i -lt 60) -and (Test-Path "$app\bin"); $i++) { Start-Sleep 1 }
+          if (Test-Path $app) { Get-ChildItem -Recurse $app | Select-Object -First 20; throw "$app is still there" }
+          $path = (Get-ItemProperty HKCU:\Environment).Path
+          if (($path -split ';') -contains "$app\bin") { throw "the user's PATH still has $app\bin" }
+          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Kodora.lnk") { throw "the Start menu shortcut is still there" }
+          # The user's projects stay.
+          if (-not (Test-Path "$env:RUNNER_TEMP\hello\robot.yaml")) { throw "a project was removed" }

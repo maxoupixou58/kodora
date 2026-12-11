@@ -101,12 +101,20 @@ fn project_folder(path: &Path) -> Result<PathBuf, CliError> {
 
 /// The Python interpreter where Kodora is installed.
 fn kodora_python() -> PathBuf {
-    let python = std::env::var_os(PYTHON_ENV)
+    installed_python().unwrap_or_else(|| {
+        let python = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("python"));
+        console_python(python)
+    })
+}
+
+/// The Python interpreter where Kodora is installed, as the `kodora`
+/// package tells it (`KODORA_PYTHON`): always known, except when `kd` was
+/// built from source and runs directly.
+pub(crate) fn installed_python() -> Option<PathBuf> {
+    std::env::var_os(PYTHON_ENV)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| PathBuf::from("python"));
-    console_python(python)
+        .map(console_python)
 }
 
 /// `pythonw.exe` (which runs the app without a console) prints nowhere:

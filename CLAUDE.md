@@ -63,6 +63,8 @@ tests/python         pytest: API tests, and end to end `kd new`, `kd run`, the
                      network
 docs/tutorial.md     Step-by-step tutorial; its outputs come from real runs:
                      update it when a command, an output or the API changes
+installer/           Windows installer (Inno Setup, kodora.iss), built and
+                     tried by the CI (wheels.yml); see installer/README.md
 ```
 
 Key decisions:
@@ -119,6 +121,16 @@ Key decisions:
   `KODORA_RUN_ID`) and shows its output in the Logs tab. ■ Stop and
   ↻ Restart are the requests of `kd stop` and `kd restart`, so the window
   of `kd run` has the same buttons. Closing the app stops its robot.
+- A project's environment uses the Python where Kodora is installed:
+  `kd run` gives `KODORA_PYTHON` to `uv sync --python`. The project then
+  takes the same Kodora wheel (a 32-bit Python first in the PATH would
+  refuse a 64-bit one) and nothing more is downloaded.
+- The Windows installer (`installer/kodora.iss`) is per user, without
+  administrator rights: it bundles a pinned uv and the Kodora wheel, runs
+  `uv tool install` with every uv folder (tools, Python) inside its own
+  folder, adds `bin\` to the user's PATH and a Start menu shortcut to
+  `kodora-app`. Projects find the wheel through `direct_url.json` (PEP 610)
+  until Kodora is on PyPI.
 - Tools (CLI commands, the window) connect as hidden nodes: names starting
   with `_` (`_run`, `_view`, `_kd_<command>_<pid>`) are left out of lists
   unless `--all`.

@@ -620,8 +620,7 @@ fn prepare_environment(root: &Path) -> Result<PathBuf, CliError> {
         )
     };
     println!("Preparing the Python environment (uv sync)…");
-    let mut sync = Command::new("uv");
-    sync.args(["sync", "--quiet"]).current_dir(root);
+    let mut sync = sync_command(root, crate::app::installed_python().as_deref());
     children::hide_console(&mut sync);
     let status = sync.status().map_err(uv_missing)?;
     if !status.success() {
@@ -655,6 +654,20 @@ fn prepare_environment(root: &Path) -> Result<PathBuf, CliError> {
         ));
     }
     Ok(PathBuf::from(python))
+}
+
+/// `uv sync` for the project in `root`. With `python` (the Python where
+/// Kodora is installed), the project's environment uses the same one: it
+/// takes the same Kodora wheels (a 32-bit Python first in the PATH would
+/// refuse a 64-bit wheel), and nothing more is downloaded. uv recreates the
+/// environment if it was made with another Python.
+fn sync_command(root: &Path, python: Option<&Path>) -> Command {
+    let mut sync = Command::new("uv");
+    sync.args(["sync", "--quiet"]).current_dir(root);
+    if let Some(python) = python {
+        sync.arg("--python").arg(python);
+    }
+    sync
 }
 
 fn spawn_node(
@@ -946,6 +959,26 @@ fn forward(stream: impl Read + Send + 'static, output: Output) -> thread::JoinHa
 mod tests {
     use super::*;
     use kodora_core::log::LogFeed;
+
+    #[test]
+    fn the_project_uses_the_python_where_kodora_is_installed() {
+        let args = |command: &Command| -> Vec<String> {
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let root = Path::new("project");
+        let python = Path::new("kodora").join("python.exe");
+        let sync = sync_command(root, Some(&python));
+        assert_eq!(
+            args(&sync),
+            ["sync", "--quiet", "--python", &python.to_string_lossy()]
+        );
+        assert_eq!(sync.get_current_dir(), Some(root));
+        // A `kd` built from source: uv chooses.
+        assert_eq!(args(&sync_command(root, None)), ["sync", "--quiet"]);
+    }
 
     #[test]
     fn the_output_of_nodes_is_published() {
