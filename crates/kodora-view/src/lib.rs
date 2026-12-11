@@ -72,6 +72,8 @@ pub struct AppOptions {
     pub start: bool,
     /// The tab to show first.
     pub tab: Option<Tab>,
+    /// Open the panel of this node (screenshots).
+    pub node: Option<String>,
     /// How the app starts `kd run`.
     pub launcher: Launcher,
     pub automation: Automation,
@@ -146,6 +148,9 @@ pub fn run_app(options: AppOptions) -> Result<(), ViewError> {
             let mut project = project::ProjectScreen::owned(root, options.launcher.clone());
             if let Some(tab) = options.tab {
                 project.view_mut().choose(tab);
+            }
+            if let Some(node) = &options.node {
+                project.view_mut().select_node(node);
             }
             if options.start {
                 project.start();

@@ -3,8 +3,8 @@
 This tutorial goes from an empty folder to a simulated robot that you
 understand, change and debug. It takes about an hour. You will:
 
-1. create a project and run it;
-2. look inside the running robot, from its window and from a terminal;
+1. create a project and run it, in the Kodora app;
+2. look inside the running robot, from the app and from a terminal;
 3. write your own node;
 4. give it parameters that change while the robot runs;
 5. give it services;
@@ -19,24 +19,37 @@ addresses will differ on your computer.
 
 You need:
 
-- **Kodora installed**: see the [quick start](../README.md#quick-start). Before
-  the first release, follow [Try it today](../README.md#try-it-today-before-the-first-release)
-  instead, and add `--kodora-source $wheel` to each `kd new` of this tutorial.
-- **Two terminals**, both in the project folder: one runs the robot, the
-  other looks at it. The commands are the same in PowerShell and in a Linux
-  terminal.
-- **A text editor**, for example VS Code.
+- **Kodora installed**: see [Install](../README.md#install).
+- **A text editor** for the Python files, for example
+  [VS Code](https://code.visualstudio.com/).
+- **A terminal**, for the parts *From a terminal*: the commands show what
+  the app shows, and more. Open it in the project folder: in the File
+  Explorer, open the folder, right-click an empty area, then **Open in
+  Terminal** (on Windows 10: Shift + right-click, **Open PowerShell window
+  here**). The commands are the same in PowerShell and in a Linux terminal.
 
 ## 1. Your first project
 
-```console
-> kd new my_robot
-> cd my_robot
-> kd run
-```
+Open the Kodora app. On its home screen, choose **Hello**, name the project
+`my_robot` and click **Create the project**. (If you already have a
+`my_robot` from the README, choose another name: only the name changes in
+the outputs below.)
 
-The first time, `kd run` prepares the project's Python environment
-(`uv sync`): it takes a few seconds. Then:
+The project opens. Click **▶ Start**. The first time, Kodora prepares the
+project's Python environment: it takes a few seconds. Then open the
+**Logs** tab:
+
+![The Logs tab of the app: talker publishes Chatter messages, listener receives them](images/tutorial-logs.png)
+
+Two programs run, the **nodes**. `talker` publishes a message twice per
+second on the **topic** `chatter`; `listener` listens to that topic and
+prints what it receives. Each line of output starts with the name of the
+node that printed it.
+
+To stop, click **■ Stop**: every node stops. Closing the app does too.
+
+In a terminal, the same is `kd new my_robot`, `cd my_robot`, then `kd run`.
+It prints the same lines, and opens the same window:
 
 ```text
 kodora 0.0.1 · robot `my_robot` · 2 node(s) · router 127.0.0.1:43241
@@ -50,12 +63,7 @@ Press Ctrl+C to stop.
 [listener] received  Chatter(text='hello', count=2)
 ```
 
-Two programs run, the **nodes**. `talker` publishes a message twice per
-second on the **topic** `chatter`; `listener` listens to that topic and
-prints what it receives. Each line of output starts with the name of the
-node that printed it.
-
-To stop, press Ctrl+C or close the window: every node stops.
+There, to stop, press Ctrl+C or close the window:
 
 ```text
 Stopping…
@@ -64,6 +72,9 @@ Stopping…
 ```
 
 ### What is in the project
+
+The project is a folder, in `Documents\Kodora`. Open it in your text editor
+(in VS Code: **File → Open Folder…**):
 
 ```text
 my_robot/
@@ -76,7 +87,7 @@ my_robot/
     └── listener.py
 ```
 
-`robot.yaml` lists the nodes that `kd run` starts:
+`robot.yaml` lists the nodes that start with the robot:
 
 ```yaml
 name: my_robot
@@ -159,11 +170,11 @@ topic. The type of the messages comes from the annotation `message: Chatter`.
 
 ## 2. Look inside a running robot
 
-Start the robot again with `kd run`.
+Click **▶ Start** again.
 
-### In the window
+### In the app
 
-This project has no simulator, so the window opens on the **Graph** tab:
+This project has no simulator, so the app shows the **Graph** tab:
 `talker` → `/chatter` → `listener`. Nodes are blue boxes, topics are grey
 boxes with their type and rate.
 
@@ -174,10 +185,11 @@ boxes with their type and rate.
 - **Logs**: the output of every node. Filter by node, by text, or tick
   *warnings and errors only*.
 
-### From a second terminal
+### From a terminal
 
-Open a second terminal in `my_robot`. The commands find the robot that
-`kd run` runs in this folder.
+Open a terminal in the project folder (see [Before you
+start](#before-you-start)). The commands find the robot that runs in this
+folder, started by the app or by `kd run`.
 
 ```console
 > kd node list
@@ -254,9 +266,10 @@ Add it at the end of `robot.yaml`:
     run: nodes/shouter.py
 ```
 
-`kd run` reads `robot.yaml` and the nodes when it starts: stop the robot
-(Ctrl+C) and start it again. The Graph tab now shows `shouter` between
-`/chatter` and `/shout`. In the second terminal:
+Save the files. The robot reads `robot.yaml` and the nodes when it starts:
+the app says *Files changed since the robot started*. Click **↻ Restart**
+(in a terminal, Ctrl+C then `kd run` again). The Graph tab now shows
+`shouter` between `/chatter` and `/shout`. In the terminal:
 
 ```console
 > kd node list
@@ -310,7 +323,7 @@ def on_chatter(message: Chatter) -> None:
       exclamations: 2
 ```
 
-Restart the robot, then change the parameter from the second terminal:
+Click **↻ Restart**, then change the parameter from the terminal:
 
 ```console
 > kd topic echo shout --once
@@ -343,7 +356,7 @@ error[KD0906]: node `shouter` has no parameter `exclamation`.
 **Read `node.params[...]` where you use the value**, not once at the start:
 otherwise a change while the robot runs has no effect. That is the case of
 `rate_hz` in `talker.py`: it is read once, to set the period of the timer,
-so changing it takes effect at the next `kd run` only.
+so changing it takes effect at the next restart only.
 
 To react when a parameter changes, add a callback:
 
@@ -521,7 +534,8 @@ undo it.
 ### A typo in a topic name
 
 In `shouter.py`, write `@node.subscribe("chater")` instead of `"chatter"`.
-A few seconds after the start, `kd run` warns:
+A few seconds after the start, a warning appears in the Logs tab (and in
+the output of `kd run`, in a terminal):
 
 ```text
 warning[KD1101]: node `shouter` listens to /chater, but nobody publishes it
@@ -566,7 +580,8 @@ class Chatter:
     text: str
 ```
 
-The listener receives nothing, and both the node and `kd run` say why:
+The listener receives nothing, and both the node and Kodora say why, in the
+Logs tab:
 
 ```text
 [listener] error[KD0401] in node `listener`: type mismatch on topic `/chatter`: node `talker` publishes Chatter(text: str, count: int), but this subscriber expects Chatter(text: str).
@@ -603,21 +618,16 @@ robot.
 | Type mismatch on a topic | KD0401, KD1103 | two definitions of the same message |
 | Two nodes with the same name | KD1104 | a copied node whose `Node("...")` was not renamed |
 | `node … exited with code 1` | | an exception in the node: read the traceback above it |
-| `no robot is running` | KD0709 | `kd run` is not running in this folder |
+| `no robot is running` | KD0709 | the robot of this folder is stopped: ▶ Start it |
 
 ## 7. A simulated mobile robot
 
-Leave `my_robot` and create a mobile robot:
+Click **◀ Projects** to go back to the home screen. Choose **Mobile robot**,
+name it `rover`, click **Create the project**, then **▶ Start** (in a
+terminal: `kd new rover --template mobile-robot`, `cd rover`, `kd run`).
 
-```console
-> cd ..
-> kd new rover --template mobile-robot
-> cd rover
-> kd run
-```
-
-The window opens on the **Robot** tab: a robot with a lidar (the rays) drives
-in a room and turns away from obstacles.
+The app shows the **Robot** tab: a robot with a lidar (the rays) drives in a
+room and turns away from obstacles.
 
 - The arrow keys (or WASD, ZQSD) drive the robot: the keyboard takes over
   from the nodes while a key is pressed.
@@ -632,6 +642,8 @@ The simulator is a node, `sim`, that talks through topics like any other:
 | `scan`     | `LaserScan` | the lidar, 10 times per second: 180 distances all around, in m     |
 | `odom`     | `Odometry`  | where the wheels say the robot is (it drifts, as on a real robot)  |
 | `sim/pose` | `Pose`      | where the robot really is (only in the simulator)                  |
+
+In a terminal, in the `rover` folder:
 
 ```console
 > kd node list
@@ -712,8 +724,9 @@ own with any paint program.
 ## 8. Several computers
 
 A robot often runs on one computer (a Raspberry Pi on the robot) and is
-watched from another (your PC). Start it with `--network`, or add
-`network: true` to `robot.yaml`:
+watched from another (your PC). Add `network: true` to `robot.yaml`, then
+click **■ Stop** and **▶ Start** (the network is chosen when the robot
+starts), or start it in a terminal with `kd run --network`:
 
 ```console
 > kd run --network
@@ -751,6 +764,19 @@ so on.
 
 ## 9. Cheat sheet
 
+### The app
+
+| Button or tab | What it does |
+|---|---|
+| **▶ Start** | start the robot (the first time, Kodora prepares the project) |
+| **■ Stop** | stop it |
+| **↻ Restart** | start it again with your changes to `robot.yaml` and the nodes |
+| **◀ Projects** | back to the home screen: new project, open a project, recent projects |
+| **Robot** | the simulated robot; drive it with the arrow keys (or WASD, ZQSD) |
+| **Graph** | the nodes and topics; click a node for its parameters and services |
+| **Topics** | every topic with its type and rate; click one for its messages |
+| **Logs** | the output of the nodes, filtered by node, by text or by problems |
+
 ### Python
 
 | Code | What it does |
@@ -773,8 +799,10 @@ so on.
 
 | Command | What it does |
 |---|---|
+| `kd app` | open the Kodora app |
 | `kd new NAME [--template mobile-robot]` | create a project |
 | `kd run [--headless] [--network]` | start the robot (Ctrl+C to stop) |
+| `kd restart` / `kd stop` | restart or stop the robot of this folder |
 | `kd doctor` | check the setup; while the robot runs, also its nodes and problems |
 | `kd node list` | the nodes, with what they publish, listen to and offer |
 | `kd topic list` | the topics, with their type, rate and nodes |

@@ -2,6 +2,9 @@
 
 A simulated mobile robot made with [Kodora](https://github.com/maxoupixou58/kodora).
 
+Open it in the Kodora app and click **▶ Start**. After a change to a file,
+click **↻ Restart**. Or, in a terminal, in this folder:
+
 ```console
 kd run              # the simulator, its window and the nodes (Ctrl+C or close the window to stop)
 kd run --headless   # the same, without the window
@@ -12,7 +15,7 @@ In the window, the arrow keys (or WASD, ZQSD) drive the robot: the keyboard
 takes over from the nodes while a key is pressed. Drag to move the view,
 scroll to zoom, double-click to see the whole world.
 
-While it runs, look at it and change it from another terminal:
+While it runs, look at it and change it from a terminal, in this folder:
 
 ```console
 kd node list                     # the nodes, what they publish and listen to

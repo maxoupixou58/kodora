@@ -2,6 +2,9 @@
 
 A robot made with [Kodora](https://github.com/maxoupixou58/kodora).
 
+Open it in the Kodora app and click **▶ Start**. After a change to a file,
+click **↻ Restart**. Or, in a terminal, in this folder:
+
 ```console
 kd run      # start every node listed in robot.yaml (Ctrl+C to stop)
 kd doctor   # check that everything is set up correctly

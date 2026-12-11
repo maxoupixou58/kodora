@@ -1,5 +1,5 @@
 # Your robot: the nodes to start and their parameters.
-# Start everything with: kd run
+# Start it with ▶ Start in the Kodora app (or `kd run` in a terminal).
 name: {{name}}
 nodes:
   talker:

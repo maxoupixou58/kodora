@@ -27,6 +27,8 @@ pub struct AppArgs {
     /// Run the nodes with this Python, given to `kd run` (tests).
     pub python: Option<PathBuf>,
     pub tab: Option<String>,
+    /// Open the panel of this node (screenshots).
+    pub node: Option<String>,
     pub exit_after: Option<Duration>,
     pub screenshot: Option<PathBuf>,
     /// Show errors in a dialog box too.
@@ -60,6 +62,7 @@ fn open(args: AppArgs) -> Result<i32, CliError> {
         project,
         start: args.start,
         tab: args.tab.as_deref().and_then(Tab::from_name),
+        node: args.node,
         launcher: Launcher {
             python: kodora_python(),
             run_args,

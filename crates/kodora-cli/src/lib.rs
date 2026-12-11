@@ -71,6 +71,9 @@ enum Command {
         /// The tab to show first (for tests and screenshots).
         #[arg(long, hide = true, value_parser = view::TABS)]
         tab: Option<String>,
+        /// Open the panel of this node (for tests and screenshots).
+        #[arg(long, hide = true)]
+        node: Option<String>,
         /// Close the app after this many seconds (for tests).
         #[arg(long, value_name = "SECONDS", hide = true)]
         exit_after: Option<f64>,
@@ -336,6 +339,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             start,
             python,
             tab,
+            node,
             exit_after,
             screenshot,
             error_dialog,
@@ -344,6 +348,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             start,
             python,
             tab,
+            node,
             exit_after: exit_after.and_then(seconds),
             screenshot,
             error_dialog,
