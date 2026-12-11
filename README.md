@@ -109,6 +109,9 @@ Click **↻ Restart**: the robot starts again with your change, faster
   shows where, and the message is below the code (click it to go to the
   line). Python files are checked by Python, `robot.yaml` and the worlds as
   the robot reads them.
+
+  ![The Code tab: the files of the project on the left, nodes/avoid.py with a parenthesis left open at line 19, the line number in red, and the message "line 19, column 20: SyntaxError: '(' was never closed" below the code](docs/images/app-code.png)
+
 - **A node crashed?** In the **Logs** tab, the lines of its traceback that
   point to your files are underlined: click one, the Code tab opens the file
   at that line.
