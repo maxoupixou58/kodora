@@ -1,0 +1,791 @@
+# Kodora tutorial
+
+This tutorial goes from an empty folder to a simulated robot that you
+understand, change and debug. It takes about an hour. You will:
+
+1. create a project and run it;
+2. look inside the running robot, from its window and from a terminal;
+3. write your own node;
+4. give it parameters that change while the robot runs;
+5. give it services;
+6. find out why nodes do not talk to each other;
+7. drive a simulated mobile robot and make it smarter;
+8. look at a robot from another computer.
+
+Every output below comes from a real run. Ports, counts, positions and
+addresses will differ on your computer.
+
+## Before you start
+
+You need:
+
+- **Kodora installed**: see the [quick start](../README.md#quick-start). Before
+  the first release, follow [Try it today](../README.md#try-it-today-before-the-first-release)
+  instead, and add `--kodora-source $wheel` to each `kd new` of this tutorial.
+- **Two terminals**, both in the project folder: one runs the robot, the
+  other looks at it. The commands are the same in PowerShell and in a Linux
+  terminal.
+- **A text editor**, for example VS Code.
+
+## 1. Your first project
+
+```console
+> kd new my_robot
+> cd my_robot
+> kd run
+```
+
+The first time, `kd run` prepares the project's Python environment
+(`uv sync`): it takes a few seconds. Then:
+
+```text
+kodora 0.0.1 · robot `my_robot` · 2 node(s) · router 127.0.0.1:43241
+[view    ] opening the window
+[talker  ] started (nodes/talker.py)
+[listener] started (nodes/listener.py)
+Press Ctrl+C to stop.
+[talker  ] published Chatter(text='hello', count=1)
+[listener] received  Chatter(text='hello', count=1)
+[talker  ] published Chatter(text='hello', count=2)
+[listener] received  Chatter(text='hello', count=2)
+```
+
+Two programs run, the **nodes**. `talker` publishes a message twice per
+second on the **topic** `chatter`; `listener` listens to that topic and
+prints what it receives. Each line of output starts with the name of the
+node that printed it.
+
+To stop, press Ctrl+C or close the window: every node stops.
+
+```text
+Stopping…
+[talker  ] stopped
+[listener] stopped
+```
+
+### What is in the project
+
+```text
+my_robot/
+├── robot.yaml          the nodes to start, and their parameters
+├── pyproject.toml      the Python dependencies of the project (Kodora)
+├── README.md
+└── nodes/
+    ├── messages.py     the messages that the nodes exchange
+    ├── talker.py
+    └── listener.py
+```
+
+`robot.yaml` lists the nodes that `kd run` starts:
+
+```yaml
+name: my_robot
+nodes:
+  talker:
+    run: nodes/talker.py
+    params:
+      rate_hz: 2
+  listener:
+    run: nodes/listener.py
+```
+
+A **message** is a Python class marked with `@msg`. Its fields have types:
+
+```python
+# nodes/messages.py
+from kodora import msg
+
+
+@msg
+class Chatter:
+    text: str
+    count: int
+```
+
+Define each message once, in `messages.py`, and import it in every node that
+uses it: a publisher and a subscriber must use the same definition.
+
+```python
+# nodes/talker.py
+from messages import Chatter
+
+from kodora import Node
+
+node = Node("talker")
+pub = node.publisher("chatter", Chatter)
+count = 0
+
+
+@node.every(seconds=1 / node.params.get("rate_hz", 1))
+def tick() -> None:
+    global count
+    count += 1
+    message = Chatter(text="hello", count=count)
+    pub.publish(message)
+    print(f"published {message}")
+
+
+node.spin()
+```
+
+- `Node("talker")` creates the node. Give it the same name as in
+  `robot.yaml`.
+- `node.publisher("chatter", Chatter)` sends `Chatter` messages on the topic
+  `chatter`.
+- `@node.every(seconds=...)` calls the function regularly. Here the period
+  comes from the parameter `rate_hz` of `robot.yaml`.
+- `node.spin()` runs the timers and the callbacks until the robot stops. It
+  runs them one at a time: a callback that takes long delays the others.
+
+```python
+# nodes/listener.py
+from messages import Chatter
+
+from kodora import Node
+
+node = Node("listener")
+
+
+@node.subscribe("chatter")
+def on_chatter(message: Chatter) -> None:
+    print(f"received  {message}")
+
+
+node.spin()
+```
+
+`@node.subscribe("chatter")` calls the function with each message of the
+topic. The type of the messages comes from the annotation `message: Chatter`.
+
+## 2. Look inside a running robot
+
+Start the robot again with `kd run`.
+
+### In the window
+
+This project has no simulator, so the window opens on the **Graph** tab:
+`talker` → `/chatter` → `listener`. Nodes are blue boxes, topics are grey
+boxes with their type and rate.
+
+- **Graph**: click a node to see its parameters and services; click a topic
+  to see its messages. Drag the boxes to move them; double-click to tidy up.
+- **Topics**: every topic with its type, rate, publishers and subscribers.
+  Click one to see its latest message, updated live.
+- **Logs**: the output of every node. Filter by node, by text, or tick
+  *warnings and errors only*.
+
+### From a second terminal
+
+Open a second terminal in `my_robot`. The commands find the robot that
+`kd run` runs in this folder.
+
+```console
+> kd node list
+NODE      PROGRAM            PUBLISHES  LISTENS TO
+listener  nodes/listener.py  -          /chatter
+talker    nodes/talker.py    /chatter   -
+> kd topic list
+TOPIC     TYPE     RATE    PUBLISHED BY  LISTENED TO BY
+/chatter  Chatter  2.0 Hz  talker        listener
+```
+
+`kd topic echo` prints the messages of a topic as they arrive (Ctrl+C to
+stop, or `--once` for one message):
+
+```console
+> kd topic echo chatter
+--- /chatter (Chatter from talker)
+text: "hello"
+count: 9
+--- /chatter (Chatter from talker)
+text: "hello"
+count: 10
+```
+
+`kd topic hz` measures the rate, and `kd param list` shows the parameters:
+
+```console
+> kd topic hz chatter
+Measuring the rate of /chatter (Ctrl+C to stop)…
+   2.0 Hz   gaps 500–500 ms   from talker
+   2.0 Hz   gaps 500–500 ms   from talker
+> kd param list
+PARAMETER       VALUE
+talker.rate_hz  2
+```
+
+If no robot runs in the folder, the commands say so:
+
+```text
+error[KD0709]: no robot is running in C:\Users\you\my_robot
+  fix: start the robot with `kd run` in another terminal, then run this command again (for a robot of the network, add `--robot NAME`: `kd robots` lists them)
+```
+
+## 3. Write your own node
+
+Let's add a node `shouter`: it listens to `chatter` and repeats each message
+on the topic `shout`, in capitals.
+
+Create `nodes/shouter.py`:
+
+```python
+"""Listens to `chatter` and repeats it on `shout`, in capitals."""
+
+from messages import Chatter
+
+from kodora import Node
+
+node = Node("shouter")
+pub = node.publisher("shout", Chatter)
+
+
+@node.subscribe("chatter")
+def on_chatter(message: Chatter) -> None:
+    pub.publish(Chatter(text=message.text.upper() + "!", count=message.count))
+
+
+node.spin()
+```
+
+Add it at the end of `robot.yaml`:
+
+```yaml
+  shouter:
+    run: nodes/shouter.py
+```
+
+`kd run` reads `robot.yaml` and the nodes when it starts: stop the robot
+(Ctrl+C) and start it again. The Graph tab now shows `shouter` between
+`/chatter` and `/shout`. In the second terminal:
+
+```console
+> kd node list
+NODE      PROGRAM            PUBLISHES  LISTENS TO
+listener  nodes/listener.py  -          /chatter
+shouter   nodes/shouter.py   /shout     /chatter
+talker    nodes/talker.py    /chatter   -
+> kd topic list
+TOPIC     TYPE     RATE    PUBLISHED BY  LISTENED TO BY
+/chatter  Chatter  2.0 Hz  talker        listener shouter
+/shout    Chatter  2.0 Hz  shouter       -
+> kd topic echo shout --once
+--- /shout (Chatter from shouter)
+text: "HELLO!"
+count: 9
+```
+
+Nobody listens to `/shout` yet, and that is fine: a node may publish for
+whoever needs it later.
+
+> **Try it**: write a node that listens to `shout` and prints its messages,
+> or a new message in `messages.py` (for example the length of the text) and
+> publish it.
+
+## 4. Parameters
+
+A **parameter** is a setting of a node, such as a speed or a threshold. It
+is set in `robot.yaml` and can change while the robot runs, without
+restarting it.
+
+In `shouter.py`, declare a parameter after the publisher, and read it where
+you use it:
+
+```python
+node.param("exclamations", 1)  # how many "!" to add
+
+
+@node.subscribe("chatter")
+def on_chatter(message: Chatter) -> None:
+    text = message.text.upper() + "!" * node.params["exclamations"]
+    pub.publish(Chatter(text=text, count=message.count))
+```
+
+`node.param(name, default)` declares the parameter; the value in
+`robot.yaml` wins over the default:
+
+```yaml
+  shouter:
+    run: nodes/shouter.py
+    params:
+      exclamations: 2
+```
+
+Restart the robot, then change the parameter from the second terminal:
+
+```console
+> kd topic echo shout --once
+--- /shout (Chatter from shouter)
+text: "HELLO!!"
+count: 6
+> kd param set shouter.exclamations 5
+shouter.exclamations: 2 → 5
+(changed while the robot runs: robot.yaml is not modified)
+> kd topic echo shout --once
+--- /shout (Chatter from shouter)
+text: "HELLO!!!!!"
+count: 7
+```
+
+The same works in the window: in the Graph tab, click `shouter`, type a
+value next to `exclamations` and press Enter.
+
+Kodora checks the value and the name:
+
+```console
+> kd param set shouter.exclamations 0.5
+error[KD0907]: the parameter `exclamations` of node `shouter` is an integer (it is 5): it cannot be set to a number 0.5.
+  fix: give a value of the same kind (an integer is accepted for a number).
+> kd param set shouter.exclamation 3
+error[KD0906]: node `shouter` has no parameter `exclamation`.
+  fix: did you mean `exclamations`?
+```
+
+**Read `node.params[...]` where you use the value**, not once at the start:
+otherwise a change while the robot runs has no effect. That is the case of
+`rate_hz` in `talker.py`: it is read once, to set the period of the timer,
+so changing it takes effect at the next `kd run` only.
+
+To react when a parameter changes, add a callback:
+
+```python
+@node.on_param("exclamations")
+def exclamations_changed(value: int) -> None:
+    print(f"now shouting with {value} exclamation mark(s)")
+```
+
+```text
+[shouter ] parameter `exclamations` changed to 5
+[shouter ] now shouting with 5 exclamation mark(s)
+```
+
+A change made while the robot runs is not saved: write the value you keep in
+`robot.yaml`.
+
+## 5. Services
+
+A topic is a stream of messages. A **service** is a question with an
+answer, asked when needed: reset the simulation, mute a node, compute
+something.
+
+Add a service to `shouter.py` that mutes the node, or unmutes it when it is
+already muted:
+
+```python
+muted = False
+
+
+@node.subscribe("chatter")
+def on_chatter(message: Chatter) -> None:
+    if muted:
+        return
+    text = message.text.upper() + "!" * node.params["exclamations"]
+    pub.publish(Chatter(text=text, count=message.count))
+
+
+@node.service("shouter/mute")
+def mute() -> None:
+    global muted
+    muted = not muted
+    print("muted" if muted else "shouting again")
+```
+
+A service function without parameter takes no request; without return type
+(or `-> None`), it answers nothing. Restart the robot, then:
+
+```console
+> kd service list
+SERVICE        REQUEST  ANSWER  NODE
+/shouter/mute  Empty    Empty   shouter
+> kd service call shouter/mute
+Called /shouter/mute: done (`shouter` answered Empty).
+```
+
+```text
+[shouter ] muted
+```
+
+`kd topic echo shout` now prints nothing, until the next call. In the
+window, a service without request gets a button in the node's panel:
+
+![The Graph tab of the tutorial project: talker, listener and shouter with their topics, and the panel of shouter with its parameter and its service](images/tutorial-panel.png)
+
+### A service with a request and an answer
+
+The types of the request and of the answer come from the annotations:
+
+```python
+@node.service("shouter/shout")
+def shout_once(request: Chatter) -> Chatter:
+    return Chatter(text=request.text.upper() + "!", count=request.count)
+```
+
+From the terminal, write the request in YAML; missing fields are 0 (or
+empty):
+
+```console
+> kd service call shouter/shout "{text: hi}"
+Answer of /shouter/shout (Chatter from `shouter`):
+text: "HI!"
+count: 0
+```
+
+From another node, use `node.call`. For example, `nodes/asker.py` (add it to
+`robot.yaml` like `shouter`):
+
+```python
+from messages import Chatter
+
+from kodora import Node
+
+node = Node("asker")
+
+
+@node.every(seconds=3)
+def ask() -> None:
+    answer = node.call("shouter/shout", Chatter(text="are you there?", count=1), returns=Chatter)
+    print(f"shouter answered {answer.text}")
+
+
+node.spin()
+```
+
+```text
+[asker   ] shouter answered ARE YOU THERE?!
+```
+
+`node.call` waits up to 2 seconds (change it with `timeout=`). It raises
+`ServiceError` when nobody offers the service, when the types differ or when
+the service fails, and `ServiceTimeoutError` when the answer does not come in
+time. If a service function raises an exception, the caller gets the error
+and the node that offers the service keeps running.
+
+A misspelled service name is caught too:
+
+```console
+> kd service call shouter/shot
+error[KD0901]: no node offers the service `/shouter/shot`.
+  fix: did you mean `/shouter/shout`? (offered by `shouter`)
+```
+
+<details>
+<summary>The whole <code>nodes/shouter.py</code> at this point</summary>
+
+```python
+"""Listens to `chatter` and repeats it on `shout`, in capitals."""
+
+from messages import Chatter
+
+from kodora import Node
+
+node = Node("shouter")
+pub = node.publisher("shout", Chatter)
+node.param("exclamations", 1)  # how many "!" to add
+muted = False
+
+
+@node.subscribe("chatter")
+def on_chatter(message: Chatter) -> None:
+    if muted:
+        return
+    text = message.text.upper() + "!" * node.params["exclamations"]
+    pub.publish(Chatter(text=text, count=message.count))
+
+
+@node.on_param("exclamations")
+def exclamations_changed(value: int) -> None:
+    print(f"now shouting with {value} exclamation mark(s)")
+
+
+@node.service("shouter/mute")
+def mute() -> None:
+    global muted
+    muted = not muted
+    print("muted" if muted else "shouting again")
+
+
+@node.service("shouter/shout")
+def shout_once(request: Chatter) -> Chatter:
+    return Chatter(text=request.text.upper() + "!", count=request.count)
+
+
+node.spin()
+```
+
+</details>
+
+## 6. When nodes do not talk to each other
+
+Three common mistakes, and what Kodora tells you. Make each one, look, then
+undo it.
+
+### A typo in a topic name
+
+In `shouter.py`, write `@node.subscribe("chater")` instead of `"chatter"`.
+A few seconds after the start, `kd run` warns:
+
+```text
+warning[KD1101]: node `shouter` listens to /chater, but nobody publishes it
+  did you mean /chatter? (published by `talker`)
+```
+
+The Graph tab shows the same warning, and outlines the boxes involved:
+
+![The Graph tab with the warning KD1101: shouter listens to /chater, which nobody publishes](images/tutorial-warning.png)
+
+`kd doctor`, run while the robot runs, adds a report of the running system
+after its usual checks:
+
+```console
+> kd doctor
+…
+The robot `my_robot` is running (router 127.0.0.1:43755):
+  NODE      PROGRAM            PUBLISHES  LISTENS TO  SERVICES
+  listener  nodes/listener.py  -          /chatter    -
+  shouter   nodes/shouter.py   /shout     /chater     /shouter/mute
+  talker    nodes/talker.py    /chatter   -           -
+  TOPIC     TYPE     RATE    PUBLISHED BY  LISTENED TO BY
+  /chater   Chatter  -       -             shouter
+  /chatter  Chatter  2.0 Hz  talker        listener
+  /shout    Chatter  -       shouter       -
+  ! [KD1101] node `shouter` listens to /chater, but nobody publishes it
+      fix: did you mean /chatter? (published by `talker`)
+The robot runs, but its nodes may not talk to each other: see the `fix:` lines above.
+```
+
+### Two different definitions of a message
+
+In `listener.py`, replace `from messages import Chatter` with a definition
+of its own that has forgotten a field:
+
+```python
+from kodora import Node, msg
+
+
+@msg
+class Chatter:
+    text: str
+```
+
+The listener receives nothing, and both the node and `kd run` say why:
+
+```text
+[listener] error[KD0401] in node `listener`: type mismatch on topic `/chatter`: node `talker` publishes Chatter(text: str, count: int), but this subscriber expects Chatter(text: str).
+[listener] Fix: use the same message definition on both sides (same name, same fields in the same order, same types).
+warning[KD1103]: type mismatch on /chatter: `talker` publishes Chatter(text: str, count: int), but `listener` expects Chatter(text: str)
+  use the same message type on both sides (same name, same fields in the same order)
+```
+
+This is why messages live in `messages.py`, imported by every node.
+
+### A node that crashes
+
+In `shouter.py`, write `message.txt` instead of `message.text`. At the first
+message, the node stops with the usual Python traceback, and the other nodes
+keep running:
+
+```text
+[shouter ]   File "…/my_robot/nodes/shouter.py", line 17, in on_chatter
+[shouter ]     text = message.txt.upper() + "!" * node.params["exclamations"]
+[shouter ]            ^^^^^^^^^^^
+[shouter ] AttributeError: 'Chatter' object has no attribute 'txt'. Did you mean: 'text'?
+[shouter ] node `shouter` exited with code 1 (the other nodes keep running)
+```
+
+`shouter` is no longer in `kd node list`. Fix the line, then restart the
+robot.
+
+### Summary
+
+| What you see | Code | Usual cause |
+|---|---|---|
+| A node listens to a topic that nobody publishes, with a close name | KD1101 | a typo in a topic name |
+| A node listens to a topic that nobody publishes | KD1102 | the publisher is not in `robot.yaml`, or has crashed |
+| Type mismatch on a topic | KD0401, KD1103 | two definitions of the same message |
+| Two nodes with the same name | KD1104 | a copied node whose `Node("...")` was not renamed |
+| `node … exited with code 1` | | an exception in the node: read the traceback above it |
+| `no robot is running` | KD0709 | `kd run` is not running in this folder |
+
+## 7. A simulated mobile robot
+
+Leave `my_robot` and create a mobile robot:
+
+```console
+> cd ..
+> kd new rover --template mobile-robot
+> cd rover
+> kd run
+```
+
+The window opens on the **Robot** tab: a robot with a lidar (the rays) drives
+in a room and turns away from obstacles.
+
+- The arrow keys (or WASD, ZQSD) drive the robot: the keyboard takes over
+  from the nodes while a key is pressed.
+- Drag to move the view, scroll to zoom, double-click to see the whole
+  world.
+
+The simulator is a node, `sim`, that talks through topics like any other:
+
+| Topic      | Message     | What it is                                                        |
+|------------|-------------|-------------------------------------------------------------------|
+| `cmd_vel`  | `Twist`     | publish to drive: `Twist.drive(speed, turn)` in m/s and rad/s      |
+| `scan`     | `LaserScan` | the lidar, 10 times per second: 180 distances all around, in m     |
+| `odom`     | `Odometry`  | where the wheels say the robot is (it drifts, as on a real robot)  |
+| `sim/pose` | `Pose`      | where the robot really is (only in the simulator)                  |
+
+```console
+> kd node list
+NODE   PROGRAM         PUBLISHES              LISTENS TO                SERVICES
+avoid  nodes/avoid.py  /cmd_vel               /scan                     -
+sim    simulator       /scan /odom /sim/pose  /cmd_vel /cmd_vel/teleop  /sim/reset
+> kd topic echo scan --once
+--- /scan (LaserScan from sim)
+angle_min: -3.141592653589793
+angle_max: 3.106686068549907
+range_min: 0.05
+range_max: 6.0
+ranges: [2.6221628560894583, 2.7009363437845053, 2.761111105310128, 2.78538368535574, 2.669610607670213, 2.565993512103887, 2.473193582963966, 2.4076677472872885, 2.340659663093181, 2.2596438273044677, ... (180 items)]
+```
+
+Angles are in radians: 0 is straight ahead, positive angles are to the left.
+Make the robot faster, then put it back at its start:
+
+```console
+> kd param set avoid.speed 0.5
+avoid.speed: 0.3 → 0.5
+(changed while the robot runs: robot.yaml is not modified)
+> kd service call sim/reset
+Called /sim/reset: done (`sim` answered Empty).
+> kd topic echo sim/pose --once
+--- /sim/pose (Pose from sim)
+position:
+  x: 1.0
+  y: 1.0
+  z: 0.0
+orientation:
+  x: 0.0
+  y: 0.0
+  z: 0.6000000000000001
+```
+
+(`orientation.z` is the heading, the *yaw*, in radians.)
+
+### Make it smarter
+
+`nodes/avoid.py` always turns left when something is in front. Make it turn
+toward the side with more room:
+
+```python
+@node.subscribe("scan")
+def on_scan(scan: LaserScan) -> None:
+    front = min(scan.ranges_between(-0.5, 0.5))
+    if front < node.params["safe_distance"]:
+        # Turn toward the side with more room: left is positive.
+        left = min(scan.ranges_between(0.5, 1.5))
+        right = min(scan.ranges_between(-1.5, -0.5))
+        turn = 1.0 if left > right else -1.0
+        cmd.publish(Twist.drive(0.0, turn))
+    else:
+        cmd.publish(Twist.drive(node.params["speed"], 0.0))
+```
+
+Restart the robot and watch it turn both ways. When the robot hits
+something, the simulator says so in the logs:
+
+```text
+[sim  ] bump! the robot hit an obstacle at (2.69, 2.35)
+```
+
+Try `kd param set avoid.safe_distance 0.3` and keep an eye on the Logs tab.
+
+### Change the world
+
+The world is `worlds/room.yaml`, in meters: move the boxes, add cylinders and
+walls, then restart. In `robot.yaml`, `world: worlds/maze.yaml` loads a world
+drawn as an image (`worlds/maze.png`, dark pixels are obstacles): draw your
+own with any paint program.
+
+> **Ideas**: slow down when an obstacle gets close; follow a wall; compare
+> `odom` with `sim/pose` to see the drift of the wheels; write a node that
+> drives the robot back to its start.
+
+## 8. Several computers
+
+A robot often runs on one computer (a Raspberry Pi on the robot) and is
+watched from another (your PC). Start it with `--network`, or add
+`network: true` to `robot.yaml`:
+
+```console
+> kd run --network
+kodora 0.0.1 · robot `rover` · 1 node(s) + simulator · router 127.0.0.1:7447
+network: anyone on the local network can see and control this robot (address 192.168.1.20)
+         from another computer: `kd robots`, `kd view --robot rover`, or `--robot 192.168.1.20`
+```
+
+On Windows, the firewall may ask whether to allow Kodora: allow it on
+private networks.
+
+On the other computer, Kodora must be installed, but the project is not
+needed:
+
+```console
+> kd robots
+ROBOT  ADDRESS       VERSION       NODES                  COMPUTER
+rover  192.168.1.20  kodora 0.0.1  1 node(s) + simulator  raspberrypi
+> kd node list --robot rover
+NODE   PROGRAM         PUBLISHES              LISTENS TO                SERVICES
+avoid  nodes/avoid.py  /cmd_vel               /scan                     -
+sim    simulator       /scan /odom /sim/pose  /cmd_vel /cmd_vel/teleop  /sim/reset
+> kd view --robot rover
+```
+
+`--robot` works with every command that looks at a running robot: `kd topic
+echo scan --robot rover`, `kd param set avoid.speed 0.4 --robot rover`, and
+so on.
+
+- Anyone on the network can see and control the robot: use `--network` on
+  networks you trust.
+- If `kd robots` finds nothing (some school Wi-Fi networks block discovery),
+  use the address that `kd run --network` prints: `--robot 192.168.1.20`.
+- Two robots on the same network stay separate: choose one by its name.
+
+## 9. Cheat sheet
+
+### Python
+
+| Code | What it does |
+|---|---|
+| `node = Node("name")` | create the node (same name as in `robot.yaml`) |
+| `pub = node.publisher("topic", Type)` | publish `Type` messages on a topic... |
+| `pub.publish(Type(...))` | ...one at a time |
+| `@node.subscribe("topic")` | call the function with each message; the type comes from its annotation |
+| `@node.every(seconds=0.5)` | call the function regularly |
+| `node.param("name", default)` | declare a parameter (`robot.yaml` wins over the default) |
+| `node.params["name"]` | its current value |
+| `@node.on_param("name")` | call the function with the new value when it changes |
+| `@node.service("name")` | answer a service; request and answer types come from the annotations |
+| `node.call("name", request, returns=Type)` | call a service of another node |
+| `node.spin()` | run until the robot stops (last line of the node) |
+| `@msg class Name: field: type` | a message: `bool`, `int`, `float`, `str`, `bytes`, `list[...]`, other messages |
+| `from kodora.msgs import Twist, LaserScan, Odometry, Pose, Empty` | the standard messages |
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `kd new NAME [--template mobile-robot]` | create a project |
+| `kd run [--headless] [--network]` | start the robot (Ctrl+C to stop) |
+| `kd doctor` | check the setup; while the robot runs, also its nodes and problems |
+| `kd node list` | the nodes, with what they publish, listen to and offer |
+| `kd topic list` | the topics, with their type, rate and nodes |
+| `kd topic echo TOPIC [--once]` | print the messages of a topic |
+| `kd topic hz TOPIC` | measure its rate |
+| `kd topic pub TOPIC "{...}"` | publish messages (10 per second, or `--once`) |
+| `kd param list` / `get NODE.PARAM` / `set NODE.PARAM VALUE` | see and change the parameters |
+| `kd service list` / `call NAME ["{...}"]` | see and call the services |
+| `kd view` | open the window of the robot |
+| `kd robots` | the robots of the local network |
+| `--robot NAME` or `--robot ADDRESS` | look at a robot of the network |
+
+Every error has a code (`KD0401`, `KD1101`…) and a `fix:` line that says what
+to do.

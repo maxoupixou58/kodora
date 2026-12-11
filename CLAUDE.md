@@ -46,6 +46,8 @@ python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py:
                      (msgs.py), exceptions (_errors.py)
 tests/python         pytest: API tests, and end to end `kd new`, `kd run`, the
                      commands, the window (screenshots) and the network
+docs/tutorial.md     Step-by-step tutorial; its outputs come from real runs:
+                     update it when a command, an output or the API changes
 ```
 
 Key decisions:

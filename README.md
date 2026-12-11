@@ -33,6 +33,10 @@ A window opens: the robot drives around and turns away from obstacles.
 
 ![The simulator window: the robot, its path and its lidar rays in a room with boxes and cylinders](docs/images/first-robot.png)
 
+Then follow the **[tutorial](docs/tutorial.md)**, step by step: your own
+nodes, parameters and services, what to do when nodes do not talk to each
+other, the simulated robot, and several computers.
+
 ### Try it today (before the first release)
 
 Kodora is not on PyPI yet. Every commit on `main` builds ready-to-install
