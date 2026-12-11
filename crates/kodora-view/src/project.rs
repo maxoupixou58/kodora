@@ -58,12 +58,15 @@ pub struct ProjectScreen {
 
 enum Mode {
     /// `kd run` was started elsewhere: the window only talks to it.
-    Attached { link: Link },
+    /// (Boxed, like `run` below, so that both cases take little room.)
+    Attached { link: Box<Link> },
     /// The app starts and stops `kd run`.
     Owned {
         launcher: Launcher,
         output: Arc<Output>,
-        run: Option<Running>,
+        /// Boxed: a running `kd run` takes much more room than the rest (a
+        /// `Box` keeps it elsewhere in memory, behind a pointer).
+        run: Option<Box<Running>>,
     },
 }
 
@@ -93,7 +96,9 @@ impl ProjectScreen {
         Self {
             root,
             name,
-            mode: Mode::Attached { link },
+            mode: Mode::Attached {
+                link: Box::new(link),
+            },
             view: RobotView::default(),
             files,
             world: None,
@@ -178,7 +183,7 @@ impl ProjectScreen {
     /// The connection to the running robot.
     fn link(&self) -> Option<&Link> {
         match &self.mode {
-            Mode::Attached { link } => Some(link),
+            Mode::Attached { link } => Some(&**link),
             Mode::Owned { run, .. } => run.as_ref().and_then(|run| run.link.as_ref()),
         }
     }
@@ -202,11 +207,11 @@ impl ProjectScreen {
         self.problem = None;
         match Runner::start(launcher, &root, output) {
             Ok(runner) => {
-                *run = Some(Running {
+                *run = Some(Box::new(Running {
                     runner,
                     link: None,
                     stopping_since: None,
-                });
+                }));
                 self.files = Some(FileWatch::new(&root));
             }
             Err(err) => {
@@ -344,7 +349,7 @@ impl ProjectScreen {
         // are distinct.
         let (link, logs): (Option<&mut Link>, Option<&dyn LogSource>) = match &mut self.mode {
             // The window of `kd run` reads what `kd run` publishes.
-            Mode::Attached { link } => (Some(link), None),
+            Mode::Attached { link } => (Some(&mut **link), None),
             Mode::Owned { run, output, .. } => (
                 run.as_mut().and_then(|run| run.link.as_mut()),
                 Some(&**output),
