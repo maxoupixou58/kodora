@@ -91,8 +91,8 @@ tests on a Windows PC and on two computers remain.
 - Several computers on the same network: `kd run --network`, `kd robots`,
   `--robot NAME|ADDRESS`. Robots on the same network stay separate.
 
-Moved out: QoS negotiation to v0.4 (it matters with ROS 2); running the nodes
-of a PC on a robot of the network (`kd run --join`) to v0.6, with real
+Moved out: QoS negotiation to v0.6 (it matters with ROS 2); running the nodes
+of a PC on a robot of the network (`kd run --join`) to v0.7, with real
 hardware; an access key for robots visible on the network to "Later".
 
 **Done when**: every common "why don't my nodes talk?" situation produces an
@@ -100,57 +100,209 @@ explicit message, and the debug window shows the whole running system.
 
 ---
 
-## v0.4 — ROS 2 interoperability
+## v0.4 — "Kodora without a terminal" (the interface)
+
+**Status: in progress**: the foundations and the app (home screen, project
+window, Start/Stop/Restart) are built; the installer, the Code tab, the
+ready-made nodes with the editable graph, and the docs remain.
+
+Today a student types commands and edits `robot.yaml`, worlds and Python
+files in a separate editor. v0.4 removes the terminal from that path.
+`robot.yaml`, worlds and Python files stay the reference: the window reads
+and writes them (keeping comments), and the CLI stays for those who prefer
+it.
+
+- Home screen: a new project from a gallery of templates, open a project,
+  recent projects (`kd app`, and a Start menu shortcut on Windows).
+- Project window: ▶ Start, ■ Stop, ↻ Restart; after a change, a banner offers
+  to restart the robot.
+- Windows installer (`.exe`, per user, no administrator rights): bundles uv
+  and the Kodora wheel, adds `kd` to the PATH and a Start menu shortcut.
+  Unsigned until the public release.
+- Code tab: the project's files with Python and YAML highlighting, line
+  numbers, Ctrl+S, syntax errors shown at their line, a click on a traceback
+  in Logs opens the file at that line.
+- Ready-made nodes provided by Kodora (`use: avoid` in `robot.yaml`):
+  `avoid`, `wall_follower`, `go_to`, `patrol`, `wander`, `safety_stop`, and
+  "Copy into my project". Their catalogue is designed as the seed of the v0.5
+  parts library: a part will bring its nodes the same way.
+- Editable graph: add a ready-made node or a new Python node, delete one,
+  wire an output to an input (written as a `topics:` rename in
+  `robot.yaml`), save parameters to `robot.yaml`. The graph is shown while the
+  robot is stopped (`kd scan` reads a Python node's topics).
+
+Moved out: the world editor to v0.5, where it is built in 3D with the robot
+builder; ROS 2 to v0.6; block programming (Blockly) to "Later".
+
+**Done when**: a student, without opening a terminal, installs Kodora with
+the installer, creates the mobile robot, adds a ready-made node and wires it,
+changes a node's code, starts the robot and debugs it.
+
+---
+
+## v0.5 — "Build your robot" (parts library and 3D builder)
+
+**Goal**: a student builds their robot from real parts with industry
+references, in a simplified 3D digital twin made of coloured blocks, then
+codes it. **Choosing the hardware gives the software**: each part brings its
+simulated model, its topics and its nodes. See VISION.md §4.
+
+What the student does:
+
+1. Picks a chassis: a real kit, or their own made of plates, standoffs and
+   brackets of adjustable size.
+2. Browses the library by category (Sensors › Distance › Lidar › RPLIDAR A1),
+   or searches it. Each part has a card: its shape, its key specifications
+   (with units and sources) and an indicative price.
+3. Places the parts on the chassis in a 3D view (move, rotate, snap to
+   mounting points).
+4. Connects each part to a port of a board, in a list (USB, I²C, UART, PWM,
+   GPIO). Kodora checks the assembly and explains each problem in a warning:
+   voltage and logic levels, free pins, I²C address conflicts, total current,
+   the voltage drop of a motor driver, battery life. The robot still runs.
+5. Starts the robot: the simulator builds it from its parts (real top speed,
+   lidar range, rate and noise, sensor positions, size and mass). The graph
+   already shows the topics and nodes of every part.
+6. Codes it. An optional `main.py` gets a `robot` object with one handle per
+   part: `robot.lidar.closest()`, `robot.base.drive(0.2, 0)`,
+   `robot.turret.angle = 45`. `main` is a normal node: messages go directly
+   from node to node, nothing is relayed through it. More nodes can be added
+   and wired as in v0.4.
+7. Exports the shopping list: parts, quantities and indicative prices (CSV).
+
+```yaml
+# robot.yaml (sketch, the exact format is decided when v0.5 is planned)
+parts:
+  chassis: { part: chassis-2wd-acrylic }
+  pi:      { part: raspberry-pi-4b, at: [0.00, 0.00, 0.04] }
+  lidar:   { part: rplidar-a1, at: [0.05, 0.00, 0.10], port: pi.usb1 }
+  driver:  { part: l298n, port: pi.gpio }
+  base:    { part: diff-drive, motors: tt-motor-1-48, driver: driver }
+nodes:
+  main: { run: main.py }
+```
+
+Scope:
+
+- A `parts:` section in `robot.yaml`. Parts and nodes live side by side: a
+  part brings nodes, the student adds their own.
+- The parts library: one YAML file per part in the Kodora repository,
+  shipped with Kodora. The CI checks every file: each value has a unit and a
+  source (a datasheet link), unknown values are marked "estimated", shapes and
+  ports are valid. A project's own parts go in its `parts/` folder ("Duplicate
+  and edit" from the library).
+- Robots: two wheels and a caster (differential drive), four driven wheels
+  (skid steer, with slip in turns), servos (a gripper, a sensor turret).
+- A 3D view of coloured blocks in the window: boxes, cylinders, flat shading,
+  an orbit camera, picking. A small renderer of our own, no game engine. The
+  same editor places obstacles in the world (the world editor moved from
+  v0.4).
+- The simulation stays 2D (a flat floor, a lidar in a plane); the robot and
+  the world are shown in 3D. A turret turns its sensor; a gripper picks up a
+  light object between its jaws (a simple rule, not physics).
+- Assembly checks are warnings with codes (a new KD12xx range); they never
+  stop the robot.
+- The mobile robot template becomes a robot built from real parts, so the
+  first five minutes need no building.
+- I/O boards (Arduino, ESP32) take part in the assembly and its checks; nodes
+  run on the computer (VISION.md §8: no nodes on microcontrollers).
+
+First library (draft, about 30 of the parts students buy most):
+
+| Category | Parts |
+|---|---|
+| Computer boards | Raspberry Pi 4 Model B, Raspberry Pi 5 |
+| I/O boards | Arduino Uno R3, ESP32 DevKitC |
+| Distance | HC-SR04 ultrasonic, VL53L0X time of flight, Sharp GP2Y0A21YK0F infrared |
+| Lidar | Slamtec RPLIDAR A1, LDRobot LD19 |
+| Motion | MPU-6050 IMU, BNO055 IMU |
+| Ground and contact | Pololu QTR-8A line sensor array, microswitch bumper |
+| Camera | Raspberry Pi Camera Module 3 (an image rendered from the 3D view, if time allows) |
+| Motors | TT gear motor 1:48, N20 gear motor with encoder, JGA25-370 gear motor with encoder |
+| Servos | SG90, MG996R |
+| Drivers | L298N, TB6612FNG, PCA9685 (servos) |
+| Power | 4×AA holder, 2×18650 holder, 2S LiPo 2200 mAh, LM2596 step-down converter |
+| Mechanics | 2WD acrylic chassis kit, 4WD chassis kit, 65 mm wheel, ball caster |
+
+First step of the milestone: a prototype of the 3D view, to measure its cost
+before the rest is planned in detail.
+
+**Done when**: a student builds the template's two-wheel robot from parts
+(kit, motors, driver, lidar, Raspberry Pi, battery), gets an explained
+warning for a wrong assembly, codes it in `main.py` with `robot.lidar` and
+`robot.base`, and the simulated robot behaves like its parts (top speed,
+lidar range and rate), all without a terminal.
+
+---
+
+## v0.6 — ROS 2 interoperability
 
 - Exchange topics and services with ROS 2 nodes (Humble, Jazzy, Kilted).
 - Mapping between Kodora messages and standard ROS 2 types
   (`geometry_msgs`, `sensor_msgs`, `nav_msgs`).
 - Decide between a bridge and wire compatibility with `rmw_zenoh` (see
-  VISION.md §6).
-- Example: a Kodora robot in the 2D simulator driven by ROS 2 Nav2 (running
-  in Docker or WSL2).
+  VISION.md §7).
+- Example: a Kodora robot in the simulator driven by ROS 2 Nav2 (running in
+  Docker or WSL2).
 - QoS: map Kodora's behavior to ROS 2 QoS profiles, with explicit warnings
   when settings conflict (moved from v0.3).
+
+Research notes (December 2026):
+
+- `rmw_zenoh` is Tier 1 since Kilted. Its maintainers promise wire
+  compatibility from Kilted on; Jazzy had a breaking change; Humble is not
+  tested by the maintainers.
+- Keys: `<domain>/<full name>/<DDS type>/RIHS01_<hash>`, for example
+  `0/chatter/std_msgs::msg::dds_::String_/RIHS01_…`. Services use the same
+  form, as queryables.
+- Presence: `@ros2_lv/<domain>/<zid>/<node>/<entity>/<NN|MP|MS|SS|SC>/<enclave>/<namespace>/<node>/<topic>/<type>/<hash>/<qos>`.
+- Attachment of every message: sequence number (8 bytes), timestamp
+  (8 bytes), then the 16-byte GID preceded by its length (1 byte).
+- A router is required: `rmw_zenohd`, on port **7447**, the same as
+  `kd run --network`: a conflict to solve. Sessions are in peer mode.
+- Kodora's standard messages differ from ROS: `Pose` uses roll, pitch, yaw
+  instead of a quaternion; `LaserScan` has no header. Types need a mapping,
+  even with wire compatibility.
+- Zenoh version: Kilted cites 1.0.4, Kodora uses 1.10. Compatibility between
+  1.x versions is to be checked.
 
 **Done when**: the Nav2 example works from a Kodora project, documented step
 by step.
 
 ---
 
-## v0.5 — Visual programming
-
-- Node editor in the debug window (in the spirit of Blender's node editor):
-  create, connect and configure nodes; edits `robot.yaml`.
-- Block programming inside a node (in the spirit of Scratch, based on
-  Blockly), generating readable Python.
-- Round trip: generated code can be opened and edited as Python.
-
-**Done when**: a beginner builds an obstacle-avoiding robot without writing
-any code, then opens the generated Python and understands it.
-
----
-
-## v0.6 — Real hardware
+## v0.7 — Real hardware
 
 - Linux ARM (Raspberry Pi) wheels and installer.
-- Hardware nodes: motors (PWM/serial), a common USB lidar, IMU, camera.
-- Same project runs in simulation or on the robot: `kodora run --target sim`
-  / `--target robot`.
-- Coordinate frames and transforms (a simple, explicit alternative to TF).
+- Drivers for the parts of the library: motors (PWM, serial), the common USB
+  lidars, IMUs, a camera. The same `robot.yaml` (its `parts:`) runs in
+  simulation or on the robot: `kodora run --target sim` / `--target robot`.
+- Coordinate frames and transforms (a simple, explicit alternative to TF),
+  taken from the parts' positions.
 - Run nodes of a PC on a robot of the network (`kd run --join rover`), for
   heavy computations (moved from v0.3).
 
-**Done when**: the v0.2 obstacle-avoidance node runs unchanged on a real
-Raspberry Pi robot.
+**Done when**: the robot built in v0.5 runs unchanged on a real Raspberry Pi
+robot made of the same parts.
 
 ---
 
-## Later (unordered, re-evaluated after v0.6)
+## Later (unordered, re-evaluated after v0.7)
 
+- Block programming inside a node (in the spirit of Scratch, based on
+  Blockly), generating readable Python that can be opened and edited (moved
+  from v0.5; the node editor itself is in v0.4).
+- More robots in the builder: mecanum and omni wheels, arms.
+- Electrical problems visible in the simulation (a battery that runs down, a
+  board that resets), beyond the v0.5 warnings.
+- Wire-by-wire wiring diagrams of an assembly.
+- A separate, community-maintained parts repository, updated without a new
+  Kodora release.
 - macOS support in CI and installers.
 - Recording and replay (bag-like), with playback in the debug window.
 - An access key for robots visible on the network (`kd run --network`).
-- Bridge to a 3D simulator (Gazebo, Webots or MuJoCo).
+- Bridge to a 3D simulator (Gazebo, Webots or MuJoCo), for arms, drones and
+  uneven ground.
 - Node lifecycle (managed start/stop), for teams that need it.
 - Rust user API polished and documented, including messages as Rust
   structs.

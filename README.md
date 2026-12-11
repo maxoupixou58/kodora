@@ -7,9 +7,9 @@ step, no workspace to source.
 
 > **Status: pre-alpha (v0.4 in progress).** The app, Python nodes,
 > publish/subscribe, the 2D simulator and the debugging tools work. Coming
-> in v0.4: a Windows installer, a code editor in the app, ready-made nodes
-> and a world editor. Then ROS 2: see the [roadmap](ROADMAP.md) and the
-> [vision](VISION.md).
+> in v0.4: a Windows installer, a code editor in the app and ready-made
+> nodes. Then v0.5: build your robot from real parts in a 3D view. See the
+> [roadmap](ROADMAP.md) and the [vision](VISION.md).
 
 ## Install
 
