@@ -198,14 +198,23 @@ begin
   SetEnvironmentVariable('PATH', GetEnv('PATH') + ';' + BinDir);
 end;
 
+procedure RegisterInUse(const Filename: String);
+begin
+#if Ver < EncodeVer(7, 0, 0)
+  RegisterExtraCloseApplicationsResource(False, ExpandConstant(Filename));
+#else
+  RegisterExtraCloseApplicationsResource(ExpandConstant(Filename));
+#endif
+end;
+
 { Programs of a previous installation that would keep their files in use. }
 procedure RegisterExtraCloseApplicationsResources;
 begin
-  RegisterExtraCloseApplicationsResource(ExpandConstant('{app}\bin\kodora-app.exe'));
-  RegisterExtraCloseApplicationsResource(ExpandConstant('{app}\bin\kd.exe'));
-  RegisterExtraCloseApplicationsResource(ExpandConstant('{app}\bin\kodora.exe'));
-  RegisterExtraCloseApplicationsResource(ExpandConstant('{app}\tools\kodora\Scripts\python.exe'));
-  RegisterExtraCloseApplicationsResource(ExpandConstant('{app}\tools\kodora\Scripts\pythonw.exe'));
+  RegisterInUse('{app}\bin\kodora-app.exe');
+  RegisterInUse('{app}\bin\kd.exe');
+  RegisterInUse('{app}\bin\kodora.exe');
+  RegisterInUse('{app}\tools\kodora\Scripts\python.exe');
+  RegisterInUse('{app}\tools\kodora\Scripts\pythonw.exe');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
