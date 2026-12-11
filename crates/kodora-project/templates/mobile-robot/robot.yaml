@@ -1,5 +1,5 @@
 # Your robot: a simulated mobile robot and the nodes that drive it.
-# Start it with ▶ Start in the Kodora app (or `kd run` in a terminal).
+# Start it with the Start button of the Kodora app (or `kd run` in a terminal).
 name: {{name}}
 simulator:
   world: worlds/room.yaml   # or worlds/maze.yaml, a world drawn as an image

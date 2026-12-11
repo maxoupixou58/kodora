@@ -309,6 +309,22 @@ mod tests {
     }
 
     #[test]
+    fn robot_yaml_and_readme_are_plain_ascii() {
+        // Students' scripts open robot.yaml without saying its encoding:
+        // on Windows, Python then uses the local one (often cp1252), which
+        // fails on characters such as ▶.
+        for template in Template::ALL {
+            for (path, content) in template.files() {
+                if let Text(text) = content
+                    && (path.ends_with(".yaml") && !path.contains('/') || *path == "README.md")
+                {
+                    assert!(text.is_ascii(), "{path} of {template:?} is not ASCII");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_template_is_described() {
         for template in Template::ALL {
             assert!(!template.title().is_empty());
