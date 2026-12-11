@@ -26,6 +26,10 @@ classifiers = [
 kodora = "kodora._cli:main"
 kd = "kodora._cli:main"
 
+# The app, without a console window on Windows (the Start menu shortcut).
+[project.gui-scripts]
+kodora-app = "kodora._cli:app"
+
 [project.urls]
 Repository = "https://github.com/maxoupixou58/kodora"
 

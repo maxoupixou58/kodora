@@ -32,28 +32,34 @@ crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
 crates/kodora-project Robot projects, shared by the CLI and the window:
                      config.rs (robot.yaml), new.rs (+ templates/), edit.rs
                      (changes to robot.yaml that keep its comments),
-                     recent.rs + places.rs (recent projects, settings and
-                     Documents folders), children.rs (processes that end
-                     with their parent, no console window), error.rs
-                     (errors with a code and a fix)
-crates/kodora-view   The window (egui/eframe), in tabs: app.rs (tabs, keyboard),
-                     link.rs (connection), robot.rs, graph_tab.rs + layout.rs
-                     + panel.rs (a node's parameters and services),
-                     topics_tab.rs + watch.rs (rates), logs_tab.rs
+                     running.rs (.kodora/run.json: the robot running in a
+                     project), recent.rs + places.rs (recent projects,
+                     settings and Documents folders), children.rs (processes
+                     that end with their parent, no console window),
+                     error.rs (errors with a code and a fix)
+crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
+                     screenshots), home.rs (new project, open, recent ones),
+                     project.rs (Start/Stop/Restart bar, changed files),
+                     runner.rs (`kd run` started by the app, its output),
+                     view.rs (the tabs, keyboard), link.rs (connection),
+                     robot.rs, graph_tab.rs + layout.rs + panel.rs (a node's
+                     parameters and services), topics_tab.rs + watch.rs
+                     (rates), logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
-                     sim_node.rs (simulator thread of `kd run`), view.rs
-                     (`kd view`), live.rs (finding the running robot,
-                     `--robot`), control.rs (`kd stop`, `kd restart`),
-                     nodes.rs, topic.rs, service.rs, param.rs,
-                     robots.rs (the `kd` commands of the same names),
-                     diagnose.rs, doctor.rs
+                     sim_node.rs (simulator thread of `kd run`), app.rs
+                     (`kd app`), view.rs (`kd view`), live.rs (finding the
+                     running robot, `--robot`), control.rs (`kd stop`,
+                     `kd restart`), nodes.rs, topic.rs, service.rs,
+                     param.rs, robots.rs (the `kd` commands of the same
+                     names), diagnose.rs, doctor.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
 python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py:
                      topics, timers, services, parameters), standard messages
                      (msgs.py), exceptions (_errors.py)
 tests/python         pytest: API tests, and end to end `kd new`, `kd run`, the
-                     commands, the window (screenshots) and the network
+                     commands, the window and the app (screenshots), and the
+                     network
 docs/tutorial.md     Step-by-step tutorial; its outputs come from real runs:
                      update it when a command, an output or the API changes
 ```
@@ -105,6 +111,13 @@ Key decisions:
   (requests to `kd run`), `kd/@shutdown` (nodes must end). Descriptions in
   JSON tolerate unknown and missing fields, so tools and nodes of different
   versions get along.
+- The app (`kd app`, and `kodora-app`, a Python gui-script: no console on
+  Windows) never runs nodes itself: ▶ Start runs `python -m kodora run
+  --headless` with the Python where Kodora is installed (`KODORA_PYTHON`,
+  set by the package), finds its router in `.kodora/run.json` (matched by
+  `KODORA_RUN_ID`) and shows its output in the Logs tab. ■ Stop and
+  ↻ Restart are the requests of `kd stop` and `kd restart`, so the window
+  of `kd run` has the same buttons. Closing the app stops its robot.
 - Tools (CLI commands, the window) connect as hidden nodes: names starting
   with `_` (`_run`, `_view`, `_kd_<command>_<pid>`) are left out of lists
   unless `--all`.

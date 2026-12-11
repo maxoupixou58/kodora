@@ -36,8 +36,10 @@ pub struct RobotTab {
 }
 
 impl RobotTab {
-    pub fn show(&mut self, ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest) {
-        egui::Panel::top("robot_status").show(ui, |ui| status_bar(ui, latest));
+    /// Shows the world of `sim`, and the robot as `latest` says. `running`:
+    /// the robot runs (else, the world of robot.yaml is shown).
+    pub fn show(&mut self, ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest, running: bool) {
+        egui::Panel::top("robot_status").show(ui, |ui| status_bar(ui, latest, running));
         // Below the world, so that it never hides any of it.
         egui::Panel::bottom("robot_legend").show(ui, |ui| self.footer(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.scene(ui, sim, latest));
@@ -146,13 +148,15 @@ impl RobotTab {
     }
 }
 
-fn status_bar(ui: &mut egui::Ui, latest: &Latest) {
+fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool) {
     ui.horizontal(|ui| {
         let connected = latest
             .last_message
             .is_some_and(|time| time.elapsed() < STALE_AFTER);
         if connected {
             ui.colored_label(GOOD, "● connected");
+        } else if !running {
+            ui.colored_label(MUTED, "○ the robot is not running");
         } else {
             ui.colored_label(MUTED, "○ waiting for the simulator…");
         }
@@ -173,10 +177,12 @@ fn status_bar(ui: &mut egui::Ui, latest: &Latest) {
             ));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.colored_label(
-                MUTED,
-                "drive: arrows / WASD / ZQSD   zoom: wheel   move: drag   reset: double-click",
-            );
+            let view = "zoom: wheel   move: drag   reset: double-click";
+            if running {
+                ui.colored_label(MUTED, format!("drive: arrows / WASD / ZQSD   {view}"));
+            } else {
+                ui.colored_label(MUTED, view);
+            }
         });
     });
 }

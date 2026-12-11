@@ -7,6 +7,25 @@ use kodora_core::log::{Level, LogFeed, LogLine};
 
 use crate::style::{ERROR, MUTED, WARNING};
 
+/// Where the Logs tab reads its lines: what `kd run` publishes
+/// ([`LogFeed`]), or the output of the `kd run` the app started.
+pub trait LogSource {
+    /// Changes every time a line is added.
+    fn changes(&self) -> u64;
+    /// The lines, oldest first.
+    fn lines(&self) -> Vec<LogLine>;
+}
+
+impl LogSource for LogFeed {
+    fn changes(&self) -> u64 {
+        LogFeed::changes(self)
+    }
+
+    fn lines(&self) -> Vec<LogLine> {
+        LogFeed::lines(self)
+    }
+}
+
 /// Which lines are shown.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LogFilter {
@@ -42,15 +61,15 @@ impl LogFilter {
 pub struct LogsTab {
     filter: LogFilter,
     lines: Vec<LogLine>,
-    /// [`LogFeed::changes`] when `lines` was copied.
+    /// [`LogSource::changes`] when `lines` was copied.
     copied_at: Option<u64>,
 }
 
 impl LogsTab {
-    pub fn show(&mut self, ui: &mut egui::Ui, feed: &LogFeed) {
-        let changes = feed.changes();
+    pub fn show(&mut self, ui: &mut egui::Ui, source: &dyn LogSource) {
+        let changes = source.changes();
         if self.copied_at != Some(changes) {
-            self.lines = feed.lines();
+            self.lines = source.lines();
             self.copied_at = Some(changes);
         }
         let count = self.filter.apply(&self.lines).len();

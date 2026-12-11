@@ -42,13 +42,16 @@ use kodora_core::{Node, Offer, Router};
 use crate::diagnose::{self, Warning};
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
-use crate::live;
 use crate::sim_node::{self, SimNode};
 use kodora_project::children;
 use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
+use kodora_project::running;
 
 /// How long nodes get to stop by themselves before being killed.
 const GRACE_PERIOD: Duration = Duration::from_secs(3);
+
+/// How often the nodes are asked again to end, during [`GRACE_PERIOD`].
+const ASK_AGAIN: Duration = Duration::from_millis(500);
 
 /// Label of the window's lines in the output of `kd run`.
 const WINDOW_LABEL: &str = "view";
@@ -156,7 +159,10 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
         simulator,
         nodes: start_nodes(&robot, &python, &endpoint, &mut prefixes, &log)?,
     };
-    anstream::println!("Press Ctrl+C to stop.");
+    // The app, which runs `kd run` for its buttons, has no Ctrl+C to press.
+    if std::env::var_os(running::RUN_ID_ENV).is_none() {
+        anstream::println!("Press Ctrl+C to stop.");
+    }
 
     let control = Control {
         // The time limit counts from now, not from before `uv sync`.
@@ -243,13 +249,15 @@ fn robot_info(robot: &Robot) -> RobotInfo {
     }
 }
 
-fn write_run_file(robot: &Robot, endpoint: &str) -> Option<live::RunFile> {
-    live::write_run_file(
+fn write_run_file(robot: &Robot, endpoint: &str) -> Option<running::RunFile> {
+    running::write(
         &robot.root,
-        &live::RunInfo {
+        &running::RunInfo {
             endpoint: endpoint.to_owned(),
             pid: std::process::id(),
             robot: robot.name.clone(),
+            // The app recognizes the `kd run` it started.
+            id: std::env::var(running::RUN_ID_ENV).ok(),
         },
     )
 }
@@ -449,6 +457,12 @@ impl Control<'_> {
         };
         anstream::println!("{text}");
         publish(&self.log, RUN_LABEL, text, Level::Info);
+        self.ask_nodes_to_end()
+    }
+
+    /// Asks the nodes to end (`kd/@shutdown`). Returns whether they could
+    /// be asked.
+    fn ask_nodes_to_end(&self) -> bool {
         self.run_node
             .is_some_and(|node| node.request_shutdown().is_ok())
     }
@@ -464,6 +478,8 @@ fn supervise(
     mut watcher: Option<&mut Watcher>,
 ) -> Ending {
     let mut stopping: Option<(Instant, Ending)> = None;
+    // When the nodes were last asked to end.
+    let mut asked: Option<Instant> = None;
     loop {
         // Look for Ctrl+C *before* looking at the nodes: they receive Ctrl+C
         // too and may already have quit, and they must then be reported as
@@ -487,7 +503,9 @@ fn supervise(
                 };
                 if let Some(ending) = ending {
                     let told = control.announce(&ending);
-                    if !told && presses == 0 {
+                    if told {
+                        asked = Some(Instant::now());
+                    } else if presses == 0 {
                         // Nobody told the nodes to stop: no need to wait.
                         for node in &mut started.nodes {
                             node.kill();
@@ -502,6 +520,14 @@ fn supervise(
                 *ending = Ending::Stop;
             }
             Some(_) => {}
+        }
+        // A node that was just starting may have missed the request (its
+        // listener was not known to the router yet): ask again.
+        if let Some(at) = asked
+            && at.elapsed() >= ASK_AGAIN
+            && control.ask_nodes_to_end()
+        {
+            asked = Some(Instant::now());
         }
         if let Some((since, _)) = &stopping
             && (since.elapsed() >= GRACE_PERIOD || presses > 1)

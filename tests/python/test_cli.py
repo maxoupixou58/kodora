@@ -109,13 +109,18 @@ def test_nodes_finish_their_work_when_the_robot_stops(tmp_path: Path) -> None:
 
 
 class Running:
-    """`kd run` in the background, its output read line by line."""
+    """`kd run` (or another `kd` command) in the background, its output read
+    line by line."""
 
-    def __init__(self, project: Path) -> None:
+    def __init__(
+        self, project: Path, args: list[str] | None = None, env: dict[str, str] | None = None
+    ) -> None:
+        if args is None:
+            args = ["run", "--python", sys.executable, "--headless", "--exit-after", "120"]
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "kodora", "run", "--python", sys.executable, "--headless"]
-            + ["--exit-after", "120"],
+            [sys.executable, "-m", "kodora", *args],
             cwd=project,
+            env={**os.environ, **env} if env else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

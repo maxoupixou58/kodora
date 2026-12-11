@@ -1,7 +1,15 @@
-//! The Kodora window: everything that runs, while it runs.
+//! The Kodora window and app.
 //!
+//! - **The app** ([`run_app`]): a home screen to create or open a project,
+//!   then the project, whose robot it starts, stops and restarts (it runs
+//!   `kd run` for it). No terminal needed.
+//! - **The window of `kd run`** ([`run`]): the same project window, for a
+//!   robot that `kd run` runs; `kd run` starts it in a separate process,
+//!   so a problem with the display never stops the robot.
+//!
+//! A project shows these tabs:
 //! - **Robot**: the simulated world, the robot and what its lidar sees; the
-//!   keyboard drives it. Shown only when a simulator runs.
+//!   keyboard drives it. Shown only with a simulator.
 //! - **Graph**: the nodes and the topics that connect them.
 //! - **Topics**: every topic with its type and rate, and the latest message
 //!   of the one selected.
@@ -9,47 +17,66 @@
 //!
 //! The window is a node of its own (`_view`). All it needs is the router's
 //! address: the nodes describe themselves, and the simulator sends its
-//! world. `kd run` starts it in a separate process, so a problem with the
-//! display never stops the robot.
+//! world.
 
 mod app;
 mod graph_tab;
+mod home;
 mod layout;
 mod link;
 mod logs_tab;
 mod panel;
+mod project;
 mod robot;
+mod runner;
 mod style;
 mod teleop;
 mod topics_tab;
 mod transform;
+mod view;
 mod watch;
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::time::Duration;
 
 use eframe::egui;
 
+pub use app::{Automation, Interrupted};
 pub use link::NAME;
+pub use runner::Launcher;
 
-/// What the window shows, and how it behaves.
+/// The window of a robot run by `kd run`.
 pub struct ViewOptions {
     /// Router endpoint, as in `KODORA_ENDPOINT`.
     pub endpoint: String,
     /// Robot (project) name, shown in the title bar.
     pub title: String,
+    /// The project folder, when the robot runs on this computer: the
+    /// window then says when its files change.
+    pub project: Option<PathBuf>,
     /// The tab to show first (by default the robot when a simulator runs,
     /// else the graph).
     pub tab: Option<Tab>,
     /// Open the panel of this node in the graph (tests and screenshots).
     pub node: Option<String>,
-    /// Close the window after this long (tests).
-    pub exit_after: Option<Duration>,
-    /// Save a PNG screenshot of the window here, then close it (tests and
-    /// documentation).
-    pub screenshot: Option<PathBuf>,
+    /// Closing after a while, screenshots (tests and documentation).
+    pub automation: Automation,
+}
+
+/// The app.
+pub struct AppOptions {
+    /// Open this project at once, instead of the home screen.
+    pub project: Option<PathBuf>,
+    /// Start its robot at once (tests and screenshots).
+    pub start: bool,
+    /// The tab to show first.
+    pub tab: Option<Tab>,
+    /// How the app starts `kd run`.
+    pub launcher: Launcher,
+    pub automation: Automation,
+    /// Closes the app when it returns true (Ctrl+C in a terminal).
+    pub interrupted: Option<Interrupted>,
 }
 
 /// A tab of the window.
@@ -92,12 +119,57 @@ pub enum ViewError {
     Window(String),
 }
 
-/// Opens the window and returns when it is closed.
+/// Opens the window of a robot run by `kd run`, and returns when it is
+/// closed.
 pub fn run(options: ViewOptions) -> Result<(), ViewError> {
-    let mut link = link::Link::connect(&options.endpoint).map_err(ViewError::Connect)?;
+    let link = link::Link::connect(&options.endpoint).map_err(ViewError::Connect)?;
+    let title = format!("Kodora — {}", options.title);
+    launch(&title, move |ctx| {
+        let mut link = link;
+        link.start(ctx.clone())?;
+        let mut project = project::ProjectScreen::attached(link, options.title, options.project);
+        if let Some(tab) = options.tab {
+            project.view_mut().choose(tab);
+        }
+        if let Some(node) = &options.node {
+            project.view_mut().select_node(node);
+        }
+        Ok(app::KodoraApp::attached(project, options.automation))
+    })
+}
+
+/// Opens the app, and returns when it is closed (the robot it runs stops
+/// first).
+pub fn run_app(options: AppOptions) -> Result<(), ViewError> {
+    launch("Kodora", move |_ctx| {
+        let project = options.project.map(|root| {
+            let mut project = project::ProjectScreen::owned(root, options.launcher.clone());
+            if let Some(tab) = options.tab {
+                project.view_mut().choose(tab);
+            }
+            if options.start {
+                project.start();
+            }
+            project
+        });
+        Ok(app::KodoraApp::app(
+            project,
+            options.launcher,
+            options.automation,
+            options.interrupted,
+        ))
+    })
+}
+
+/// Opens a window showing what `create` makes, and returns when it is
+/// closed.
+fn launch(
+    title: &str,
+    create: impl FnOnce(&egui::Context) -> std::io::Result<app::KodoraApp> + 'static,
+) -> Result<(), ViewError> {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Kodora — {}", options.title))
+            .with_title(title)
             .with_inner_size([960.0, 720.0])
             .with_min_inner_size([320.0, 240.0]),
         ..eframe::NativeOptions::default()
@@ -114,8 +186,8 @@ pub fn run(options: ViewOptions) -> Result<(), ViewError> {
             "Kodora",
             native,
             Box::new(|creation| {
-                link.start(creation.egui_ctx.clone())?;
-                Ok(Box::new(app::ViewerApp::new(options, link)))
+                let app = create(&creation.egui_ctx)?;
+                Ok(Box::new(app))
             }),
         )
     }));
@@ -125,6 +197,17 @@ pub fn run(options: ViewOptions) -> Result<(), ViewError> {
         // `*payload`: the message is inside the box, not the box itself.
         Err(payload) => Err(ViewError::Window(panic_message(&*payload))),
     }
+}
+
+/// Shows an error in a dialog box: for the app started without a terminal,
+/// where nothing printed can be seen.
+pub fn show_error(text: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Kodora")
+        .set_description(text)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 /// The text of a panic: `panic!` gives a `&str` or a `String`.

@@ -14,65 +14,10 @@ use std::time::Duration;
 use kodora_core::Node;
 use kodora_core::discovery::{self, FoundRobot, NETWORK_PORT};
 use kodora_core::names::did_you_mean;
-use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
 use kodora_project::config::FILE_NAME;
-
-/// Folder of the project where `kd run` keeps what it shares with the
-/// other commands. Not meant to be committed (see the template .gitignore).
-const RUN_DIR: &str = ".kodora";
-const RUN_FILE: &str = "run.json";
-
-/// What `kd run` shares about the robot it runs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RunInfo {
-    /// Router address, for example `127.0.0.1:52113`.
-    pub endpoint: String,
-    /// Process id of `kd run`.
-    pub pid: u32,
-    /// Robot name from robot.yaml.
-    pub robot: String,
-}
-
-fn run_file(root: &Path) -> PathBuf {
-    root.join(RUN_DIR).join(RUN_FILE)
-}
-
-/// Removes `.kodora/run.json` when dropped, if it is still ours.
-pub struct RunFile {
-    path: PathBuf,
-    pid: u32,
-}
-
-impl Drop for RunFile {
-    fn drop(&mut self) {
-        // Another `kd run` may have started in the same project since:
-        // its file must stay.
-        if read_run_file(&self.path).is_some_and(|info| info.pid == self.pid) {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Writes `.kodora/run.json` in the project `root`. Returns `None` if it
-/// cannot be written (read-only folder): the robot runs anyway, only the
-/// other commands will not find it.
-pub fn write_run_file(root: &Path, info: &RunInfo) -> Option<RunFile> {
-    let path = run_file(root);
-    std::fs::create_dir_all(path.parent()?).ok()?;
-    let text = serde_json::to_string_pretty(info).ok()?;
-    std::fs::write(&path, text).ok()?;
-    Some(RunFile {
-        path,
-        pid: info.pid,
-    })
-}
-
-fn read_run_file(path: &Path) -> Option<RunInfo> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
-}
+use kodora_project::running;
 
 /// The project folder containing `start`: the closest folder, going up,
 /// that holds a robot.yaml.
@@ -154,7 +99,7 @@ fn find_here(start: &Path) -> Result<Found, CliError> {
              network, add `--robot NAME` (`kd robots` lists them)"
         )));
     };
-    let Some(info) = read_run_file(&run_file(&root)) else {
+    let Some(info) = running::read(&root) else {
         return Err(not_running(format!(
             "no robot is running in {}",
             root.display()
@@ -330,30 +275,6 @@ pub fn connect_to(command: &str, robot: &Found) -> Result<Node, CliError> {
 mod tests {
     use super::*;
 
-    fn info(pid: u32) -> RunInfo {
-        RunInfo {
-            endpoint: "127.0.0.1:1".to_owned(),
-            pid,
-            robot: "rover".to_owned(),
-        }
-    }
-
-    #[test]
-    fn the_run_file_is_removed_by_its_owner_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = run_file(dir.path());
-
-        let first = write_run_file(dir.path(), &info(1)).unwrap();
-        assert_eq!(read_run_file(&path), Some(info(1)));
-        // A second `kd run` in the same project replaces the file...
-        let second = write_run_file(dir.path(), &info(2)).unwrap();
-        // ...and the first one, when it stops, leaves it alone.
-        drop(first);
-        assert_eq!(read_run_file(&path), Some(info(2)));
-        drop(second);
-        assert!(!path.exists());
-    }
-
     #[test]
     fn the_project_is_found_from_a_subfolder() {
         let dir = tempfile::tempdir().unwrap();
@@ -372,7 +293,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE_NAME), "name: rover\n").unwrap();
         // Nothing listens on port 1.
-        let _file = write_run_file(dir.path(), &info(1)).unwrap();
+        let info = running::RunInfo {
+            endpoint: "127.0.0.1:1".to_owned(),
+            pid: 1,
+            robot: "rover".to_owned(),
+            id: None,
+        };
+        let _file = running::write(dir.path(), &info).unwrap();
         if std::env::var_os(kodora_core::ENDPOINT_ENV).is_none() {
             let err = find(&Target::new(dir.path(), None)).unwrap_err();
             assert_eq!(err.code, "KD0709");

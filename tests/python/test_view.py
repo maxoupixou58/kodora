@@ -284,8 +284,9 @@ def test_the_graph_shows_problems(tmp_path: Path) -> None:
     robot = tmp_path / "hello"
     listener = robot / "nodes" / "listener.py"
     listener.write_text(listener.read_text().replace('"chatter"', '"chater"'))
-    # The window waits for the system to be quiet for 3 s before checking.
-    [shot] = screenshots(robot, [[]], seconds=5)
+    # The window waits for the system to be quiet for 3 s before checking
+    # (and the nodes start slowly on the Windows runners).
+    [shot] = screenshots(robot, [[]], seconds=8)
     _, _, colors = png_colors(shot)
     # The warning, its count in the tab bar, `/chater` and `listener`
     # outlined (a healthy robot has none: see the test above).

@@ -3,6 +3,7 @@
 //! The CLI lives in a library so it can be called both from the standalone
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
+pub mod app;
 pub mod control;
 pub mod diagnose;
 pub mod doctor;
@@ -57,6 +58,30 @@ impl From<TemplateArg> for new::Template {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Open the Kodora app: create, open and run robot projects without commands
+    App {
+        /// Open this project (its folder) instead of the home screen
+        path: Option<PathBuf>,
+        /// Start the robot at once (for tests).
+        #[arg(long, hide = true)]
+        start: bool,
+        /// Run the nodes with this Python interpreter (for tests).
+        #[arg(long, value_name = "PATH", hide = true)]
+        python: Option<PathBuf>,
+        /// The tab to show first (for tests and screenshots).
+        #[arg(long, hide = true, value_parser = view::TABS)]
+        tab: Option<String>,
+        /// Close the app after this many seconds (for tests).
+        #[arg(long, value_name = "SECONDS", hide = true)]
+        exit_after: Option<f64>,
+        /// Save a screenshot of the window to this PNG file, then close it.
+        #[arg(long, value_name = "PATH", hide = true)]
+        screenshot: Option<PathBuf>,
+        /// Show errors in a dialog box too (`kodora-app`, started without
+        /// a terminal).
+        #[arg(long, hide = true)]
+        error_dialog: bool,
+    },
     /// Create a new robot project
     New {
         /// Name (or path) of the project folder to create, e.g. `my_robot`
@@ -306,6 +331,23 @@ where
 
 fn execute(command: Command) -> Result<i32, CliError> {
     match command {
+        Command::App {
+            path,
+            start,
+            python,
+            tab,
+            exit_after,
+            screenshot,
+            error_dialog,
+        } => app::run(app::AppArgs {
+            path,
+            start,
+            python,
+            tab,
+            exit_after: exit_after.and_then(seconds),
+            screenshot,
+            error_dialog,
+        }),
         Command::New {
             path,
             template,

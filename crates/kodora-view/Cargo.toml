@@ -1,6 +1,6 @@
 [package]
 name = "kodora-view"
-description = "The Kodora window: the nodes, topics and logs of a running robot, and its simulator."
+description = "The Kodora app and window: projects, and the nodes, topics and logs of a running robot, and its simulator."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,9 +10,14 @@ repository.workspace = true
 [dependencies]
 kodora-core.workspace = true
 kodora-sim.workspace = true
+kodora-project.workspace = true
 eframe.workspace = true
 png.workspace = true
+rfd.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -41,32 +41,36 @@ pub fn run(
         None => Path::new("."),
     };
     let found = live::find(&live::Target::new(folder, robot.map(str::to_owned)))?;
-    // Only the title comes from robot.yaml (or from the robot of the
-    // network): the window gets everything else from the running nodes.
-    let title = match (robot, found.name) {
-        (Some(_), Some(name)) => name,
-        (_, name) => load_robot(path).map_or_else(
-            |_| name.unwrap_or_else(|| "robot".to_owned()),
-            |robot| robot.name,
-        ),
+    // The project, when the robot runs on this computer: the window then
+    // says when its files change. Only the title comes from robot.yaml (or
+    // from the robot of the network): the window gets everything else from
+    // the running nodes.
+    let local = robot.is_none().then(|| load_robot(path).ok()).flatten();
+    let title = match (&local, found.name) {
+        (Some(robot), _) => robot.name.clone(),
+        (None, name) => name.unwrap_or_else(|| "robot".to_owned()),
     };
     let options = ViewOptions {
         endpoint: found.endpoint,
         title,
+        project: local.map(|robot| robot.root),
         tab: automation.tab.as_deref().and_then(Tab::from_name),
         node: automation.node,
-        exit_after: automation.exit_after,
-        screenshot: automation.screenshot,
+        automation: kodora_view::Automation {
+            exit_after: automation.exit_after,
+            screenshot: automation.screenshot,
+        },
     };
     match kodora_view::run(options) {
         Ok(()) => Ok(0),
         Err(ViewError::Connect(err)) => Err(err.into()),
-        Err(ViewError::Window(reason)) => Err(CliError::new(
-            "KD0708",
-            format!("the window failed: {reason}"),
-        )
-        .with_fix(WINDOW_FIX)),
+        Err(ViewError::Window(reason)) => Err(window_failed(&reason)),
     }
+}
+
+/// The window could not open, or stopped unexpectedly.
+pub fn window_failed(reason: &str) -> CliError {
+    CliError::new("KD0708", format!("the window failed: {reason}")).with_fix(WINDOW_FIX)
 }
 
 const WINDOW_FIX: &str = if cfg!(target_os = "linux") {

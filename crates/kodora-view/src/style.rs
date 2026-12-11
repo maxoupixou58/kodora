@@ -10,3 +10,5 @@ pub const GOOD: Color32 = Color32::from_rgb(90, 200, 120);
 pub const WARNING: Color32 = Color32::from_rgb(255, 180, 70);
 /// An error: a crash, a type mismatch.
 pub const ERROR: Color32 = Color32::from_rgb(255, 110, 110);
+/// The fill of the main button of a screen.
+pub const ACCENT: Color32 = Color32::from_rgb(40, 100, 170);

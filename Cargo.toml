@@ -37,6 +37,9 @@ anstyle = "1.0"
 zenoh = { version = "1.10", default-features = false, features = ["transport_tcp"] }
 png = "0.18"
 eframe = "0.38"
+# Native "open a folder" dialogs of the app (Windows, and the desktop portal
+# on Linux).
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 pyo3 = { version = "0.30", features = ["abi3-py311"] }
 
 [workspace.lints.rust]

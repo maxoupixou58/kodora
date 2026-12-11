@@ -191,8 +191,9 @@ other `@msg` classes, or sized numbers such as `kodora.i32` and `kodora.f32`.
 
 ## Debugging
 
-`kd run` opens a window for every project, even without a simulator. Its tabs
-show the whole running system:
+`kd run` opens a window for every project, even without a simulator. Its
+■ Stop and ↻ Restart buttons stop the robot, or restart it once you changed
+its code or `robot.yaml`. Its tabs show the whole running system:
 
 - **Graph**: the nodes and the topics they publish and listen to. Click a
   node to change its parameters while the robot runs, or to call its
@@ -271,6 +272,7 @@ block discovery), use the address that `kd run --network` prints:
 
 | Command | What it does |
 |---|---|
+| `kd app` | Open the Kodora app: create, open and run projects without typing commands |
 | `kd new <name>` | Create a project with two example nodes |
 | `kd new <name> --template mobile-robot` | Create a simulated robot that avoids obstacles |
 | `kd run` | Start the simulator, its window and every node of `robot.yaml` (Ctrl+C to stop) |

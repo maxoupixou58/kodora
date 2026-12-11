@@ -7,9 +7,12 @@
 //! - It finds the problems of the system, as `kd run` does
 //!   ([`kodora_core::diagnose`]).
 //! - When a simulator runs, it gets its world, listens to its topics in a
-//!   background thread and sends keyboard commands.
+//!   background thread and sends keyboard commands. When the simulator
+//!   starts again (the robot restarted), it gets its world again: it may
+//!   have changed.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,12 +32,18 @@ use crate::watch::TopicWatch;
 /// hidden from `kd node list` (several windows may be open at once).
 pub const NAME: &str = "_view";
 
+/// Name of the simulator's node (see `kd run`).
+const SIMULATOR: &str = "sim";
+
 /// How many past positions are kept to draw the robot's path.
 const TRAIL_LENGTH: usize = 2000;
 /// A new point is added to the path after the robot moved this far (m).
 const TRAIL_STEP: f64 = 0.02;
-/// How often the window asks whether a simulator runs, until one does.
-const SIM_POLL: Duration = Duration::from_secs(1);
+/// How long to wait for the simulator's world.
+const WORLD_WAIT: Duration = Duration::from_secs(1);
+/// The simulator thread looks at least this often whether the window
+/// closed.
+const LISTEN_STEP: Duration = Duration::from_millis(200);
 
 /// The latest data received from the simulated robot.
 #[derive(Debug, Default, Clone)]
@@ -64,14 +73,34 @@ struct SimTopics {
     scan: u64,
 }
 
+/// What the window and its simulator thread share.
+#[derive(Default)]
+struct Shared {
+    sim: Mutex<Option<SimLink>>,
+    latest: Mutex<Latest>,
+    /// Counts the simulators seen: when it changes, the thread gets the
+    /// world of the new one.
+    simulators: AtomicU64,
+    /// The link was dropped: the thread ends.
+    closed: AtomicBool,
+}
+
 pub struct Link {
     node: Arc<Node>,
     graph: Graph,
     logs: LogFeed,
     topics: TopicWatch,
-    sim: Arc<Mutex<Option<SimLink>>>,
-    latest: Arc<Mutex<Latest>>,
+    shared: Arc<Shared>,
+    /// Id of the simulator's node seen last.
+    simulator_id: Option<String>,
     checks: Checks,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        // The thread holds its own handle on `shared`: tell it to end.
+        self.shared.closed.store(true, Ordering::SeqCst);
+    }
 }
 
 /// When the system was last checked for problems.
@@ -103,27 +132,35 @@ impl Link {
             node,
             graph,
             logs,
-            sim: Arc::new(Mutex::new(None)),
-            latest: Arc::new(Mutex::new(Latest::default())),
+            shared: Arc::new(Shared::default()),
+            simulator_id: None,
         })
     }
 
-    /// Starts looking for a simulator in a background thread; `ctx` is
-    /// asked to repaint the window when new data arrives.
+    /// Starts following the simulator in a background thread; `ctx` is
+    /// asked to repaint the window when new data arrives. The thread ends
+    /// when the link is dropped.
     pub fn start(&mut self, ctx: egui::Context) -> std::io::Result<()> {
         let node = Arc::clone(&self.node);
-        let sim = Arc::clone(&self.sim);
-        let latest = Arc::clone(&self.latest);
+        let shared = Arc::clone(&self.shared);
         thread::Builder::new()
             .name("kodora-view-link".to_owned())
-            .spawn(move || {
-                let Some((inbox, ids)) = find_simulator(&node, &sim) else {
-                    return;
-                };
-                ctx.request_repaint();
-                listen(&inbox, &ids, &latest, &ctx);
-            })?;
+            .spawn(move || follow_simulator(&node, &shared, &ctx))?;
         Ok(())
+    }
+
+    /// Notices a simulator that (re)started; call it once per frame.
+    pub fn refresh(&mut self) {
+        let id = self
+            .graph
+            .nodes()
+            .into_iter()
+            .find(|node| node.name == SIMULATOR)
+            .map(|node| node.id);
+        if id.is_some() && id != self.simulator_id {
+            self.simulator_id = id;
+            self.shared.simulators.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// The window's own node, to set parameters and call services.
@@ -176,38 +213,60 @@ impl Link {
 
     /// The simulator's world, once known.
     pub fn sim(&self) -> Option<Arc<SimInfo>> {
-        lock(&self.sim).as_ref().map(|sim| Arc::clone(&sim.info))
+        lock(&self.shared.sim)
+            .as_ref()
+            .map(|sim| Arc::clone(&sim.info))
     }
 
     /// A copy of the latest data of the simulated robot.
     pub fn latest(&self) -> Latest {
-        lock(&self.latest).clone()
+        lock(&self.shared.latest).clone()
     }
 
     /// Sends a keyboard command to the simulator.
     pub fn drive(&self, command: Twist) {
-        if let Some(sim) = lock(&self.sim).as_ref() {
+        if let Some(sim) = lock(&self.shared.sim).as_ref() {
             // A lost keyboard command is not worth stopping the window for.
             let _ = sim.teleop.publish(&command.to_value());
         }
     }
 }
 
-/// Waits until a simulator runs, then subscribes to its topics. `None` if
-/// the subscriptions fail (the connection is gone).
-fn find_simulator(node: &Node, sim: &Mutex<Option<SimLink>>) -> Option<(Inbox, SimTopics)> {
-    let info = loop {
-        let started = Instant::now();
-        let found = node
-            .fetch("sim/world", SIM_POLL)
-            .ok()
-            .flatten()
-            .and_then(|json| serde_json::from_slice::<SimInfo>(&json).ok());
-        if let Some(info) = found {
-            break info;
+/// Follows the simulator until the link is dropped: gets the world of
+/// each new simulator, then receives its messages.
+fn follow_simulator(node: &Node, shared: &Shared, ctx: &egui::Context) {
+    // The simulator whose world is shown (0: none yet).
+    let mut shown = 0;
+    let mut topics: Option<(Inbox, SimTopics)> = None;
+    while !shared.closed.load(Ordering::SeqCst) {
+        let seen = shared.simulators.load(Ordering::SeqCst);
+        if seen != shown {
+            // A new simulator: its world may not be offered yet.
+            match connect_simulator(node, shared) {
+                Some(found) => {
+                    topics = Some(found);
+                    shown = seen;
+                    ctx.request_repaint();
+                }
+                None => thread::sleep(LISTEN_STEP),
+            }
+            continue;
         }
-        thread::sleep(SIM_POLL.saturating_sub(started.elapsed()));
-    };
+        match &topics {
+            Some((inbox, ids)) => receive(inbox, ids, &shared.latest, ctx),
+            None => thread::sleep(LISTEN_STEP),
+        }
+    }
+}
+
+/// Gets the simulator's world, then subscribes to its topics. `None` if
+/// it does not answer yet, or if the connection is gone.
+fn connect_simulator(node: &Node, shared: &Shared) -> Option<(Inbox, SimTopics)> {
+    let info = node
+        .fetch("sim/world", WORLD_WAIT)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_slice::<SimInfo>(&json).ok())?;
     let inbox = Inbox::new();
     let subscribers = vec![
         node.subscriber("sim/pose", Pose::schema(), &inbox).ok()?,
@@ -220,51 +279,50 @@ fn find_simulator(node: &Node, sim: &Mutex<Option<SimLink>>) -> Option<(Inbox, S
         scan: subscribers[2].id(),
     };
     let teleop = node.publisher("cmd_vel/teleop", Twist::schema()).ok()?;
-    *lock(sim) = Some(SimLink {
+    *lock(&shared.sim) = Some(SimLink {
         info: Arc::new(info),
         teleop,
         _subscribers: subscribers,
     });
+    // The robot starts again from the start: forget its old path.
+    *lock(&shared.latest) = Latest::default();
     Some((inbox, ids))
 }
 
-/// Receives the simulator's messages until the process ends (when the
-/// window closes).
-fn listen(inbox: &Inbox, ids: &SimTopics, latest: &Mutex<Latest>, ctx: &egui::Context) {
-    loop {
-        let Some(received) = inbox.recv_timeout(Duration::from_millis(200)) else {
-            continue;
-        };
-        let Ok(value) = received.result else {
-            continue;
-        };
-        let mut latest = lock(latest);
-        if received.subscriber == ids.pose {
-            if let Some(pose) = Pose::from_value(&value) {
-                let here = Point::new(pose.position.x, pose.position.y);
-                let moved = latest
-                    .trail
-                    .back()
-                    .is_none_or(|last| (here - *last).length() >= TRAIL_STEP);
-                if moved {
-                    latest.trail.push_back(here);
-                    if latest.trail.len() > TRAIL_LENGTH {
-                        latest.trail.pop_front();
-                    }
+/// Receives one message of the simulator, if one comes soon.
+fn receive(inbox: &Inbox, ids: &SimTopics, latest: &Mutex<Latest>, ctx: &egui::Context) {
+    let Some(received) = inbox.recv_timeout(LISTEN_STEP) else {
+        return;
+    };
+    let Ok(value) = received.result else {
+        return;
+    };
+    let mut latest = lock(latest);
+    if received.subscriber == ids.pose {
+        if let Some(pose) = Pose::from_value(&value) {
+            let here = Point::new(pose.position.x, pose.position.y);
+            let moved = latest
+                .trail
+                .back()
+                .is_none_or(|last| (here - *last).length() >= TRAIL_STEP);
+            if moved {
+                latest.trail.push_back(here);
+                if latest.trail.len() > TRAIL_LENGTH {
+                    latest.trail.pop_front();
                 }
-                latest.pose = Some(pose);
             }
-        } else if received.subscriber == ids.odom {
-            latest.odometry = Odometry::from_value(&value);
-        } else if received.subscriber == ids.scan {
-            // The simulator publishes the pose just before each scan.
-            let scan = LaserScan::from_value(&value);
-            latest.scan = latest.pose.zip(scan);
+            latest.pose = Some(pose);
         }
-        latest.last_message = Some(Instant::now());
-        drop(latest);
-        ctx.request_repaint();
+    } else if received.subscriber == ids.odom {
+        latest.odometry = Odometry::from_value(&value);
+    } else if received.subscriber == ids.scan {
+        // The simulator publishes the pose just before each scan.
+        let scan = LaserScan::from_value(&value);
+        latest.scan = latest.pose.zip(scan);
     }
+    latest.last_message = Some(Instant::now());
+    drop(latest);
+    ctx.request_repaint();
 }
 
 /// Locks a mutex, even if another thread panicked while holding it.

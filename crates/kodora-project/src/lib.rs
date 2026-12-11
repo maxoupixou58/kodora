@@ -5,7 +5,8 @@
 //! - [`edit`]: changes to `robot.yaml` that keep its comments.
 //! - [`recent`]: the projects opened recently, and [`places`]: where
 //!   Kodora keeps things on this computer.
-//! - [`children`]: the processes Kodora starts (they end with it).
+//! - [`children`]: the processes Kodora starts (they end with it), and
+//!   [`running`]: where `kd run` says its router is.
 //! - [`Error`]: errors with a stable code and how to fix them.
 //!
 //! The command line and the window both read and change projects through
@@ -18,5 +19,6 @@ pub mod error;
 pub mod new;
 pub mod places;
 pub mod recent;
+pub mod running;
 
 pub use error::Error;
