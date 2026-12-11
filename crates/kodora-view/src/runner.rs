@@ -52,12 +52,13 @@ impl Output {
     /// Adds a line printed by `kd run`, on its standard output or error.
     pub fn add(&self, printed: &str, is_stderr: bool) {
         let (node, text) = split_prefix(printed);
-        let level = match (is_stderr, text.starts_with("warning[")) {
-            (false, _) => Level::Info,
-            (true, true) => Level::Warning,
-            (true, false) => Level::Error,
-        };
         let mut state = lock(&self.state);
+        let previous = state
+            .lines
+            .back()
+            .filter(|last| last.node == node)
+            .map(|last| last.level);
+        let level = level_of(text, is_stderr, previous);
         let seq = state.next_seq;
         state.next_seq += 1;
         state.lines.push_back(LogLine {
@@ -90,6 +91,25 @@ impl LogSource for Output {
 
     fn lines(&self) -> Vec<LogLine> {
         lock(&self.state).lines.iter().cloned().collect()
+    }
+}
+
+/// How bad a line is. `kd run` prints its warnings, and the end of a node
+/// that crashed, on its standard output: they are recognized by their
+/// text. `previous`: the level of the line before, from the same node.
+fn level_of(text: &str, is_stderr: bool, previous: Option<Level>) -> Level {
+    let crashed = text.starts_with("node `") && text.contains("` exited with ");
+    if text.starts_with("warning[") {
+        Level::Warning
+    } else if is_stderr || crashed || text.starts_with("error[") {
+        Level::Error
+    } else if let Some(level) = previous
+        && text.starts_with("  ")
+    {
+        // The next lines of a message: `  fix: …`.
+        level
+    } else {
+        Level::Info
     }
 }
 
@@ -283,6 +303,31 @@ mod tests {
             Some("Traceback (most recent call last):")
         );
         assert_eq!(output.changes(), 3);
+    }
+
+    #[test]
+    fn warnings_and_crashes_printed_as_text_are_recognized() {
+        let output = Output::default();
+        // What `kd run` prints on its standard output.
+        output.add("warning[KD1101]: node `shouter` listens to /chater", false);
+        output.add("  did you mean /chatter? (published by `talker`)", false);
+        output.add(
+            "[shouter ] node `shouter` exited with code 1 (the others…)",
+            false,
+        );
+        output.add("[talker  ] published Chatter(text='hello', count=3)", false);
+        output.add("[talker  ]   indented, but not the end of a message", false);
+        let levels: Vec<Level> = output.lines().iter().map(|line| line.level).collect();
+        assert_eq!(
+            levels,
+            [
+                Level::Warning,
+                Level::Warning,
+                Level::Error,
+                Level::Info,
+                Level::Info
+            ]
+        );
     }
 
     #[test]
