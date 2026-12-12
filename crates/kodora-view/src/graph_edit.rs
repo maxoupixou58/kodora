@@ -146,6 +146,11 @@ impl ProjectGraph {
             .root
             .as_ref()
             .and_then(|root| std::fs::read_to_string(root.join(FILE_NAME)).ok());
+        // The changes that waited for a restart are applied now: a message
+        // that still says to restart would mislead.
+        if matches!(&self.message, Some(Ok(done)) if done.contains("restart to apply")) {
+            self.message = None;
+        }
     }
 
     /// Whether robot.yaml changed since the robot started: the graph then
@@ -1278,6 +1283,27 @@ mod tests {
         assert!(matches!(graph.message, Some(Err(_))));
         graph.undo(false);
         assert_eq!(read(), original);
+    }
+
+    #[test]
+    fn starting_the_robot_drops_the_message_that_says_to_restart() {
+        let (_tmp, mut graph, _) = rover_graph();
+        let wire = Change::SetTopic {
+            node: "avoid".into(),
+            topic: "cmd_vel".into(),
+            to: "cmd_vel/in".into(),
+        };
+        graph.apply(
+            &wire,
+            "`avoid` now publishes on /cmd_vel/in: restart to apply".into(),
+        );
+        graph.robot_started();
+        assert_eq!(graph.message, None, "the robot runs with the wire now");
+
+        // Other messages stay: they do not wait for a restart.
+        graph.apply(&speed(0.4), "avoid.speed = 0.4".into());
+        graph.robot_started();
+        assert_eq!(graph.message, Some(Ok("avoid.speed = 0.4".into())));
     }
 
     #[test]
