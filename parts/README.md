@@ -72,3 +72,50 @@ or lies along `x` or `y`. Colours: `green`, `blue`, `black`, `dark`, `gray`,
 
 A chassis gives its `mounts`: `top` (where parts go), at least two
 `motor_…`, and `caster` if it has one.
+
+## A robot made of parts
+
+The `parts:` section of a project's robot.yaml builds the robot from these
+parts. The simulator then follows them, and the graph shows a node for
+each part that talks:
+
+```yaml
+name: rover
+parts:
+  chassis: { part: chassis-2wd-acrylic }
+  base:    { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm, driver: driver }
+  driver:  { part: l298n, at: [-0.06, 0, 0], power: battery }
+  battery: { part: holder-2x18650, at: [-0.02, 0.04, 0] }
+  caster:  { part: ball-caster, at: caster }
+  lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
+simulator: { world: worlds/room.yaml }
+nodes:
+  avoid: { run: nodes/avoid.py, topics: { scan: front/scan } }
+```
+
+- **One chassis.** Every other part is placed on it. `at` is in meters
+  from the middle of its top (x forward, y to the left, z up), or the name
+  of one of its mounts (`at: caster`). `yaw` turns a part, in degrees.
+- **A drive is not a part.** `drive: differential` puts one motor on each
+  `motor_…` mount of the chassis, with a wheel on it. Its top speed comes
+  from the motors under the voltage they really get: the battery that
+  powers the driver (`power:`), less what the driver loses. The speed is
+  the no-load one, so a real robot, loaded, goes a little slower. Without
+  a `driver:`, the motors get their rated voltage. `kd run` explains the
+  calculation.
+- **The simulator follows the hardware.** The robot's outline (for
+  collisions) holds all of its parts. Each lidar scans from where it is,
+  with its range, rate, number of rays and noise. Motors without encoders
+  give no odometry: no `/odom`.
+- **Topics.** A lidar publishes `/scan`; a drive listens to `/cmd_vel`
+  and, with encoders, publishes `/odom`. `topics:` renames them, as for a
+  node. A part and a node cannot have the same name: both are nodes.
+- `power:` names the battery or regulator that powers a part; `voltage:`
+  sets an adjustable regulator; `port:` (`pi.usb`) is written down for the
+  checks to come. A project without `parts:` keeps the simulated robot of
+  earlier versions: a disc.
+
+Mistakes have a code: KD1203 an unknown part, KD1204 an entry that is
+not valid (its name, or neither a part nor a drive), KD1205 a part of the
+wrong kind (`motors:` that are not motors), KD1206 no chassis, several, or
+several drives, KD1207 an unknown reference or mount.

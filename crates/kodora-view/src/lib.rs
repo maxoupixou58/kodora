@@ -72,6 +72,8 @@ pub struct ViewOptions {
     pub tab: Option<Tab>,
     /// Open the panel of this node in the graph (tests and screenshots).
     pub node: Option<String>,
+    /// Show the robot in 3D (tests and screenshots).
+    pub three_d: bool,
     /// Closing after a while, screenshots (tests and documentation).
     pub automation: Automation,
 }
@@ -86,6 +88,8 @@ pub struct AppOptions {
     pub tab: Option<Tab>,
     /// Open the panel of this node (screenshots).
     pub node: Option<String>,
+    /// Show the robot in 3D (tests and screenshots).
+    pub three_d: bool,
     /// Open this file of the project in the Code tab, at this line (tests
     /// and screenshots).
     pub file: Option<(PathBuf, Option<usize>)>,
@@ -160,6 +164,9 @@ pub fn run(options: ViewOptions) -> Result<(), ViewError> {
         if let Some(node) = &options.node {
             project.view_mut().select_node(node);
         }
+        if options.three_d {
+            project.view_mut().show_3d();
+        }
         Ok(app::KodoraApp::attached(project, options.automation))
     })
 }
@@ -175,6 +182,9 @@ pub fn run_app(options: AppOptions) -> Result<(), ViewError> {
             }
             if let Some(node) = &options.node {
                 project.view_mut().select_node(node);
+            }
+            if options.three_d {
+                project.view_mut().show_3d();
             }
             if let Some((file, line)) = &options.file {
                 project.view_mut().open_file(file, *line);

@@ -4,6 +4,10 @@
 //! name: hello
 //! simulator:              # optional: a simulated robot
 //!   world: worlds/room.yaml
+//! parts:                  # optional: the robot made of real parts
+//!   chassis: { part: chassis-2wd-acrylic }
+//!   base: { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm }
+//!   lidar: { part: rplidar-a1, at: [0.04, 0, 0.05] }
 //! network: true           # optional: visible from the local network
 //! nodes:
 //!   talker:
@@ -39,6 +43,9 @@ pub struct Robot {
     pub nodes: Vec<NodeConfig>,
     /// The simulated robot, if `robot.yaml` has a `simulator:` section.
     pub simulator: Option<SimulatorConfig>,
+    /// The robot made of parts (`parts:`); without it, the simulator's
+    /// robot is a disc.
+    pub parts: Option<kodora_parts::Assembly>,
     /// `network: true`: visible from the other computers of the local
     /// network, as with `kd run --network`.
     pub network: bool,
@@ -122,6 +129,8 @@ impl NodeConfig {
 struct RawRobot {
     name: String,
     simulator: Option<RawSimulator>,
+    #[serde(default)]
+    parts: IndexMap<String, kodora_parts::Entry>,
     #[serde(default)]
     network: bool,
     #[serde(default)]
@@ -240,6 +249,28 @@ impl Robot {
                 topics: node.topics,
             });
         }
+        let parts = if raw.parts.is_empty() {
+            None
+        } else {
+            for key in raw.parts.keys() {
+                let clash = if nodes.iter().any(|node| &node.name == key) {
+                    Some("a node of `nodes:` has the same name")
+                } else if key == crate::plan::SIMULATOR {
+                    Some("`sim` is the name of the simulator")
+                } else {
+                    None
+                };
+                if let Some(why) = clash {
+                    return Err(Error::new(
+                        "KD0513",
+                        format!("in {FILE_NAME}, the part `{key}` cannot have this name: {why}"),
+                    )
+                    .with_fix("give the part another name: it is also the name of its node"));
+                }
+            }
+            let library = kodora_parts::Library::load(root)?;
+            Some(kodora_parts::Assembly::build(&raw.parts, &library)?)
+        };
         let simulator = match raw.simulator {
             None => None,
             Some(simulator) => Some(SimulatorConfig {
@@ -253,6 +284,7 @@ impl Robot {
             root: root.to_path_buf(),
             nodes,
             simulator,
+            parts,
             network: raw.network,
         })
     }
@@ -537,6 +569,30 @@ nodes:
         .unwrap();
         assert!(robot.nodes.is_empty());
         assert!(robot.simulator.unwrap().noise);
+    }
+
+    #[test]
+    fn a_robot_made_of_parts() {
+        let dir = project(&["nodes/main.py"]);
+        let yaml = "name: rover\nparts:\n  chassis: { part: chassis-2wd-acrylic }\n  \
+                    base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm }\n  \
+                    lidar: { part: ld19, at: [0.03, 0, 0.002] }\nnodes:\n  main:\n    run: nodes/main.py\n";
+        let robot = Robot::parse(yaml, dir.path()).unwrap();
+        let parts = robot.parts.unwrap();
+        let names: Vec<&str> = parts.nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["base", "lidar"]);
+
+        // A part and a node cannot have the same name: both are nodes.
+        let err = Robot::parse(&yaml.replace("  main:\n", "  lidar:\n"), dir.path()).unwrap_err();
+        assert_eq!(err.code, "KD0513");
+        assert!(err.to_string().contains("the part `lidar`"), "{err}");
+        let err = Robot::parse(&yaml.replace("  lidar:", "  sim:"), dir.path()).unwrap_err();
+        assert_eq!(err.code, "KD0513");
+
+        // A mistake in a part: the code of the parts library.
+        let err = Robot::parse(&yaml.replace("ld19", "ld91"), dir.path()).unwrap_err();
+        assert_eq!(err.code, "KD1203");
+        assert!(err.to_string().contains("`parts: lidar`"), "{err}");
     }
 
     #[test]

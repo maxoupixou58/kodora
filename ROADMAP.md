@@ -166,8 +166,21 @@ each, built into the program by the new crate `kodora-parts`), every value
 with its unit and its source, checked by a test; `kd parts` lists, shows and
 searches them, and a project can add its own in its `parts/` folder. No
 part is `checked` yet: the values come from the makers' and sellers' pages
-found on the web, and nobody has compared them with the datasheets. Next:
-the robot made of parts in robot.yaml, and the simulator built from them.
+found on the web, and nobody has compared them with the datasheets.
+
+Block 2, the robot made of parts, is done: a `parts:` section in robot.yaml
+(format in `parts/README.md`) builds the robot, and the simulator follows
+it. Its outline is a polygon that holds every part (collisions, and turns
+blocked when the outline would hit something); the top speed comes from
+the battery, the driver's voltage drop, the motors and the wheels, and
+`kd run` explains the calculation; each lidar scans from where it is, with
+its own range, rate and noise; encoders give odometry in their steps, and
+motors without encoders give no `/odom`. Each part that talks is a node
+of its own (`base`, `lidar`), renamed with `topics:`, and the graph shows
+them before the robot starts; the hidden `_sim` node keeps `/sim/pose`,
+`/sim/reset` and the keyboard. The Robot tab draws the parts from above
+and in 3D (wheels are cylinders lying along their axle). Next: `main.py`
+and the `robot` object.
 
 **Goal**: a student builds their robot from real parts with industry
 references, in a simplified 3D digital twin made of coloured blocks, then
@@ -198,13 +211,15 @@ What the student does:
 7. Exports the shopping list: parts, quantities and indicative prices (CSV).
 
 ```yaml
-# robot.yaml (sketch, the exact format is decided when v0.5 is planned)
+# robot.yaml (the format of block 2; ports are checked from block 4)
 parts:
   chassis: { part: chassis-2wd-acrylic }
-  pi:      { part: raspberry-pi-4b, at: [0.00, 0.00, 0.04] }
-  lidar:   { part: rplidar-a1, at: [0.05, 0.00, 0.10], port: pi.usb1 }
-  driver:  { part: l298n, port: pi.gpio }
-  base:    { part: diff-drive, motors: tt-motor-1-48, driver: driver }
+  base:    { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm, driver: driver }
+  driver:  { part: l298n, at: [-0.06, 0, 0], power: battery, port: pi.gpio }
+  battery: { part: holder-2x18650, at: [-0.02, 0.04, 0] }
+  caster:  { part: ball-caster, at: caster }
+  pi:      { part: raspberry-pi-4b, at: [0, -0.03, 0.03] }
+  lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], port: pi.usb }
 nodes:
   main: { run: main.py }
 ```

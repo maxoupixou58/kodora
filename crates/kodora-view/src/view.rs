@@ -66,6 +66,12 @@ impl RobotView {
         self.chosen = self.chosen.or(Some(Tab::Graph));
     }
 
+    /// Shows the robot in 3D (`--3d`).
+    pub fn show_3d(&mut self) {
+        self.robot.show_3d();
+        self.chosen = self.chosen.or(Some(Tab::Robot));
+    }
+
     /// Follows the project in `root` (`None`: a robot of the network):
     /// its files in the Code tab, its graph. `python` checks and reads
     /// the code.

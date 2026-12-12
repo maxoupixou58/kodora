@@ -65,6 +65,8 @@ const TRACK: Color32 = Color32::from_rgb(60, 68, 82);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Simulator,
+    /// A part of a robot made of parts, run by the simulator (`parts:`).
+    Part,
     /// A ready-made node of Kodora (`use:`).
     ReadyMade,
     /// The user's code (`run:`).
@@ -77,7 +79,7 @@ impl Kind {
     /// The color of the line under the header, and of the sliders.
     pub fn color(self) -> Color32 {
         match self {
-            Self::Simulator => Color32::from_rgb(240, 160, 70),
+            Self::Simulator | Self::Part => Color32::from_rgb(240, 160, 70),
             Self::ReadyMade => Color32::from_rgb(90, 160, 240),
             Self::Script => Color32::from_rgb(100, 200, 140),
             Self::Other => Color32::from_rgb(150, 158, 170),
@@ -87,7 +89,7 @@ impl Kind {
     /// The header: a fifth of [`Self::color`] over a dark gray.
     pub fn header(self) -> Color32 {
         match self {
-            Self::Simulator => Color32::from_rgb(82, 70, 59),
+            Self::Simulator | Self::Part => Color32::from_rgb(82, 70, 59),
             Self::ReadyMade => Color32::from_rgb(52, 70, 93),
             Self::Script => Color32::from_rgb(54, 78, 73),
             Self::Other => Color32::from_rgb(64, 69, 79),
@@ -180,6 +182,8 @@ impl Card {
         };
         let kind = if info.name == plan::SIMULATOR {
             Kind::Simulator
+        } else if info.program.starts_with("part: ") || info.program.starts_with("drive: ") {
+            Kind::Part
         } else {
             match config.map(|config| &config.program) {
                 Some(Program::ReadyMade(_)) => Kind::ReadyMade,

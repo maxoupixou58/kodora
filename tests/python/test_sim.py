@@ -68,6 +68,79 @@ def test_nodes_see_the_world_and_drive_the_robot(tmp_path: Path) -> None:
     assert "[sim  ] bump! the robot hit an obstacle" in out, out
 
 
+PARTS_PROBE = """
+import time
+
+from kodora import Node
+from kodora.msgs import LaserScan, Odometry, Pose, Twist
+
+node = Node("probe")
+cmd = node.publisher("cmd_vel", Twist)
+seen = {}
+
+
+@node.subscribe("scan")
+def on_scan(scan: LaserScan) -> None:
+    if "scan" not in seen:
+        seen["scan"] = True
+        print(f"scan of {len(scan.ranges)} rays")
+
+
+@node.subscribe("odom")
+def on_odom(odom: Odometry) -> None:
+    if "odom" not in seen:
+        seen["odom"] = True
+        print("odometry received")
+
+
+@node.subscribe("sim/pose")
+def on_pose(pose: Pose) -> None:
+    now = time.monotonic()
+    if pose.x <= 1.01:
+        return  # not moving yet
+    start, x = seen.setdefault("start", (now, pose.x))
+    if now - start > 1.0 and "speed" not in seen:
+        seen["speed"] = True
+        print(f"speed {(pose.x - x) / (now - start):.2f} m/s")
+
+
+@node.every(seconds=0.05)
+def drive() -> None:
+    cmd.publish(Twist.drive(2.0))  # more than the motors can do
+
+
+node.spin()
+"""
+
+
+def test_a_robot_made_of_parts_moves_as_its_parts_allow(tmp_path: Path) -> None:
+    robot = project(
+        tmp_path,
+        "name: rover\nparts:\n"
+        "  chassis: { part: chassis-2wd-acrylic }\n"
+        "  base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm }\n"
+        "  lidar: { part: ld19, at: [0.03, 0, 0.002] }\n"
+        "simulator:\n  world: world.yaml\n  noise: false\n"
+        "nodes:\n  probe:\n    run: nodes/probe.py\n",
+        {"probe": PARTS_PROBE},
+    )
+    result = kd_run(robot, seconds=6)
+    out = result.stdout
+    assert result.returncode == 0, out + result.stderr
+    # The top speed comes from the motors: 250 rpm under 6 V, 65 mm wheels.
+    assert "[sim  ] base: top speed 0.85 m/s" in out, out
+    assert "250 rpm × π × 0.065 m = 0.85 m/s" in out, out
+    # TT motors have no encoders: no odometry.
+    assert "its motors (tt-motor-1-48) have no encoders: no /odom" in out, out
+    assert "odometry received" not in out, out
+    # The LD19: 4500 samples per second, 10 turns per second.
+    assert "lidar: LDRobot LD19 lidar on /scan, 10.0 Hz, 450 rays" in out, out
+    assert "[probe] scan of 450 rays" in out, out
+    # Asked for 2 m/s, the robot goes no faster than its motors.
+    speed = float(out.split("[probe] speed ")[1].split(" m/s")[0])
+    assert 0.7 < speed < 0.9, out
+
+
 def test_simulator_alone_runs_until_stopped(tmp_path: Path) -> None:
     robot = project(tmp_path, "name: rover\nsimulator: { world: world.yaml }\n", {})
     result = kd_run(robot, seconds=2)

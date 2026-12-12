@@ -1,6 +1,6 @@
-//! 2D geometry: points, segments, circles and rotated rectangles, with the
-//! two questions the simulator asks: "where does this ray hit?" and "does
-//! this disc touch the shape?".
+//! 2D geometry: points, segments, circles, rotated rectangles and convex
+//! polygons, with the two questions the simulator asks: "where does this ray
+//! hit?" and "does the robot (a disc or a polygon) touch the shape?".
 
 use std::ops::{Add, Mul, Sub};
 
@@ -94,6 +94,14 @@ impl Segment {
         (t >= 0.0 && (0.0..=1.0).contains(&u)).then_some(t)
     }
 
+    /// Whether the two segments cross (touching at an end, or lying on the
+    /// same line, does not count).
+    pub fn crosses(&self, other: &Segment) -> bool {
+        let side = |segment: &Segment, p: Point| (segment.b - segment.a).cross(p - segment.a);
+        side(other, self.a) * side(other, self.b) < 0.0
+            && side(self, other.a) * side(self, other.b) < 0.0
+    }
+
     /// The shortest distance from `p` to this segment.
     pub fn distance_to(&self, p: Point) -> f64 {
         let edge = self.b - self.a;
@@ -137,6 +145,12 @@ impl Circle {
     /// Whether a disc of `radius` at `center` overlaps this circle.
     pub fn touches_disc(&self, center: Point, radius: f64) -> bool {
         (center - self.center).length() < self.radius + radius
+    }
+
+    /// Whether this circle overlaps the convex polygon `corners`.
+    pub fn touches_polygon(&self, corners: &[Point]) -> bool {
+        polygon_contains(corners, self.center)
+            || edges(corners).any(|edge| edge.distance_to(self.center) < self.radius)
     }
 }
 
@@ -197,6 +211,111 @@ impl Rect {
                 .iter()
                 .any(|edge| edge.distance_to(center) < radius)
     }
+
+    /// Whether this rectangle overlaps the convex polygon `corners`.
+    pub fn touches_polygon(&self, corners: &[Point]) -> bool {
+        polygons_touch(&self.corners(), corners)
+    }
+}
+
+/// The shape of the robot seen from above, in its own frame: x forward, y
+/// to the left, the origin at the point it turns around (the middle of its
+/// wheels).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Footprint {
+    /// A disc around the origin (the robot of a project without parts).
+    Disc { radius: f64 },
+    /// A convex polygon, its corners counter-clockwise (a robot made of
+    /// parts: the outline of all of them).
+    Polygon { corners: Vec<Point> },
+}
+
+impl Footprint {
+    /// The distance from the origin to the farthest point of the shape.
+    pub fn radius(&self) -> f64 {
+        match self {
+            Footprint::Disc { radius } => *radius,
+            Footprint::Polygon { corners } => corners
+                .iter()
+                .map(|corner| corner.length())
+                .fold(0.0, f64::max),
+        }
+    }
+
+    /// The corners of the polygon for a robot at `position`, heading `yaw`
+    /// (empty for a disc).
+    pub fn corners_at(&self, position: Point, yaw: f64) -> Vec<Point> {
+        match self {
+            Footprint::Disc { .. } => Vec::new(),
+            Footprint::Polygon { corners } => corners
+                .iter()
+                .map(|corner| position + corner.rotated(yaw))
+                .collect(),
+        }
+    }
+}
+
+/// The convex hull of `points`: the smallest convex polygon around them,
+/// its corners counter-clockwise (Andrew's "monotone chain" algorithm).
+pub fn convex_hull(points: &[Point]) -> Vec<Point> {
+    let mut points: Vec<Point> = points.to_vec();
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    // The lower chain from left to right, then the upper chain back: a
+    // point that makes a right turn (or goes straight) is dropped.
+    let mut hull: Vec<Point> = Vec::with_capacity(points.len() * 2);
+    for pass in 0..2 {
+        let start = hull.len();
+        let ordered: Box<dyn Iterator<Item = &Point>> = if pass == 0 {
+            Box::new(points.iter())
+        } else {
+            Box::new(points.iter().rev())
+        };
+        for &point in ordered {
+            while hull.len() >= start + 2 {
+                let (a, b) = (hull[hull.len() - 2], hull[hull.len() - 1]);
+                if (b - a).cross(point - a) > 0.0 {
+                    break;
+                }
+                hull.pop();
+            }
+            hull.push(point);
+        }
+        // The last point of a chain is the first of the other one.
+        hull.pop();
+    }
+    hull
+}
+
+/// The sides of the polygon `corners`.
+pub fn edges(corners: &[Point]) -> impl Iterator<Item = Segment> + '_ {
+    corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::new(*a, *b))
+}
+
+/// Whether `p` is inside the convex polygon `corners` (counter-clockwise).
+pub fn polygon_contains(corners: &[Point], p: Point) -> bool {
+    corners.len() >= 3 && edges(corners).all(|edge| (edge.b - edge.a).cross(p - edge.a) >= 0.0)
+}
+
+/// Whether the segment `wall` touches the convex polygon `corners`.
+pub fn segment_touches_polygon(wall: &Segment, corners: &[Point]) -> bool {
+    polygon_contains(corners, wall.a)
+        || polygon_contains(corners, wall.b)
+        || edges(corners).any(|edge| edge.crosses(wall))
+}
+
+/// Whether two convex polygons overlap.
+pub fn polygons_touch(a: &[Point], b: &[Point]) -> bool {
+    a.iter().any(|&corner| polygon_contains(b, corner))
+        || b.iter().any(|&corner| polygon_contains(a, corner))
+        || edges(a).any(|edge| edges(b).any(|other| edge.crosses(&other)))
 }
 
 /// An angle brought back between -π and π.
@@ -266,6 +385,89 @@ mod tests {
         let wall = Segment::new(Point::new(0.0, 0.0), Point::new(1.0, 0.0));
         assert!(close(wall.distance_to(Point::new(0.5, 2.0)), 2.0));
         assert!(close(wall.distance_to(Point::new(4.0, 4.0)), 5.0));
+    }
+
+    #[test]
+    fn the_hull_keeps_the_outer_corners_counter_clockwise() {
+        let points = [
+            Point::new(0.0, 0.0),
+            Point::new(2.0, 0.0),
+            Point::new(1.0, 0.5), // inside
+            Point::new(2.0, 1.0),
+            Point::new(1.0, 1.0), // on a side
+            Point::new(0.0, 1.0),
+            Point::new(2.0, 0.0), // twice
+        ];
+        let hull = convex_hull(&points);
+        assert_eq!(
+            hull,
+            [
+                Point::new(0.0, 0.0),
+                Point::new(2.0, 0.0),
+                Point::new(2.0, 1.0),
+                Point::new(0.0, 1.0)
+            ]
+        );
+        assert!(polygon_contains(&hull, Point::new(1.0, 0.5)));
+        assert!(!polygon_contains(&hull, Point::new(2.5, 0.5)));
+    }
+
+    #[test]
+    fn a_polygon_touches_walls_circles_and_boxes() {
+        let square = convex_hull(&[
+            Point::new(-0.5, -0.5),
+            Point::new(0.5, -0.5),
+            Point::new(0.5, 0.5),
+            Point::new(-0.5, 0.5),
+        ]);
+        let wall = |x: f64| Segment::new(Point::new(x, -2.0), Point::new(x, 2.0));
+        assert!(segment_touches_polygon(&wall(0.4), &square));
+        assert!(!segment_touches_polygon(&wall(0.6), &square));
+        // A short wall inside the square, crossing no side.
+        let inside = Segment::new(Point::new(-0.1, 0.0), Point::new(0.1, 0.0));
+        assert!(segment_touches_polygon(&inside, &square));
+
+        let circle = |x: f64| Circle {
+            center: Point::new(x, 0.0),
+            radius: 0.2,
+        };
+        assert!(circle(0.65).touches_polygon(&square));
+        assert!(!circle(0.75).touches_polygon(&square));
+
+        // A diamond whose corner comes into the square, no corner of the
+        // square in it.
+        let diamond = Rect {
+            center: Point::new(1.1, 0.0),
+            width: 1.0,
+            height: 1.0,
+            angle: PI / 4.0,
+        };
+        assert!(diamond.touches_polygon(&square));
+        let far = Rect {
+            center: Point::new(1.3, 0.0),
+            ..diamond
+        };
+        assert!(!far.touches_polygon(&square));
+    }
+
+    #[test]
+    fn a_footprint_turns_with_the_robot() {
+        let footprint = Footprint::Polygon {
+            corners: vec![
+                Point::new(-0.1, -0.1),
+                Point::new(0.3, -0.1),
+                Point::new(0.3, 0.1),
+                Point::new(-0.1, 0.1),
+            ],
+        };
+        assert!(close(footprint.radius(), 0.1f64.hypot(0.3)));
+        let corners = footprint.corners_at(Point::new(1.0, 1.0), FRAC_PI_2);
+        assert!(close(corners[1].x, 1.1) && close(corners[1].y, 1.3));
+        assert!(
+            Footprint::Disc { radius: 0.2 }
+                .corners_at(Point::default(), 0.0)
+                .is_empty()
+        );
     }
 
     #[test]

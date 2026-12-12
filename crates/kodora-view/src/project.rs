@@ -23,7 +23,7 @@ use kodora_core::Node;
 use kodora_core::lifecycle::{RESTART_REQUEST, RequestAnswer, STOP_REQUEST};
 use kodora_project::config::Robot;
 use kodora_project::python::installed_python;
-use kodora_sim::{SimConfig, SimInfo};
+use kodora_sim::{RobotTopics, SimConfig, SimInfo};
 
 use crate::Tab;
 use crate::link::Link;
@@ -173,11 +173,21 @@ impl ProjectScreen {
         };
         if let Ok(robot) = Robot::load_from_dir(root) {
             self.name = robot.name;
+            // The robot as the simulator will show it: its parts, or a disc.
+            let parts = robot.parts;
             self.world = robot.simulator.map(|simulator| {
-                Arc::new(SimInfo {
-                    world: simulator.world,
-                    robot_radius: SimConfig::default().robot.radius,
-                })
+                let config = match &parts {
+                    Some(parts) => parts.sim_config(simulator.noise),
+                    None => SimConfig::default(),
+                };
+                Arc::new(SimInfo::new(
+                    simulator.world,
+                    &config,
+                    parts.as_ref().map(|parts| parts.look()),
+                    parts
+                        .as_ref()
+                        .map_or_else(RobotTopics::default, |parts| parts.topics()),
+                ))
             });
         }
     }

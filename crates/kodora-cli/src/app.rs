@@ -26,6 +26,8 @@ pub struct AppArgs {
     pub tab: Option<String>,
     /// Open the panel of this node (screenshots).
     pub node: Option<String>,
+    /// Show the robot in 3D (screenshots).
+    pub three_d: bool,
     /// Open this file in the Code tab: `PATH` or `PATH:LINE`, relative to
     /// the project (tests and screenshots).
     pub file: Option<String>,
@@ -67,6 +69,7 @@ fn open(args: AppArgs) -> Result<i32, CliError> {
         start: args.start,
         tab: args.tab.as_deref().and_then(Tab::from_name),
         node: args.node,
+        three_d: args.three_d,
         file,
         launcher: Launcher {
             python: kodora_python(),

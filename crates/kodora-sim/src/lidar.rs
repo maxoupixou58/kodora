@@ -1,4 +1,5 @@
-//! A simulated laser scanner (lidar): rays cast from the robot's center.
+//! A simulated laser scanner (lidar): rays cast from where it is on the
+//! robot.
 
 use std::f64::consts::{PI, TAU};
 
@@ -21,6 +22,11 @@ pub struct LidarConfig {
     pub field_of_view: f64,
     /// Standard deviation of the noise added to each distance (meters).
     pub noise: f64,
+    /// Standard deviation of the noise that grows with the distance, as a
+    /// fraction of it (0.01: 1 %), added to `noise`.
+    pub noise_relative: f64,
+    /// Turns per second (Hz).
+    pub rate: f64,
 }
 
 impl Default for LidarConfig {
@@ -31,6 +37,28 @@ impl Default for LidarConfig {
             range_max: 6.0,
             field_of_view: TAU,
             noise: 0.01,
+            noise_relative: 0.0,
+            rate: 10.0,
+        }
+    }
+}
+
+/// A lidar on the robot: its settings, and where it is in the robot's
+/// frame (x forward, y to the left, from the point the robot turns around).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LidarMount {
+    pub config: LidarConfig,
+    pub at: Point,
+    /// Where its angle 0 points, from the robot's front (radians).
+    pub yaw: f64,
+}
+
+impl Default for LidarMount {
+    fn default() -> Self {
+        Self {
+            config: LidarConfig::default(),
+            at: Point::default(),
+            yaw: 0.0,
         }
     }
 }
@@ -49,7 +77,7 @@ impl LidarConfig {
         }
     }
 
-    /// Measures the distances around a robot at `position`, heading `yaw`.
+    /// Measures the distances around a lidar at `position`, heading `yaw`.
     /// With `rng`, noise is added.
     pub fn scan(
         &self,
@@ -74,7 +102,8 @@ impl LidarConfig {
             scan.ranges[index] = match world.ray_hit(position, direction, self.range_max) {
                 None => f64::INFINITY,
                 Some(distance) => {
-                    let noise = rng.as_deref_mut().map_or(0.0, |rng| rng.normal(self.noise));
+                    let deviation = self.noise + self.noise_relative * distance;
+                    let noise = rng.as_deref_mut().map_or(0.0, |rng| rng.normal(deviation));
                     (distance + noise).max(self.range_min)
                 }
             };
@@ -131,5 +160,25 @@ mod tests {
         assert_eq!(scan.ranges[2], f64::INFINITY);
         assert!(close(scan.ranges[0], 1.0, 0.05));
         assert_ne!(scan.ranges[0], 1.0);
+    }
+
+    #[test]
+    fn relative_noise_grows_with_the_distance() {
+        let world = World::empty(20.0, 4.0);
+        let lidar = LidarConfig {
+            rays: 4, // behind (1 m), right, ahead (19 m), left
+            range_max: 25.0,
+            noise: 0.0,
+            noise_relative: 0.01,
+            ..LidarConfig::default()
+        };
+        let mut rng = Rng::new(7);
+        let (mut near, mut far) = (0.0_f64, 0.0_f64);
+        for _ in 0..200 {
+            let scan = lidar.scan(&world, Point::new(1.0, 2.0), 0.0, Some(&mut rng));
+            near = near.max((scan.ranges[0] - 1.0).abs());
+            far = far.max((scan.ranges[2] - 19.0).abs());
+        }
+        assert!(near < 0.05 && far > 0.1, "near {near}, far {far}");
     }
 }

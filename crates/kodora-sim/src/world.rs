@@ -22,7 +22,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::SimError;
-use crate::geometry::{Circle, Point, Rect, Segment};
+use crate::geometry::{Circle, Footprint, Point, Rect, Segment, segment_touches_polygon};
 
 /// Meters per pixel of a map image, when the world file does not say.
 pub const DEFAULT_RESOLUTION: f64 = 0.05;
@@ -239,6 +239,30 @@ impl World {
                 .as_ref()
                 .is_some_and(|grid| grid.touches_disc(center, radius))
     }
+
+    /// Whether the convex polygon `corners` (a robot made of parts, where
+    /// it is) touches an obstacle or a border wall.
+    pub fn touches_polygon(&self, corners: &[Point]) -> bool {
+        self.border()
+            .iter()
+            .chain(&self.walls)
+            .any(|wall| segment_touches_polygon(wall, corners))
+            || self.boxes.iter().any(|b| b.touches_polygon(corners))
+            || self.cylinders.iter().any(|c| c.touches_polygon(corners))
+            || self
+                .grid
+                .as_ref()
+                .is_some_and(|grid| grid.touches_polygon(corners))
+    }
+
+    /// Whether a robot of shape `footprint` at `position`, heading `yaw`,
+    /// touches an obstacle or a border wall.
+    pub fn touches(&self, footprint: &Footprint, position: Point, yaw: f64) -> bool {
+        match footprint {
+            Footprint::Disc { radius } => self.touches_disc(position, *radius),
+            Footprint::Polygon { .. } => self.touches_polygon(&footprint.corners_at(position, yaw)),
+        }
+    }
 }
 
 fn point([x, y]: [f64; 2]) -> Point {
@@ -448,6 +472,32 @@ impl Grid {
         }
     }
 
+    /// Whether the convex polygon `corners` overlaps an occupied cell.
+    pub fn touches_polygon(&self, corners: &[Point]) -> bool {
+        let size = self.resolution;
+        let cell = |value: f64| (value / size).floor() as i64;
+        let (mut low, mut high) = (
+            Point::new(f64::MAX, f64::MAX),
+            Point::new(f64::MIN, f64::MIN),
+        );
+        for corner in corners {
+            low = Point::new(low.x.min(corner.x), low.y.min(corner.y));
+            high = Point::new(high.x.max(corner.x), high.y.max(corner.y));
+        }
+        (cell(low.y)..=cell(high.y)).any(|row| {
+            (cell(low.x)..=cell(high.x)).any(|column| {
+                self.is_occupied(column, row)
+                    && Rect {
+                        center: Point::new((column as f64 + 0.5) * size, (row as f64 + 0.5) * size),
+                        width: size,
+                        height: size,
+                        angle: 0.0,
+                    }
+                    .touches_polygon(corners)
+            })
+        })
+    }
+
     /// Whether a disc of `radius` at `center` overlaps an occupied cell.
     pub fn touches_disc(&self, center: Point, radius: f64) -> bool {
         let size = self.resolution;
@@ -637,6 +687,44 @@ cylinders: [{ center: [6, 2], radius: 0.5 }]",
         let grid = grid();
         assert!(grid.touches_disc(Point::new(1.3, 0.25), 0.25));
         assert!(!grid.touches_disc(Point::new(1.2, 0.25), 0.25));
+    }
+
+    /// A robot 0.4 m long and 0.2 m wide, its turning point 0.1 m behind
+    /// its middle.
+    fn long_robot() -> Footprint {
+        Footprint::Polygon {
+            corners: vec![
+                Point::new(-0.1, -0.1),
+                Point::new(0.3, -0.1),
+                Point::new(0.3, 0.1),
+                Point::new(-0.1, 0.1),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_polygon_touches_what_its_outline_reaches() {
+        let mut world = parse(
+            "size: [4, 4]
+boxes: [{ center: [3, 3], size: [1, 1] }]",
+        )
+        .unwrap();
+        let robot = long_robot();
+        // Its nose reaches the box at x = 2.5; its tail does not.
+        assert!(world.touches(&robot, Point::new(2.25, 3.0), 0.0));
+        assert!(!world.touches(&robot, Point::new(2.25, 3.0), std::f64::consts::PI));
+        // A disc of the same reach would touch both ways.
+        let disc = Footprint::Disc {
+            radius: robot.radius(),
+        };
+        assert!(world.touches(&disc, Point::new(2.25, 3.0), std::f64::consts::PI));
+        assert!(world.touches(&robot, Point::new(0.05, 1.0), 0.0), "border");
+        assert!(!world.touches(&robot, Point::new(1.0, 1.0), 0.0));
+
+        world.grid = Some(grid());
+        // The occupied cell is x 1.5 to 2, y 0 to 0.5.
+        assert!(world.touches(&robot, Point::new(1.25, 0.3), 0.0));
+        assert!(!world.touches(&robot, Point::new(1.1, 0.3), 0.0));
     }
 
     #[test]

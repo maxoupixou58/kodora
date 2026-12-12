@@ -1,7 +1,8 @@
-//! The Robot tab: the simulated world, the robot and what its lidar sees,
-//! from above (2D) or in 3D: the prototype of the robot builder's view
-//! ([`crate::scene3d`]). The simulation stays 2D: in 3D, the obstacles
-//! get a height, and the lidar sees in a plane.
+//! The Robot tab: the simulated world, the robot and what its lidars see,
+//! from above (2D) or in 3D ([`crate::scene3d`]). A robot made of parts is
+//! drawn with the blocks of its parts; the robot of a project without parts
+//! is a disc. The simulation stays 2D: in 3D, the obstacles get a height,
+//! and a lidar sees in a plane.
 
 use eframe::egui::{
     self, Color32, ColorImage, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
@@ -9,7 +10,7 @@ use eframe::egui::{
 };
 use kodora_core::msgs::{LaserScan, Pose};
 use kodora_sim::geometry::{Point, Segment};
-use kodora_sim::{Grid, SimInfo, World};
+use kodora_sim::{Block3, Grid, RobotLook, Shape3, SimInfo, World};
 use std::time::Duration;
 
 use crate::link::Latest;
@@ -57,6 +58,11 @@ pub struct RobotTab {
 }
 
 impl RobotTab {
+    /// Shows the robot in 3D, as the 3D button does.
+    pub fn show_3d(&mut self) {
+        self.three_d = true;
+    }
+
     /// Shows the world of `sim`, and the robot as `latest` says. `running`:
     /// the robot runs (else, the world of robot.yaml is shown).
     pub fn show(&mut self, ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest, running: bool) {
@@ -196,19 +202,30 @@ impl RobotTab {
         }
         let radius = sim.robot_radius;
         if let Some(odometry) = &latest.odometry {
-            draw_robot(&painter, &view, &odometry.pose, radius, None, ODOMETRY);
+            match &sim.robot {
+                Some(look) => draw_outline(&painter, &view, &odometry.pose, look, ODOMETRY),
+                None => draw_robot(&painter, &view, &odometry.pose, radius, None, ODOMETRY),
+            }
         }
-        match &latest.pose {
-            Some(pose) => {
-                if let Some((scan_pose, scan)) = &latest.scan {
-                    draw_scan(&painter, &view, scan_pose, scan);
+        let (pose, running) = match &latest.pose {
+            Some(pose) => (*pose, true),
+            None => (
+                Pose::planar(world.start.x, world.start.y, world.start_yaw),
+                false,
+            ),
+        };
+        if running {
+            for (index, scan) in latest.scans.iter().enumerate() {
+                if let Some((scan_pose, scan)) = scan {
+                    let (origin, yaw) = scan_origin(sim, index, scan_pose);
+                    draw_scan(&painter, &view, origin, yaw, scan);
                 }
-                draw_robot(&painter, &view, pose, radius, Some(ROBOT), Color32::WHITE);
             }
-            None => {
-                let start = Pose::planar(world.start.x, world.start.y, world.start_yaw);
-                draw_robot(&painter, &view, &start, radius, Some(OBSTACLE), MUTED);
-            }
+        }
+        match (&sim.robot, running) {
+            (Some(look), _) => draw_parts(&painter, &view, &pose, look),
+            (None, true) => draw_robot(&painter, &view, &pose, radius, Some(ROBOT), Color32::WHITE),
+            (None, false) => draw_robot(&painter, &view, &pose, radius, Some(OBSTACLE), MUTED),
         }
     }
 
@@ -333,14 +350,119 @@ fn draw_robot(
     painter.line_segment([center, nose], Stroke::new(2.0, line));
 }
 
-fn draw_scan(painter: &Painter, view: &View, pose: &Pose, scan: &LaserScan) {
-    let origin = Point::new(pose.position.x, pose.position.y);
+/// A robot made of parts seen from above: its blocks, the highest drawn
+/// last, and its outline.
+fn draw_parts(painter: &Painter, view: &View, pose: &Pose, look: &RobotLook) {
+    let mut blocks: Vec<&Block3> = look.blocks.iter().collect();
+    blocks.sort_by(|a, b| block_top(a).total_cmp(&block_top(b)));
+    for block in blocks {
+        let points: Vec<Pos2> = block_outline(block)
+            .into_iter()
+            .map(|point| view.to_screen(on_robot(pose, point)))
+            .collect();
+        let [r, g, b] = block.color;
+        painter.add(Shape::convex_polygon(
+            points,
+            Color32::from_rgb(r, g, b),
+            Stroke::new(0.5, BACKGROUND),
+        ));
+    }
+    draw_outline(painter, view, pose, look, Color32::WHITE);
+}
+
+/// The outline of a robot made of parts, and a line to where it heads.
+fn draw_outline(painter: &Painter, view: &View, pose: &Pose, look: &RobotLook, color: Color32) {
+    let points: Vec<Pos2> = look
+        .footprint
+        .iter()
+        .map(|point| view.to_screen(on_robot(pose, *point)))
+        .collect();
+    painter.add(Shape::closed_line(points, Stroke::new(1.5, color)));
+    let front = look
+        .footprint
+        .iter()
+        .map(|point| point.x)
+        .fold(0.0, f64::max);
+    let line = [Point::default(), Point::new(front, 0.0)]
+        .map(|point| view.to_screen(on_robot(pose, point)));
+    painter.line_segment(line, Stroke::new(2.0, color));
+}
+
+/// The point `point` of the robot's frame, for a robot at `pose`.
+fn on_robot(pose: &Pose, point: Point) -> Point {
+    Point::new(pose.position.x, pose.position.y) + point.rotated(pose.yaw())
+}
+
+/// Where the lidar number `index` was, and where its angle 0 pointed, when
+/// the robot was at `pose`.
+fn scan_origin(sim: &SimInfo, index: usize, pose: &Pose) -> (Point, f64) {
+    match sim.topics.scans.get(index) {
+        Some(scan) => (on_robot(pose, scan.at), pose.yaw() + scan.yaw),
+        None => (Point::new(pose.position.x, pose.position.y), pose.yaw()),
+    }
+}
+
+/// The highest point of a block.
+fn block_top(block: &Block3) -> f64 {
+    match &block.shape {
+        Shape3::Box { center, size, .. } => center[2] + size[2] / 2.0,
+        Shape3::Cylinder {
+            center,
+            radius,
+            length,
+            axis,
+        } => {
+            let upright = axis[2].abs();
+            center[2] + upright * length / 2.0 + (1.0 - upright * upright).max(0.0).sqrt() * radius
+        }
+    }
+}
+
+/// A block seen from above, in the robot's frame.
+fn block_outline(block: &Block3) -> Vec<Point> {
+    match &block.shape {
+        Shape3::Box { center, size, yaw } => {
+            let (w, h) = (size[0] / 2.0, size[1] / 2.0);
+            [(-w, -h), (w, -h), (w, h), (-w, h)]
+                .into_iter()
+                .map(|(x, y)| Point::new(center[0], center[1]) + Point::new(x, y).rotated(*yaw))
+                .collect()
+        }
+        Shape3::Cylinder {
+            center,
+            radius,
+            length,
+            axis,
+        } => {
+            let middle = Point::new(center[0], center[1]);
+            if axis[2].abs() > 0.7 {
+                (0..16)
+                    .map(|k| {
+                        middle
+                            + Point::from_angle(k as f64 * std::f64::consts::TAU / 16.0) * *radius
+                    })
+                    .collect()
+            } else {
+                let along = Point::new(axis[0], axis[1]) * (length / 2.0);
+                let across = Point::new(-axis[1], axis[0]) * *radius;
+                vec![
+                    middle - along - across,
+                    middle + along - across,
+                    middle + along + across,
+                    middle - along + across,
+                ]
+            }
+        }
+    }
+}
+
+fn draw_scan(painter: &Painter, view: &View, origin: Point, yaw: f64, scan: &LaserScan) {
     let start = view.to_screen(origin);
     for (index, range) in scan.ranges.iter().enumerate() {
         if !range.is_finite() {
             continue;
         }
-        let hit = origin + Point::from_angle(pose.yaw() + scan.angle(index)) * *range;
+        let hit = origin + Point::from_angle(yaw + scan.angle(index)) * *range;
         let hit = view.to_screen(hit);
         painter.line_segment([start, hit], Stroke::new(1.0, LIDAR_RAY));
         painter.circle_filled(hit, 2.5, LIDAR);
@@ -371,6 +493,7 @@ fn world_blocks(world: &World) -> Vec<Block> {
                 base: on_floor(cylinder.center),
                 radius: cylinder.radius as f32,
                 height: OBSTACLE_HEIGHT,
+                axis: Vec3::UP,
             },
             color: OBSTACLE,
             name: format!("cylinder, radius {:.2} m", cylinder.radius),
@@ -470,14 +593,13 @@ fn on_floor(point: Point) -> Vec3 {
     Vec3::new(point.x as f32, point.y as f32, 0.0)
 }
 
-/// The robot in 3D, where the simulator says it is (or at its start, in
-/// gray, when it does not run), what its lidar sees, where it went, and
-/// where its wheels say it is.
+/// The robot in 3D, where the simulator says it is (or at its start when
+/// it does not run; the robot without parts in gray), what its lidars see,
+/// where it went, and where its wheels say it is.
 fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
     let radius = sim.robot_radius as f32;
     let body_height = radius * 0.6;
     let lidar = (radius * 0.35, radius * 0.3);
-    let lidar_center = body_height + 0.01 + lidar.1 / 2.0;
 
     let floor = |p: Point| Vec3::new(p.x as f32, p.y as f32, 0.003);
     for (a, b) in latest.trail.iter().zip(latest.trail.iter().skip(1)) {
@@ -486,15 +608,24 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
             .push((floor(*a), floor(*b), Stroke::new(1.5, TRAIL)));
     }
     if let Some(odometry) = &latest.odometry {
-        let center = Point::new(odometry.pose.position.x, odometry.pose.position.y);
-        let ring = |k: usize| {
-            let angle = k as f64 * std::f64::consts::TAU / 32.0;
-            floor(center + Point::from_angle(angle) * f64::from(radius))
+        // Its outline on the floor.
+        let outline: Vec<Point> = match &sim.robot {
+            Some(look) => look
+                .footprint
+                .iter()
+                .map(|point| on_robot(&odometry.pose, *point))
+                .collect(),
+            None => (0..32)
+                .map(|k| {
+                    let angle = k as f64 * std::f64::consts::TAU / 32.0;
+                    on_robot(&odometry.pose, Point::from_angle(angle) * f64::from(radius))
+                })
+                .collect(),
         };
-        for k in 0..32 {
+        for (a, b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
             scene
                 .floor_lines
-                .push((ring(k), ring(k + 1), Stroke::new(1.5, ODOMETRY)));
+                .push((floor(*a), floor(*b), Stroke::new(1.5, ODOMETRY)));
         }
     }
 
@@ -506,6 +637,90 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
             OBSTACLE,
         ),
     };
+    match &sim.robot {
+        Some(look) => parts_3d(scene, &pose, look),
+        None => disc_3d(scene, &pose, radius, color),
+    }
+
+    // What the lidars see, each in its plane.
+    if latest.pose.is_none() {
+        return;
+    }
+    for (index, scan) in latest.scans.iter().enumerate() {
+        let Some((scan_pose, scan)) = scan else {
+            continue;
+        };
+        let height = match (&sim.robot, sim.topics.scans.get(index)) {
+            (Some(_), Some(topic)) => topic.height as f32,
+            _ => body_height + 0.01 + lidar.1 / 2.0,
+        };
+        let (origin, yaw) = scan_origin(sim, index, scan_pose);
+        let start = Vec3::new(origin.x as f32, origin.y as f32, height);
+        for (ray, range) in scan.ranges.iter().enumerate() {
+            if !range.is_finite() {
+                continue;
+            }
+            let hit = origin + Point::from_angle(yaw + scan.angle(ray)) * *range;
+            let hit = Vec3::new(hit.x as f32, hit.y as f32, height);
+            scene.lines.push((start, hit, Stroke::new(1.0, LIDAR_RAY)));
+            scene.dots.push((hit, 2.5, LIDAR));
+        }
+    }
+}
+
+/// The blocks of a robot made of parts, for a robot at `pose`.
+fn parts_3d(scene: &mut Scene, pose: &Pose, look: &RobotLook) {
+    let yaw = pose.yaw();
+    let place = |[x, y, z]: [f64; 3]| {
+        let point = on_robot(pose, Point::new(x, y));
+        Vec3::new(point.x as f32, point.y as f32, z as f32)
+    };
+    for block in &look.blocks {
+        let solid = match &block.shape {
+            Shape3::Box {
+                center,
+                size,
+                yaw: turn,
+            } => Solid::Cuboid {
+                base: place([center[0], center[1], center[2] - size[2] / 2.0]),
+                size: Vec3::new(size[0] as f32, size[1] as f32, size[2] as f32),
+                yaw: (yaw + turn) as f32,
+            },
+            Shape3::Cylinder {
+                center,
+                radius,
+                length,
+                axis,
+            } => {
+                let half = length / 2.0;
+                let base = [
+                    center[0] - axis[0] * half,
+                    center[1] - axis[1] * half,
+                    center[2] - axis[2] * half,
+                ];
+                let turned = Point::new(axis[0], axis[1]).rotated(yaw);
+                Solid::Cylinder {
+                    base: place(base),
+                    radius: *radius as f32,
+                    height: *length as f32,
+                    axis: Vec3::new(turned.x as f32, turned.y as f32, axis[2] as f32),
+                }
+            }
+        };
+        let [r, g, b] = block.color;
+        scene.blocks.push(Block {
+            solid,
+            color: Color32::from_rgb(r, g, b),
+            name: block.name.clone(),
+        });
+    }
+}
+
+/// The robot of a project without parts: a disc with two wheels, a mark at
+/// its front, and its lidar on top.
+fn disc_3d(scene: &mut Scene, pose: &Pose, radius: f32, color: Color32) {
+    let body_height = radius * 0.6;
+    let lidar = (radius * 0.35, radius * 0.3);
     let center = Point::new(pose.position.x, pose.position.y);
     let yaw = pose.yaw() as f32;
     let (sin, cos) = yaw.sin_cos();
@@ -538,6 +753,7 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
             base: at(0.0, 0.0, 0.01),
             radius,
             height: body_height - 0.01,
+            axis: Vec3::UP,
         },
         color,
         "the robot",
@@ -557,6 +773,7 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
             base: at(0.0, 0.0, body_height + 0.01),
             radius: lidar.0,
             height: lidar.1,
+            axis: Vec3::UP,
         },
         LIDAR_BODY,
         "the lidar",
@@ -570,23 +787,6 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
         LIDAR_BODY,
         "the lidar",
     ));
-
-    // What the lidar sees, in its plane.
-    if latest.pose.is_some()
-        && let Some((pose, scan)) = &latest.scan
-    {
-        let origin = Point::new(pose.position.x, pose.position.y);
-        let start = Vec3::new(origin.x as f32, origin.y as f32, lidar_center);
-        for (index, range) in scan.ranges.iter().enumerate() {
-            if !range.is_finite() {
-                continue;
-            }
-            let hit = origin + Point::from_angle(pose.yaw() + scan.angle(index)) * *range;
-            let hit = Vec3::new(hit.x as f32, hit.y as f32, lidar_center);
-            scene.lines.push((start, hit, Stroke::new(1.0, LIDAR_RAY)));
-            scene.dots.push((hit, 2.5, LIDAR));
-        }
-    }
 }
 
 /// A bar of a round length (0.1 m, 0.2 m, 0.5 m, 1 m...), at least 60
@@ -695,6 +895,8 @@ mod tests {
         let sim = SimInfo {
             world,
             robot_radius: 0.15,
+            robot: None,
+            topics: kodora_sim::RobotTopics::default(),
         };
         let mut scene = Scene::default();
         robot_3d(&mut scene, &sim, &Latest::default());
@@ -705,5 +907,109 @@ mod tests {
             .unwrap();
         assert_eq!(robot.color, OBSTACLE);
         assert!(scene.lines.is_empty() && scene.dots.is_empty());
+    }
+
+    #[test]
+    fn a_robot_made_of_parts_is_drawn_from_its_blocks() {
+        use kodora_sim::{RobotTopics, ScanTopic};
+        let world = World::parse(
+            "size: [4, 4]\n",
+            std::path::Path::new("room.yaml"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let block = |name: &str, shape| Block3 {
+            name: name.to_owned(),
+            shape,
+            color: [10, 20, 30],
+        };
+        let sim = SimInfo {
+            world,
+            robot_radius: 0.15,
+            robot: Some(RobotLook {
+                footprint: vec![
+                    Point::new(-0.1, -0.1),
+                    Point::new(0.15, -0.1),
+                    Point::new(0.15, 0.1),
+                    Point::new(-0.1, 0.1),
+                ],
+                blocks: vec![
+                    block(
+                        "plate",
+                        Shape3::Box {
+                            center: [0.1, 0.0, 0.05],
+                            size: [0.2, 0.1, 0.02],
+                            yaw: 0.0,
+                        },
+                    ),
+                    block(
+                        "wheel",
+                        Shape3::Cylinder {
+                            center: [0.0, 0.1, 0.03],
+                            radius: 0.03,
+                            length: 0.02,
+                            axis: [0.0, 1.0, 0.0],
+                        },
+                    ),
+                ],
+            }),
+            topics: RobotTopics {
+                scans: vec![ScanTopic {
+                    topic: "/front".to_owned(),
+                    at: Point::new(0.05, 0.0),
+                    yaw: 0.0,
+                    height: 0.12,
+                }],
+                odom: None,
+            },
+        };
+        // The robot at (2, 3), facing +y: its front is +y, its left -x.
+        let pose = Pose::planar(2.0, 3.0, std::f64::consts::FRAC_PI_2);
+        let scan = LaserScan {
+            angle_min: -1.0,
+            angle_max: 1.0,
+            range_min: 0.1,
+            range_max: 5.0,
+            ranges: vec![1.0, 1.0, f64::INFINITY],
+        };
+        let latest = Latest {
+            pose: Some(pose),
+            scans: vec![Some((pose, scan))],
+            ..Latest::default()
+        };
+        let mut scene = Scene::default();
+        robot_3d(&mut scene, &sim, &latest);
+        let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-5;
+
+        let names: Vec<&str> = scene.blocks.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["plate", "wheel"]);
+        let Solid::Cuboid { base, size, yaw } = scene.blocks[0].solid else {
+            panic!("{:?}", scene.blocks[0]);
+        };
+        assert!(close(base, Vec3::new(2.0, 3.1, 0.04)), "{base:?}");
+        assert_eq!(size, Vec3::new(0.2, 0.1, 0.02));
+        assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // The wheel's axle turns with the robot: along -x, its base on the
+        // inner side.
+        let Solid::Cylinder { base, axis, .. } = scene.blocks[1].solid else {
+            panic!("{:?}", scene.blocks[1]);
+        };
+        assert!(close(axis, Vec3::new(-1.0, 0.0, 0.0)), "{axis:?}");
+        assert!(close(base, Vec3::new(1.91, 3.0, 0.03)), "{base:?}");
+
+        // The rays start at the lidar, in its plane; a ray that saw nothing
+        // is not drawn.
+        assert_eq!(scene.lines.len(), 2);
+        for &(start, end, _) in &scene.lines {
+            assert!(close(start, Vec3::new(2.0, 3.05, 0.12)), "{start:?}");
+            assert!((end.z - 0.12).abs() < 1e-6);
+        }
+        // The first ray, 1 rad to the right of the front.
+        let first = scene.lines[0].1;
+        let expected = Point::new(2.0, 3.05) + Point::from_angle(std::f64::consts::FRAC_PI_2 - 1.0);
+        assert!(
+            close(first, Vec3::new(expected.x as f32, expected.y as f32, 0.12)),
+            "{first:?}"
+        );
     }
 }

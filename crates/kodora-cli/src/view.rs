@@ -20,6 +20,7 @@ pub const TABS: [&str; 5] = ["robot", "graph", "code", "topics", "logs"];
 pub struct Automation {
     pub tab: Option<String>,
     pub node: Option<String>,
+    pub three_d: bool,
     pub exit_after: Option<Duration>,
     pub screenshot: Option<PathBuf>,
 }
@@ -56,6 +57,7 @@ pub fn run(
         project: local.map(|robot| robot.root),
         tab: automation.tab.as_deref().and_then(Tab::from_name),
         node: automation.node,
+        three_d: automation.three_d,
         automation: kodora_view::Automation {
             exit_after: automation.exit_after,
             screenshot: automation.screenshot,

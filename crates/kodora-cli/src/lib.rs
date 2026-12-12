@@ -76,6 +76,9 @@ enum Command {
         /// Open the panel of this node (for tests and screenshots).
         #[arg(long, hide = true)]
         node: Option<String>,
+        /// Show the robot in 3D (for tests and screenshots).
+        #[arg(long = "3d", hide = true)]
+        three_d: bool,
         /// Open this file of the project in the Code tab, at a line if
         /// given as `PATH:LINE` (for tests and screenshots).
         #[arg(long, value_name = "PATH[:LINE]", hide = true)]
@@ -205,6 +208,9 @@ enum Command {
         /// Open the panel of this node (for tests and screenshots).
         #[arg(long, hide = true)]
         node: Option<String>,
+        /// Show the robot in 3D (for tests and screenshots).
+        #[arg(long = "3d", hide = true)]
+        three_d: bool,
         /// Close the window after this many seconds (for tests).
         #[arg(long, value_name = "SECONDS", hide = true)]
         exit_after: Option<f64>,
@@ -372,6 +378,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             python,
             tab,
             node,
+            three_d,
             file,
             exit_after,
             screenshot,
@@ -382,6 +389,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             python,
             tab,
             node,
+            three_d,
             file,
             exit_after: exit_after.and_then(seconds),
             screenshot,
@@ -469,6 +477,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             robot,
             tab,
             node,
+            three_d,
             exit_after,
             screenshot,
         } => view::run(
@@ -477,6 +486,7 @@ fn execute(command: Command) -> Result<i32, CliError> {
             view::Automation {
                 tab,
                 node,
+                three_d,
                 exit_after: exit_after.and_then(seconds),
                 screenshot,
             },

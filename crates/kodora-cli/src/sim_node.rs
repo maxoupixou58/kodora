@@ -1,5 +1,5 @@
-//! The simulator node that `kd run` starts when `robot.yaml` has a
-//! `simulator:` section.
+//! The simulator that `kd run` starts when `robot.yaml` has a `simulator:`
+//! section.
 //!
 //! It runs in a thread of `kd run` and talks through the same router as the
 //! Python nodes:
@@ -15,6 +15,13 @@
 //! It also offers the service `/sim/reset` (`Empty` → `Empty`), which puts
 //! the robot back at the start, and sends the world to the window on
 //! request (`kd/@sim/world`, see [`SimInfo`]).
+//!
+//! Without `parts:`, one node `sim` does all of it. A robot made of parts
+//! has one node per part instead, named as in `parts:`: each lidar
+//! publishes its `/scan` at its own rate, the drive listens to `/cmd_vel`
+//! and publishes `/odom` if its motors have encoders, with the topics
+//! renamed by robot.yaml. The hidden node `_sim` keeps `/sim/pose`,
+//! `/sim/reset`, the world and the keyboard.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +31,8 @@ use std::time::{Duration, Instant};
 use kodora_core::log::{Level, LogBook};
 use kodora_core::msgs::{Empty, LaserScan, Message, Odometry, Pose, Twist};
 use kodora_core::{Inbox, Node, Offer, Publisher, Received, Service};
-use kodora_sim::{SimConfig, SimInfo, Simulation};
+use kodora_parts::Assembly;
+use kodora_sim::{RobotTopics, SimConfig, SimInfo, Simulation};
 
 use crate::error::CliError;
 use kodora_project::config::SimulatorConfig;
@@ -32,14 +40,16 @@ use kodora_project::config::SimulatorConfig;
 /// Name of the simulator node.
 pub const NAME: &str = kodora_project::plan::SIMULATOR;
 
+/// Name of the simulator's own node beside the nodes of the parts: hidden,
+/// so that the graph shows the parts.
+pub const HIDDEN_NAME: &str = kodora_project::plan::HIDDEN_SIMULATOR;
+
 /// Physics steps per second.
 const RATE_HZ: u32 = 50;
 /// Odometry is published every this many steps (25 Hz). The true pose is
-/// published at every step, before the scan: so a scan always arrives right
-/// after the pose it was taken from (the window draws them together).
+/// published at every step, before the scans: so a scan always arrives
+/// right after the pose it was taken from (the window draws them together).
 const ODOM_EVERY: u64 = 2;
-/// The lidar turns once every this many steps (10 Hz).
-const SCAN_EVERY: u64 = 5;
 
 /// The running simulator. Stop it with [`SimNode::stop`].
 pub struct SimNode {
@@ -50,61 +60,123 @@ pub struct SimNode {
 /// Everything the simulator thread owns.
 struct Running {
     sim: Simulation,
-    // The node and the subscribers must stay alive while the thread runs.
-    _node: Node,
+    // The nodes and the subscribers must stay alive while the thread runs.
+    _nodes: Vec<Node>,
     _subscribers: Vec<kodora_core::Subscriber>,
     _reset: Service,
     _world: Offer,
     inbox: Inbox,
     teleop: u64,
-    scan: Publisher,
-    odom: Publisher,
     pose: Publisher,
+    /// `None`: the robot has no encoders.
+    odom: Option<Publisher>,
+    scans: Vec<Scan>,
     prefix: String,
     log: Option<Arc<LogBook>>,
     reported_publish_error: bool,
 }
 
+/// A lidar's publisher: it publishes the turns of the lidar `index` of the
+/// simulation, every `every` steps.
+struct Scan {
+    publisher: Publisher,
+    index: usize,
+    every: u64,
+}
+
 impl SimNode {
-    /// Creates the simulation, connects to the router and starts the
-    /// simulator thread. `prefix` starts every line it prints; the lines
-    /// are also published in `log`.
+    /// Creates the simulation of the robot (made of `parts`, or a disc),
+    /// connects to the router and starts the simulator thread. `prefix`
+    /// starts every line it prints; the lines are also published in `log`.
     pub fn start(
         config: &SimulatorConfig,
+        parts: Option<&Assembly>,
         endpoint: &str,
         prefix: String,
         log: Option<Arc<LogBook>>,
     ) -> Result<Self, CliError> {
-        let sim = Simulation::new(
-            config.world.clone(),
-            SimConfig {
+        let sim_config = match parts {
+            Some(parts) => parts.sim_config(config.noise),
+            None => SimConfig {
                 noise: config.noise,
                 ..SimConfig::default()
             },
-        )?;
-        let node = Node::connect(NAME, endpoint)?;
-        node.set_program("simulator");
-        let inbox = Inbox::new();
-        let commands = node.subscriber("cmd_vel", Twist::schema(), &inbox)?;
-        let teleop = node.subscriber("cmd_vel/teleop", Twist::schema(), &inbox)?;
-        let reset = node.service("sim/reset", Empty::schema(), Empty::schema(), &inbox)?;
-        let info = SimInfo {
-            world: sim.world().clone(),
-            robot_radius: sim.config().robot.radius,
         };
+        let sim = Simulation::new(config.world.clone(), sim_config)?;
+        let info = SimInfo::new(
+            sim.world().clone(),
+            sim.config(),
+            parts.map(Assembly::look),
+            parts.map_or_else(RobotTopics::default, Assembly::topics),
+        );
+        let main = Node::connect(if parts.is_some() { HIDDEN_NAME } else { NAME }, endpoint)?;
+        main.set_program("simulator");
+        let inbox = Inbox::new();
+        let reset = main.service("sim/reset", Empty::schema(), Empty::schema(), &inbox)?;
         // Serializing numbers and lists cannot fail.
         let world_json = serde_json::to_vec(&info).unwrap_or_default();
-        let world = node.offer("sim/world", move || world_json.clone())?;
+        let world = main.offer("sim/world", move || world_json.clone())?;
+        let mut subscribers = vec![];
+        let mut nodes = Vec::new();
+        let mut scans = Vec::new();
+        let odom = match parts {
+            None => {
+                subscribers.push(main.subscriber("cmd_vel", Twist::schema(), &inbox)?);
+                scans.push(Scan {
+                    publisher: main.publisher("scan", LaserScan::schema())?,
+                    index: 0,
+                    every: steps(sim.config().lidars[0].config.rate),
+                });
+                Some(main.publisher("odom", Odometry::schema())?)
+            }
+            Some(parts) => {
+                let connect = |name: &str| -> Result<Node, CliError> {
+                    let node = Node::connect(name, endpoint)?;
+                    if let Some(described) = parts.nodes.iter().find(|node| node.name == name) {
+                        node.set_program(&described.program);
+                    }
+                    Ok(node)
+                };
+                let mut odom = None;
+                if let Some(drive) = &parts.drive {
+                    let node = connect(&drive.key)?;
+                    subscribers.push(node.subscriber(
+                        &drive.topic("cmd_vel"),
+                        Twist::schema(),
+                        &inbox,
+                    )?);
+                    if drive.encoder_step.is_some() {
+                        odom = Some(node.publisher(&drive.topic("odom"), Odometry::schema())?);
+                    }
+                    nodes.push(node);
+                }
+                for (index, lidar) in parts.lidars.iter().enumerate() {
+                    let node = connect(&lidar.key)?;
+                    scans.push(Scan {
+                        publisher: node.publisher(&lidar.topic("scan"), LaserScan::schema())?,
+                        index,
+                        every: steps(lidar.config.rate),
+                    });
+                    nodes.push(node);
+                }
+                odom
+            }
+        };
+        // Declared last: without parts, `kd node list` shows `sim`'s topics
+        // in the order of earlier versions (`/scan /odom /sim/pose`).
+        let pose = main.publisher("sim/pose", Pose::schema())?;
+        subscribers.push(main.subscriber("cmd_vel/teleop", Twist::schema(), &inbox)?);
+        nodes.push(main);
         let running = Running {
             sim,
-            scan: node.publisher("scan", LaserScan::schema())?,
-            odom: node.publisher("odom", Odometry::schema())?,
-            pose: node.publisher("sim/pose", Pose::schema())?,
-            teleop: teleop.id(),
-            _subscribers: vec![commands, teleop],
+            pose,
+            odom,
+            scans,
+            teleop: subscribers.last().map_or(0, |teleop| teleop.id()),
+            _subscribers: subscribers,
             _reset: reset,
             _world: world,
-            _node: node,
+            _nodes: nodes,
             inbox,
             prefix,
             log,
@@ -151,13 +223,18 @@ impl Running {
             }
             let pose = self.sim.pose();
             self.publish(Which::Pose, &pose.to_value());
-            if steps.is_multiple_of(ODOM_EVERY) {
-                let odometry = self.sim.odometry();
+            if steps.is_multiple_of(ODOM_EVERY)
+                && let Some(odometry) = self.sim.odometry()
+            {
                 self.publish(Which::Odom, &odometry.to_value());
             }
-            if steps.is_multiple_of(SCAN_EVERY) {
-                let scan = self.sim.scan();
-                self.publish(Which::Scan, &scan.to_value());
+            for scan in 0..self.scans.len() {
+                let (index, every) = (self.scans[scan].index, self.scans[scan].every);
+                if steps.is_multiple_of(every)
+                    && let Some(measured) = self.sim.scan(index)
+                {
+                    self.publish(Which::Scan(scan), &measured.to_value());
+                }
             }
             // Keep pace with real time. After a long pause (computer
             // asleep...), start again from now instead of rushing.
@@ -211,11 +288,11 @@ impl Running {
 
     fn publish(&mut self, which: Which, value: &kodora_core::Value) {
         let publisher = match which {
-            Which::Scan => &self.scan,
-            Which::Odom => &self.odom,
-            Which::Pose => &self.pose,
+            Which::Scan(scan) => self.scans.get(scan).map(|scan| &scan.publisher),
+            Which::Odom => self.odom.as_ref(),
+            Which::Pose => Some(&self.pose),
         };
-        let Err(err) = publisher.publish(value) else {
+        let Some(Err(err)) = publisher.map(|publisher| publisher.publish(value)) else {
             return;
         };
         // Report the first problem only, not 25 times per second.
@@ -240,9 +317,16 @@ impl Running {
 
 #[derive(Clone, Copy)]
 enum Which {
-    Scan,
+    /// The publisher number `n` of `scans`.
+    Scan(usize),
     Odom,
     Pose,
+}
+
+/// Every how many physics steps something of `rate` Hz is published (a
+/// lidar of 5.5 Hz: every 9 steps, 5.56 Hz).
+fn steps(rate: f64) -> u64 {
+    (f64::from(RATE_HZ) / rate).round().max(1.0) as u64
 }
 
 #[cfg(test)]
@@ -263,7 +347,7 @@ mod tests {
             world: world.unwrap(),
             noise: false,
         };
-        let sim = SimNode::start(&config, router.endpoint(), String::new(), None).unwrap();
+        let sim = SimNode::start(&config, None, router.endpoint(), String::new(), None).unwrap();
         let viewer = Node::connect("_test", router.endpoint()).unwrap();
         let graph = Graph::watch(&viewer).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -285,5 +369,68 @@ mod tests {
         assert_eq!(sorted(running.publishers), sorted(planned.publishers));
         assert_eq!(sorted(running.subscribers), sorted(planned.subscribers));
         assert_eq!(running.services, planned.services);
+    }
+
+    /// A robot made of parts: one node per part, as the window shows them
+    /// before the robot runs, and the simulator hidden.
+    #[test]
+    fn the_planned_parts_are_the_real_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("w.yaml"), "size: [4, 3]\n").unwrap();
+        let robot = kodora_project::config::Robot::parse(
+            "name: rover\nsimulator: { world: w.yaml, noise: false }\nparts:\n  \
+             chassis: { part: chassis-2wd-acrylic }\n  \
+             base: { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm }\n  \
+             front: { part: ld19, at: [0.06, 0, 0], topics: { scan: front/scan } }\n",
+            dir.path(),
+        )
+        .unwrap();
+        let parts = robot.parts.as_ref().unwrap();
+        let router = Router::start_on_free_port().unwrap();
+        let config = robot.simulator.as_ref().unwrap();
+        let sim =
+            SimNode::start(config, Some(parts), router.endpoint(), String::new(), None).unwrap();
+        let viewer = Node::connect("_test", router.endpoint()).unwrap();
+        let graph = Graph::watch(&viewer).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let running = loop {
+            let nodes = graph.nodes();
+            let ready = ["base", "front", HIDDEN_NAME].iter().all(|name| {
+                nodes
+                    .iter()
+                    .any(|node| node.name == *name && !node.publishers.is_empty())
+            });
+            if ready {
+                break nodes;
+            }
+            assert!(Instant::now() < deadline, "the parts did not show up");
+            thread::sleep(Duration::from_millis(20));
+        };
+        // The window gets the topics to follow and the look of the robot.
+        let info: SimInfo = serde_json::from_slice(
+            &viewer
+                .fetch("sim/world", Duration::from_secs(5))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        sim.stop();
+        assert_eq!(info.topics.scans[0].topic, "/front/scan");
+        assert_eq!(info.topics.odom.as_deref(), Some("/odom"));
+        assert!(info.robot.is_some_and(|look| !look.blocks.is_empty()));
+        assert!(
+            running.iter().all(|node| node.name != NAME),
+            "no `sim` node"
+        );
+        for planned in &parts.nodes {
+            let planned = kodora_project::plan::part_node(planned);
+            let running = running
+                .iter()
+                .find(|node| node.name == planned.name)
+                .unwrap();
+            assert_eq!(running.program, planned.program);
+            assert_eq!(running.publishers, planned.publishers, "{}", planned.name);
+            assert_eq!(running.subscribers, planned.subscribers, "{}", planned.name);
+        }
     }
 }

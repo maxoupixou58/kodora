@@ -29,12 +29,17 @@ crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
                      error.rs
 crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      and PNG worlds), sim.rs (kinematics, collisions,
-                     odometry), lidar.rs, geometry.rs, rng.rs
+                     odometry from encoders), lidar.rs (several, each where
+                     it is mounted), geometry.rs (the robot's outline: a
+                     disc or a convex polygon), look.rs (the robot's blocks
+                     and topics, for the window), rng.rs
 crates/kodora-parts  The parts library, pure library (no network): part.rs
                      (a part: kind, specifications with unit and source,
                      ports, shape; its rules), library.rs (built-in parts
-                     and a project's own), build.rs (builds `parts/` into
-                     the program)
+                     and a project's own), assembly.rs (robot.yaml's
+                     `parts:` → the simulator's robot, its look, a node
+                     per part), build.rs (builds `parts/` into the
+                     program)
 crates/kodora-project Robot projects, shared by the CLI and the window:
                      config.rs (robot.yaml), new.rs (+ templates/), edit.rs
                      (changes to robot.yaml that keep its comments),
@@ -167,6 +172,20 @@ Key decisions:
   checks every file. A project's own `parts/` folder adds parts or replaces
   the library's (same `id`). Shapes are our own coloured blocks, never a
   maker's 3D model.
+- A robot made of parts (`parts:` in robot.yaml, `kodora-parts/src/
+  assembly.rs`, format in parts/README.md): the simulator follows the
+  hardware. The outline holds every part; the top speed comes from the
+  battery less the driver's drop, the motors' no-load speed and the
+  wheels (`kd run` explains it); each lidar scans from where it is, at its
+  own rate; no encoders, no `/odom`. The simulation stays kinematic: mass
+  and forces are not simulated. `kd run`'s simulator thread then makes one
+  node per part that talks, named as in robot.yaml (`base`: `/cmd_vel`,
+  `/odom`; `lidar`: `/scan`), renamed with `topics:`, and keeps
+  `/sim/pose`, `/sim/reset`, `/cmd_vel/teleop` and `kd/@sim/world` in the
+  hidden node `_sim`. `SimInfo` carries the robot's blocks and the topics
+  of its lidars and odometry, so the window draws the parts and follows
+  renamed topics. A project without `parts:` keeps the disc robot and the
+  `sim` node.
 - The Graph tab is a node editor, used like Blender's but with a look of
   its own: a space zoomed and moved by hand (`canvas.rs`, not
   `egui::Scene`, whose text blurs), nodes as cards that fold (outputs on
@@ -180,7 +199,8 @@ Key decisions:
   new `nodes/<name>.py`), remove a node, parameters, and wires. A wire
   renames a topic of a node (`topics:`): the input follows the output,
   unless the input's node publishes that topic itself (then the output
-  follows the input); the simulator is never renamed. Wires apply at the
+  follows the input); the simulator (`sim`) is never renamed, a part is
+  renamed in its `topics:` under `parts:`. Wires apply at the
   next start or restart; until then the graph shows robot.yaml ("changed"
   mode), with the rates of the topics that already run. A parameter
   changed while the robot runs is set in the node at once and saved in
@@ -194,10 +214,13 @@ Key decisions:
   kept in `.kodora/graph.json` once the user moves or folds one.
 - The 3D view (Robot tab, 3D; later the robot builder) is a small
   renderer of our own on egui's painter (`kodora-view/src/scene3d.rs`):
-  boxes and upright cylinders, flat shading, faces turned away dropped and
-  the others drawn from the farthest (no depth buffer), an orbit camera,
-  picking by ray. No game engine, no GPU code, no dependency. The
-  simulation stays 2D: obstacles get a height only to be shown.
+  boxes and cylinders (standing, or lying along an axle), flat shading,
+  faces turned away dropped and the others drawn from the farthest (no
+  depth buffer; a line by its farther end), an orbit camera, picking by
+  ray. Faces seen almost edge-on are drawn without egui's smoothing, which
+  would turn their sharp corners into spikes. No game engine, no GPU code,
+  no dependency. The simulation stays 2D: obstacles get a height only to
+  be shown.
 - When `kd run` starts a node, the name of robot.yaml wins over the one in
   the code (`KODORA_NODE_NAME`): the same code can run as two nodes.
 - A project's environment uses the Python where Kodora is installed:

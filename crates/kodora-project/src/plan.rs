@@ -7,7 +7,9 @@
 //!   `@node.subscribe("scan")`, `node.param("speed", 0.3)`,
 //!   `@node.service("reset")`. Names the code computes are left out, and a
 //!   note says so.
-//! - The simulator is described as it describes itself when it runs.
+//! - The simulator is described as it describes itself when it runs: one
+//!   node `sim`, or, for a robot made of parts, one node per part that
+//!   publishes or listens (its lidars, its drive), named as in `parts:`.
 //!
 //! The renamed topics of `robot.yaml` (`topics:`) are applied, as `kd run`
 //! does. Once the robot runs, the window shows what the nodes say instead.
@@ -28,6 +30,10 @@ use crate::config::{NodeConfig, Program, Robot};
 /// The name of the simulator's node.
 pub const SIMULATOR: &str = "sim";
 
+/// The name of the simulator's own node beside the nodes of the parts of a
+/// robot made of parts: hidden (`_`), so that the graph shows the parts.
+pub const HIDDEN_SIMULATOR: &str = "_sim";
+
 /// The start of the `id` of planned nodes. Running nodes have the id of
 /// their connection instead.
 pub const PLANNED: &str = "planned";
@@ -41,7 +47,8 @@ const UNKNOWN: &str = "?";
 /// The graph of a robot, as `robot.yaml` and its code describe it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
-    /// The nodes of `robot.yaml` in its order, then the simulator.
+    /// The nodes of `robot.yaml` in its order, then the simulator (or the
+    /// nodes of its parts).
     pub nodes: Vec<NodeInfo>,
     /// What the graph may miss, one sentence each: a script that could not
     /// be read, names the code computes.
@@ -104,7 +111,10 @@ pub fn plan(robot: &Robot, python: Option<&Path>) -> Plan {
         nodes.push(describe(config, &code, &mut notes));
     }
     if robot.simulator.is_some() {
-        nodes.push(simulator());
+        match &robot.parts {
+            Some(parts) => nodes.extend(parts.nodes.iter().map(part_node)),
+            None => nodes.push(simulator()),
+        }
     }
     Plan { nodes, notes }
 }
@@ -261,6 +271,28 @@ pub fn simulator() -> NodeInfo {
             request: type_info("Empty"),
             response: type_info("Empty"),
         }],
+        ..NodeInfo::default()
+    }
+}
+
+/// A part of the robot that is a node, as it describes itself when the
+/// simulator runs it.
+pub fn part_node(part: &kodora_parts::PartNode) -> NodeInfo {
+    let topics = |list: &[(String, String)]| {
+        list.iter()
+            .map(|(topic, type_name)| TopicInfo {
+                topic: topic.clone(),
+                type_name: type_name.clone(),
+                signature: signature(type_name),
+            })
+            .collect()
+    };
+    NodeInfo {
+        name: part.name.clone(),
+        id: format!("{PLANNED}/{}", part.name),
+        program: part.program.clone(),
+        publishers: topics(&part.publishers),
+        subscribers: topics(&part.subscribers),
         ..NodeInfo::default()
     }
 }
@@ -434,6 +466,33 @@ def double(request: Chatter) -> Chatter:
             ]
         );
         assert!(tmp.path().join("robot.yaml").exists());
+    }
+
+    #[test]
+    fn a_robot_made_of_parts_shows_its_parts_instead_of_the_simulator() {
+        let tmp = project(&[
+            (
+                "robot.yaml",
+                "name: rover\nsimulator: { world: worlds/room.yaml }\nparts:\n  \
+                 chassis: { part: chassis-2wd-acrylic }\n  \
+                 base: { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm }\n  \
+                 lidar: { part: rplidar-a1, topics: { scan: front/scan } }\nnodes:\n  \
+                 brain:\n    use: avoid\n    topics: { scan: front/scan }\n",
+            ),
+            ("worlds/room.yaml", "size: [8, 6]\n"),
+        ]);
+        let robot = Robot::load_from_dir(tmp.path()).unwrap();
+        let plan = plan(&robot, None);
+        let names: Vec<&str> = plan.nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["brain", "base", "lidar"]);
+        let base = &plan.nodes[1];
+        assert_eq!(base.program, "drive: jga25-370-encoder + wheel-65mm");
+        assert_eq!(topics(&base.subscribers), [("/cmd_vel", "Twist")]);
+        assert_eq!(topics(&base.publishers), [("/odom", "Odometry")]);
+        let lidar = &plan.nodes[2];
+        assert_eq!(topics(&lidar.publishers), [("/front/scan", "LaserScan")]);
+        assert!(!lidar.publishers[0].signature.is_empty());
+        assert_eq!(lidar.id, "planned/lidar");
     }
 
     #[test]

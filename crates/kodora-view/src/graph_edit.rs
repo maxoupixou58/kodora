@@ -665,7 +665,7 @@ pub fn connect(
         return Ok((rename(&output.node, &code, &input.topic), done));
     }
     Err(match (config(&output.node), config(&input.node)) {
-        (None, None) => not_in_robot_yaml(&output.node, &input.node),
+        (None, None) => not_in_robot_yaml(robot, &output.node, &input.node),
         _ => format!(
             "`{}` publishes {} itself: listening to it would make a loop",
             input.node, output.topic
@@ -716,14 +716,22 @@ pub fn disconnect(
         };
         return Ok((rename(&port.node, &code, &free), done));
     }
-    Err(not_in_robot_yaml(&output.node, &input.node))
+    Err(not_in_robot_yaml(robot, &output.node, &input.node))
 }
 
 /// Why the topics of the nodes `a` and `b` cannot be changed.
-fn not_in_robot_yaml(a: &str, b: &str) -> String {
+fn not_in_robot_yaml(robot: &Robot, a: &str, b: &str) -> String {
+    let part = |node: &str| {
+        robot
+            .parts
+            .as_ref()
+            .is_some_and(|parts| parts.nodes.iter().any(|part| part.name == node))
+    };
     let what = |node: &str| {
         if node == plan::SIMULATOR {
             String::from("the simulator's topics never change")
+        } else if part(node) {
+            format!("`{node}` is a part: rename its topics under its `topics:` in robot.yaml")
         } else {
             format!("`{node}` is not in robot.yaml")
         }

@@ -2,10 +2,11 @@
 //! painter: the first step of the robot builder (ROADMAP v0.5), a prototype
 //! that the Robot tab uses to show the simulated world and robot.
 //!
-//! Boxes and upright cylinders become flat faces, lit by a fixed light
-//! (flat shading). The faces that turn their back to the camera are
-//! dropped, and the others are drawn from the farthest to the nearest (the
-//! painter's algorithm), each as a polygon with a thin darker edge. There
+//! Boxes and cylinders (standing, or lying along an axle) become flat
+//! faces, lit by a fixed light (flat shading). The faces that turn their
+//! back to the camera are dropped, and the others are drawn from the
+//! farthest to the nearest (the painter's algorithm), each as a polygon
+//! with a thin darker edge. There
 //! is no depth buffer: blocks that cut through each other may be drawn in
 //! the wrong order, which blocks standing on a floor rarely do. No game
 //! engine and no GPU code: [`paint`] measures what a frame costs.
@@ -14,7 +15,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::ops::{Add, Mul, Neg, Sub};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 
 /// Faces around a cylinder.
 const SEGMENTS: usize = 24;
@@ -291,12 +292,28 @@ pub enum Solid {
     /// A box: the center of its base, its size along its own axes, and its
     /// heading around the vertical, in radians.
     Cuboid { base: Vec3, size: Vec3, yaw: f32 },
-    /// An upright cylinder: the center of its base, its radius and height.
+    /// A cylinder: the center of its base, its radius and height, and the
+    /// direction of its axis (of length 1: [`Vec3::UP`] stands up, a wheel
+    /// lies along y).
     Cylinder {
         base: Vec3,
         radius: f32,
         height: f32,
+        axis: Vec3,
     },
+}
+
+/// Two directions across `axis` (of length 1), so that they and `axis`
+/// make a right-handed frame: a circle around `axis` drawn from the first
+/// to the second turns counterclockwise, seen from the end of `axis`.
+fn across(axis: Vec3) -> (Vec3, Vec3) {
+    let other = if axis.z.abs() < 0.9 {
+        Vec3::UP
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let u = other.cross(axis).normalized();
+    (u, axis.cross(u))
 }
 
 impl Solid {
@@ -331,10 +348,12 @@ impl Solid {
                 base,
                 radius,
                 height,
+                axis,
             } => {
+                let (u, v) = across(axis);
                 let ring = |k: usize, z: f32| {
                     let angle = k as f32 * TAU / SEGMENTS as f32;
-                    base + Vec3::new(radius * angle.cos(), radius * angle.sin(), z)
+                    base + axis * z + (u * angle.cos() + v * angle.sin()) * radius
                 };
                 for k in 0..SEGMENTS {
                     let side = [
@@ -388,8 +407,12 @@ impl Solid {
                 base,
                 radius,
                 height,
+                axis,
             } => {
-                let from = origin - base;
+                // In the cylinder's own frame: its axis along z.
+                let (u, v) = across(axis);
+                let local = |p: Vec3| Vec3::new(p.dot(u), p.dot(v), p.dot(axis));
+                let (from, dir) = (local(origin - base), local(dir));
                 let mut nearest: Option<f32> = None;
                 let mut keep = |t: f32| {
                     if t >= 0.0 && nearest.is_none_or(|best| t < best) {
@@ -445,7 +468,10 @@ pub struct Scene {
     /// Lines on the floor (where the robot went): drawn under the blocks.
     pub floor_lines: Vec<(Vec3, Vec3, Stroke)>,
     pub blocks: Vec<Block>,
-    /// Lines above the floor (the rays of a lidar).
+    /// Lines above the floor (the rays of a lidar). Each is drawn before
+    /// every face nearer than its farther end: a block that stands over the
+    /// near end of a line, such as the robot over the rays of its lidar,
+    /// covers it.
     pub lines: Vec<(Vec3, Vec3, Stroke)>,
     /// Dots: where, their radius in points, their colour.
     pub dots: Vec<(Vec3, f32, Color32)>,
@@ -532,13 +558,19 @@ fn shapes(lens: &Lens, scene: &Scene, lit: Option<usize>) -> (Vec<Shape>, usize)
             // The edges of a round surface take its colour: they only hide
             // the seams between its faces.
             let edge = Stroke::new(EDGE, if round { fill } else { scale(fill, 0.6) });
-            sorted.push((depth, Shape::convex_polygon(points, fill, edge)));
+            let shape = if has_sharp_corner(&points) {
+                plain_polygon(&points, fill)
+            } else {
+                Shape::convex_polygon(points, fill, edge)
+            };
+            sorted.push((depth, shape));
             faces += 1;
         });
     }
     for &(a, b, stroke) in &scene.lines {
-        if let Some((points, depth)) = lens.segment(a, b) {
-            sorted.push((depth, Shape::line_segment(points, stroke)));
+        if let Some((points, _)) = lens.segment(a, b) {
+            let farther = lens.depth(a).max(lens.depth(b));
+            sorted.push((farther, Shape::line_segment(points, stroke)));
         }
     }
     for &(at, radius, color) in &scene.dots {
@@ -549,6 +581,39 @@ fn shapes(lens: &Lens, scene: &Scene, lit: Option<usize>) -> (Vec<Shape>, usize)
     sorted.sort_by(|a, b| b.0.total_cmp(&a.0));
     under.extend(sorted.into_iter().map(|(_, shape)| shape));
     (under, faces)
+}
+
+/// Whether a corner of the polygon `points` is sharper than 40°.
+///
+/// egui smooths the edges of a filled polygon by widening each corner
+/// along its miter, which grows without limit as the corner gets sharp
+/// (egui issue 1226): a face seen almost edge-on, a sliver, would be drawn
+/// as a long spike. Under 40°, a corner grows by less than 3 pixels.
+fn has_sharp_corner(points: &[Pos2]) -> bool {
+    // cos(40°): a corner sharper than that has a larger cosine.
+    const SHARP: f32 = 0.766;
+    let count = points.len();
+    (0..count).any(|i| {
+        let corner = points[i];
+        let before = points[(i + count - 1) % count] - corner;
+        let after = points[(i + 1) % count] - corner;
+        let lengths = before.length() * after.length();
+        lengths > 0.0 && before.dot(after) / lengths > SHARP
+    })
+}
+
+/// The convex polygon `points`, filled with `color`, without edges and not
+/// smoothed: for the slivers of [`has_sharp_corner`], a few pixels wide at
+/// most.
+fn plain_polygon(points: &[Pos2], color: Color32) -> Shape {
+    let mut mesh = Mesh::default();
+    for &point in points {
+        mesh.colored_vertex(point, color);
+    }
+    for k in 1..points.len().saturating_sub(1) as u32 {
+        mesh.add_triangle(0, k, k + 1);
+    }
+    Shape::mesh(mesh)
 }
 
 /// The colour of a face, by how much it faces the light: `facing` is 1
@@ -589,6 +654,7 @@ pub fn pick(camera: &Camera, scene: &Scene, screen: Rect, at: Pos2) -> Option<us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::epaint::{TessellationOptions, Tessellator};
     use eframe::egui::vec2;
 
     fn screen() -> Rect {
@@ -642,6 +708,60 @@ mod tests {
     }
 
     #[test]
+    fn faces_seen_edge_on_make_no_spikes() {
+        // Thin cylinders standing, lying and leaning, seen from all around:
+        // many of their faces are seen almost edge-on.
+        let cylinder = |x: f32, radius: f32, axis: Vec3| Block {
+            solid: Solid::Cylinder {
+                base: Vec3::new(x, 2.0, 0.1),
+                radius,
+                height: 0.3,
+                axis: axis.normalized(),
+            },
+            color: Color32::DARK_GRAY,
+            name: "cylinder".to_owned(),
+        };
+        let scene = Scene {
+            blocks: vec![
+                cylinder(1.0, 0.002, Vec3::UP),
+                cylinder(1.5, 0.03, Vec3::UP),
+                cylinder(2.0, 0.03, Vec3::new(0.0, 1.0, 0.0)),
+                cylinder(2.5, 0.01, Vec3::new(1.0, 1.0, 0.5)),
+            ],
+            ..Scene::default()
+        };
+        let mut camera = Camera::fit(4.0, 4.0);
+        let mut tessellator = Tessellator::new(1.0, TessellationOptions::default(), [1, 1], vec![]);
+        for _ in 0..90 {
+            camera.orbit(vec2(7.0, 1.0));
+            let lens = Lens::new(&camera, screen());
+            // Where the cylinders are on the screen, with a margin for the
+            // edges and the smoothing of the faces.
+            let mut around = Rect::NOTHING;
+            for block in &scene.blocks {
+                block.solid.faces(|corners, _| {
+                    for &corner in corners {
+                        around.extend_with(lens.project(corner).unwrap().0);
+                    }
+                });
+            }
+            let around = around.expand(4.0);
+            let (shapes, _) = shapes(&lens, &scene, None);
+            for shape in shapes {
+                let mut mesh = Mesh::default();
+                tessellator.tessellate_shape(shape, &mut mesh);
+                for vertex in &mesh.vertices {
+                    assert!(
+                        around.contains(vertex.pos),
+                        "{:?} out of {around:?}, camera {camera:?}",
+                        vertex.pos
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_box_shows_the_faces_turned_to_the_camera() {
         let mut camera = Camera::fit(4.0, 4.0);
         let scene = Scene {
@@ -691,6 +811,7 @@ mod tests {
                         base: Vec3::new(0.5, 3.5, 0.0),
                         radius: 0.2,
                         height: 0.3,
+                        axis: Vec3::UP,
                     },
                     color: Color32::GRAY,
                     name: "cylinder".into(),
@@ -705,6 +826,45 @@ mod tests {
         assert_eq!(pick(&camera, &scene, screen(), at(2.0, 1.5, 0.2)), Some(1));
         assert_eq!(pick(&camera, &scene, screen(), at(0.5, 3.5, 0.3)), Some(2));
         assert_eq!(pick(&camera, &scene, screen(), at(3.5, 0.5, 0.0)), None);
+    }
+
+    #[test]
+    fn a_wheel_lies_along_its_axle() {
+        // A wheel of radius 0.1 and width 0.05, its axle along y.
+        let wheel = Solid::Cylinder {
+            base: Vec3::new(0.0, -0.025, 0.1),
+            radius: 0.1,
+            height: 0.05,
+            axis: Vec3::new(0.0, 1.0, 0.0),
+        };
+        // From the front, at the height of the axle: its tread.
+        let hit = wheel.hit(Vec3::new(1.0, 0.0, 0.1), Vec3::new(-1.0, 0.0, 0.0));
+        assert!((hit.unwrap() - 0.9).abs() < 1e-5, "{hit:?}");
+        // From the side: its face, 0.025 from the middle.
+        let hit = wheel.hit(Vec3::new(0.0, 1.0, 0.1), Vec3::new(0.0, -1.0, 0.0));
+        assert!((hit.unwrap() - 0.975).abs() < 1e-5, "{hit:?}");
+        // Above it: nothing.
+        assert_eq!(
+            wheel.hit(Vec3::new(1.0, 0.0, 0.25), Vec3::new(-1.0, 0.0, 0.0)),
+            None
+        );
+        // Its faces all point outward: from any side, half of them at most
+        // face a viewer far away.
+        let mut normals = Vec::new();
+        wheel.faces(|corners, _| {
+            let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+            let center = corners
+                .iter()
+                .fold(Vec3::new(0.0, 0.0, 0.0), |sum, c| sum + *c)
+                * (1.0 / corners.len() as f32);
+            normals.push((normal, center));
+        });
+        let middle = Vec3::new(0.0, 0.0, 0.1);
+        assert!(
+            normals
+                .iter()
+                .all(|(normal, center)| normal.dot(*center - middle) > 0.0)
+        );
     }
 
     #[test]

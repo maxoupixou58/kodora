@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 kodora-core.workspace = true
+kodora-sim.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 indexmap.workspace = true

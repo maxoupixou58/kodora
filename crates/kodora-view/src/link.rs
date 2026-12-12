@@ -32,8 +32,12 @@ use crate::watch::TopicWatch;
 /// hidden from `kd node list` (several windows may be open at once).
 pub const NAME: &str = "_view";
 
-/// Name of the simulator's node (see `kd run`).
-const SIMULATOR: &str = "sim";
+/// Names of the simulator's node (see `kd run`): `sim`, or `_sim` beside
+/// the nodes of a robot made of parts.
+const SIMULATORS: [&str; 2] = [
+    kodora_project::plan::SIMULATOR,
+    kodora_project::plan::HIDDEN_SIMULATOR,
+];
 
 /// How many past positions are kept to draw the robot's path.
 const TRAIL_LENGTH: usize = 2000;
@@ -50,9 +54,11 @@ const LISTEN_STEP: Duration = Duration::from_millis(200);
 pub struct Latest {
     pub pose: Option<Pose>,
     pub odometry: Option<Odometry>,
-    /// The latest scan, and where the robot was when it was taken: the
-    /// robot may have turned since, and the scan must be drawn from there.
-    pub scan: Option<(Pose, LaserScan)>,
+    /// The latest scan of each lidar (in the order of
+    /// [`kodora_sim::RobotTopics::scans`]), and where the robot was when it
+    /// was taken: the robot may have turned since, and the scan must be
+    /// drawn from there.
+    pub scans: Vec<Option<(Pose, LaserScan)>>,
     /// Where the robot went, oldest first.
     pub trail: VecDeque<Point>,
     pub last_message: Option<Instant>,
@@ -69,8 +75,10 @@ struct SimLink {
 /// Ids of the subscriptions to the simulator's topics.
 struct SimTopics {
     pose: u64,
-    odom: u64,
-    scan: u64,
+    /// `None`: the robot has no odometry.
+    odom: Option<u64>,
+    /// One per lidar.
+    scans: Vec<u64>,
 }
 
 /// What the window and its simulator thread share.
@@ -155,7 +163,7 @@ impl Link {
             .graph
             .nodes()
             .into_iter()
-            .find(|node| node.name == SIMULATOR)
+            .find(|node| SIMULATORS.contains(&node.name.as_str()))
             .map(|node| node.id);
         if id.is_some() && id != self.simulator_id {
             self.simulator_id = id;
@@ -268,16 +276,26 @@ fn connect_simulator(node: &Node, shared: &Shared) -> Option<(Inbox, SimTopics)>
         .flatten()
         .and_then(|json| serde_json::from_slice::<SimInfo>(&json).ok())?;
     let inbox = Inbox::new();
-    let subscribers = vec![
-        node.subscriber("sim/pose", Pose::schema(), &inbox).ok()?,
-        node.subscriber("odom", Odometry::schema(), &inbox).ok()?,
-        node.subscriber("scan", LaserScan::schema(), &inbox).ok()?,
-    ];
-    let ids = SimTopics {
-        pose: subscribers[0].id(),
-        odom: subscribers[1].id(),
-        scan: subscribers[2].id(),
+    let pose = node.subscriber("sim/pose", Pose::schema(), &inbox).ok()?;
+    let odom = match &info.topics.odom {
+        Some(topic) => Some(node.subscriber(topic, Odometry::schema(), &inbox).ok()?),
+        None => None,
     };
+    let mut scans = Vec::new();
+    for scan in &info.topics.scans {
+        scans.push(
+            node.subscriber(&scan.topic, LaserScan::schema(), &inbox)
+                .ok()?,
+        );
+    }
+    let ids = SimTopics {
+        pose: pose.id(),
+        odom: odom.as_ref().map(Subscriber::id),
+        scans: scans.iter().map(Subscriber::id).collect(),
+    };
+    let mut subscribers = vec![pose];
+    subscribers.extend(odom);
+    subscribers.extend(scans);
     let teleop = node.publisher("cmd_vel/teleop", Twist::schema()).ok()?;
     *lock(&shared.sim) = Some(SimLink {
         info: Arc::new(info),
@@ -313,12 +331,15 @@ fn receive(inbox: &Inbox, ids: &SimTopics, latest: &Mutex<Latest>, ctx: &egui::C
             }
             latest.pose = Some(pose);
         }
-    } else if received.subscriber == ids.odom {
+    } else if Some(received.subscriber) == ids.odom {
         latest.odometry = Odometry::from_value(&value);
-    } else if received.subscriber == ids.scan {
+    } else if let Some(index) = ids.scans.iter().position(|id| *id == received.subscriber) {
         // The simulator publishes the pose just before each scan.
         let scan = LaserScan::from_value(&value);
-        latest.scan = latest.pose.zip(scan);
+        if latest.scans.len() < ids.scans.len() {
+            latest.scans.resize(ids.scans.len(), None);
+        }
+        latest.scans[index] = latest.pose.zip(scan);
     }
     latest.last_message = Some(Instant::now());
     drop(latest);

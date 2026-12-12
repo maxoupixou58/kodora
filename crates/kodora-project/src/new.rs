@@ -370,7 +370,7 @@ mod tests {
                 let mut pending: Option<(usize, Twist)> = None;
                 for step in 0..(SECONDS / DT) as usize {
                     if step % 5 == 0 {
-                        pending = Some((step + 2, avoid(&sim.scan())));
+                        pending = Some((step + 2, avoid(&sim.scan(0).unwrap())));
                     }
                     if let Some((at, command)) = &pending
                         && *at == step

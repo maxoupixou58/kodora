@@ -1,11 +1,13 @@
 //! The simulation: a two-wheeled robot (differential drive) moving in a
-//! world, following speed commands.
+//! world, following speed commands. The robot is a disc (a project without
+//! parts) or the outline of its parts, with any number of lidars, and
+//! encoders on its wheels or not.
 
 use kodora_core::msgs::{LaserScan, Odometry, Pose, Twist};
 
 use crate::error::SimError;
-use crate::geometry::{Point, wrap_angle};
-use crate::lidar::LidarConfig;
+use crate::geometry::{Footprint, Point, wrap_angle};
+use crate::lidar::LidarMount;
 use crate::rng::Rng;
 use crate::world::World;
 
@@ -24,32 +26,46 @@ const WHEEL_NOISE: f64 = 0.02;
 /// The shape and limits of the simulated robot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RobotConfig {
-    /// The robot is a disc of this radius (meters).
-    pub radius: f64,
+    /// Its shape seen from above, around the point it turns around.
+    pub footprint: Footprint,
     /// Distance between the two wheels (meters).
     pub wheel_separation: f64,
     /// Fastest forward or backward speed (m/s).
     pub max_speed: f64,
     /// Fastest turn (rad/s).
     pub max_turn: f64,
+    /// The encoders of its wheels; without them, the robot does not know
+    /// where it goes (no odometry).
+    pub encoders: Option<Encoders>,
 }
 
 impl Default for RobotConfig {
     fn default() -> Self {
         Self {
-            radius: 0.18,
+            footprint: Footprint::Disc { radius: 0.18 },
             wheel_separation: 0.3,
             max_speed: 0.5,
             max_turn: 2.0,
+            encoders: Some(Encoders { step: 0.0 }),
         }
     }
+}
+
+/// The encoders that count the turns of the wheels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Encoders {
+    /// How far a wheel goes for one count (meters): the odometry moves by
+    /// whole counts. 0: it follows the wheels exactly (apart from their
+    /// slip).
+    pub step: f64,
 }
 
 /// The settings of a simulation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimConfig {
     pub robot: RobotConfig,
-    pub lidar: LidarConfig,
+    /// The lidars of the robot, each with its place.
+    pub lidars: Vec<LidarMount>,
     /// Add noise to the lidar and to the odometry, like real sensors.
     pub noise: bool,
     /// Seed of the noise, for reproducible runs; `None`: different each run.
@@ -60,7 +76,7 @@ impl Default for SimConfig {
     fn default() -> Self {
         Self {
             robot: RobotConfig::default(),
-            lidar: LidarConfig::default(),
+            lidars: vec![LidarMount::default()],
             noise: true,
             seed: None,
         }
@@ -83,6 +99,10 @@ pub struct Simulation {
     odom_yaw: f64,
     /// Speeds measured by the wheels: forward (m/s) and turn (rad/s).
     odom_speed: (f64, f64),
+    /// How far each wheel (left, right) went, and how much of it its
+    /// encoder counted.
+    wheel_travel: (f64, f64),
+    counted: (f64, f64),
     /// Last command from the nodes and from the keyboard, with their time.
     command: Option<(Twist, f64)>,
     teleop: Option<(Twist, f64)>,
@@ -103,7 +123,7 @@ impl Simulation {
                 height: world.height,
             });
         }
-        if world.touches_disc(start, config.robot.radius) {
+        if world.touches(&config.robot.footprint, start, yaw) {
             return Err(SimError::StartBlocked {
                 x: start.x,
                 y: start.y,
@@ -120,6 +140,8 @@ impl Simulation {
             odom_position: start,
             odom_yaw: yaw,
             odom_speed: (0.0, 0.0),
+            wheel_travel: (0.0, 0.0),
+            counted: (0.0, 0.0),
             command: None,
             teleop: None,
             touching: false,
@@ -154,6 +176,8 @@ impl Simulation {
         self.odom_position = start;
         self.odom_yaw = yaw;
         self.odom_speed = (0.0, 0.0);
+        self.wheel_travel = (0.0, 0.0);
+        self.counted = (0.0, 0.0);
         self.command = None;
         self.teleop = None;
         self.touching = false;
@@ -191,9 +215,16 @@ impl Simulation {
         // Move along the arc, using the heading at the middle of the step.
         let heading = self.yaw + turn * dt / 2.0;
         let target = self.position + Point::from_angle(heading) * (speed * dt);
-        // A disc can always turn on the spot; it only moves if the new
-        // position is free.
-        let moved = !self.world.touches_disc(target, robot.radius);
+        let target_yaw = wrap_angle(self.yaw + turn * dt);
+        // The robot moves if the place it goes to is free; if not, it still
+        // turns on the spot if it can (a disc always can).
+        let footprint = &robot.footprint;
+        let (moved, turned) = if !self.world.touches(footprint, target, target_yaw) {
+            (true, true)
+        } else {
+            let turned = !self.world.touches(footprint, self.position, target_yaw);
+            (false, turned)
+        };
         if moved {
             self.position = target;
             self.touching = false;
@@ -201,15 +232,39 @@ impl Simulation {
             self.touching = true;
             self.collisions += 1;
         }
-        self.yaw = wrap_angle(self.yaw + turn * dt);
+        if turned {
+            self.yaw = target_yaw;
+        }
+        self.time += dt;
 
-        // Odometry: integrate the wheel speeds, measured with a small error.
+        // Odometry: integrate the wheel speeds, measured with a small error
+        // and counted by the encoders.
+        let Some(encoders) = robot.encoders else {
+            return;
+        };
         let real_speed = if moved { speed } else { 0.0 };
+        let real_turn = if turned { turn } else { 0.0 };
         let half = robot.wheel_separation / 2.0;
-        let (mut left, mut right) = (real_speed - turn * half, real_speed + turn * half);
+        let (mut left, mut right) = (real_speed - real_turn * half, real_speed + real_turn * half);
         if self.config.noise {
             left *= 1.0 + self.rng.normal(WHEEL_NOISE);
             right *= 1.0 + self.rng.normal(WHEEL_NOISE);
+        }
+        if encoders.step > 0.0 {
+            left = count(
+                &mut self.wheel_travel.0,
+                &mut self.counted.0,
+                left,
+                dt,
+                encoders.step,
+            );
+            right = count(
+                &mut self.wheel_travel.1,
+                &mut self.counted.1,
+                right,
+                dt,
+                encoders.step,
+            );
         }
         let odom_speed = (left + right) / 2.0;
         let odom_turn = (right - left) / robot.wheel_separation;
@@ -218,8 +273,6 @@ impl Simulation {
             self.odom_position + Point::from_angle(odom_heading) * (odom_speed * dt);
         self.odom_yaw = wrap_angle(self.odom_yaw + odom_turn * dt);
         self.odom_speed = (odom_speed, odom_turn);
-
-        self.time += dt;
     }
 
     /// Where the robot really is (`/sim/pose`).
@@ -227,21 +280,37 @@ impl Simulation {
         Pose::planar(self.position.x, self.position.y, self.yaw)
     }
 
-    /// Where the robot thinks it is, from its wheels (`/odom`).
-    pub fn odometry(&self) -> Odometry {
-        Odometry {
+    /// Where the robot thinks it is, from its wheels (`/odom`); `None`
+    /// without encoders.
+    pub fn odometry(&self) -> Option<Odometry> {
+        self.config.robot.encoders.map(|_| Odometry {
             pose: Pose::planar(self.odom_position.x, self.odom_position.y, self.odom_yaw),
             twist: Twist::drive(self.odom_speed.0, self.odom_speed.1),
-        }
+        })
     }
 
-    /// One turn of the lidar (`/scan`).
-    pub fn scan(&mut self) -> LaserScan {
+    /// One turn of the lidar number `index` (`/scan`), from where it is on
+    /// the robot; `None` if the robot has no such lidar.
+    pub fn scan(&mut self, index: usize) -> Option<LaserScan> {
+        let mount = self.config.lidars.get(index)?;
+        let position = self.position + mount.at.rotated(self.yaw);
         let rng = self.config.noise.then_some(&mut self.rng);
-        self.config
-            .lidar
-            .scan(&self.world, self.position, self.yaw, rng)
+        Some(
+            mount
+                .config
+                .scan(&self.world, position, self.yaw + mount.yaw, rng),
+        )
     }
+}
+
+/// What an encoder counts in one step: the wheel goes `speed × dt` further,
+/// the encoder sees whole steps of it. Returns the speed it measures.
+fn count(travel: &mut f64, counted: &mut f64, speed: f64, dt: f64, step: f64) -> f64 {
+    *travel += speed * dt;
+    let now = (*travel / step).floor() * step;
+    let moved = now - *counted;
+    *counted = now;
+    moved / dt
 }
 
 #[cfg(test)]
@@ -287,6 +356,84 @@ mod tests {
         assert!(close(sim.pose().position.x, 6.0, 1e-6));
     }
 
+    /// A robot 0.4 m long and 0.2 m wide, turning around a point 0.1 m from
+    /// its back, like a two-wheel robot with its wheels at the back.
+    fn long_robot() -> RobotConfig {
+        RobotConfig {
+            footprint: Footprint::Polygon {
+                corners: vec![
+                    Point::new(-0.1, -0.1),
+                    Point::new(0.3, -0.1),
+                    Point::new(0.3, 0.1),
+                    Point::new(-0.1, 0.1),
+                ],
+            },
+            ..RobotConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_long_robot_cannot_turn_where_its_nose_would_hit() {
+        let mut world = World::empty(4.0, 4.0);
+        world.start = Point::new(2.0, 0.2); // its side 0.1 m from the wall y = 0
+        let config = SimConfig {
+            robot: long_robot(),
+            ..exact()
+        };
+        let mut sim = sim_in(world, config);
+        // Turning right swings its nose into the wall: it turns until its
+        // corner touches the wall (about 0.36 rad), and it is a bump.
+        drive(&mut sim, Twist::drive(0.0, -1.0), 1.0);
+        let pose = sim.pose();
+        assert_eq!((pose.position.x, pose.position.y), (2.0, 0.2));
+        assert!((-0.4..-0.3).contains(&pose.yaw()), "{pose:?}");
+        assert_eq!(sim.collisions(), 1);
+        let odometry = sim.odometry().unwrap().pose;
+        assert!(
+            close(odometry.yaw(), pose.yaw(), 1e-9),
+            "the wheels stopped too"
+        );
+        // Turning left takes it away from the wall: it turns freely.
+        drive(&mut sim, Twist::drive(0.0, 1.0), 1.0);
+        assert!(close(sim.pose().yaw(), pose.yaw() + 1.0, 1e-6));
+    }
+
+    #[test]
+    fn without_encoders_there_is_no_odometry() {
+        let config = SimConfig {
+            robot: RobotConfig {
+                encoders: None,
+                ..RobotConfig::default()
+            },
+            ..exact()
+        };
+        let mut sim = sim_in(World::empty(10.0, 10.0), config);
+        drive(&mut sim, Twist::drive(0.5, 0.0), 1.0);
+        assert_eq!(sim.odometry(), None);
+        assert!(close(sim.pose().position.x, 5.5, 1e-6), "it still moves");
+    }
+
+    #[test]
+    fn encoders_count_whole_steps() {
+        let config = SimConfig {
+            robot: RobotConfig {
+                encoders: Some(Encoders { step: 0.03 }),
+                ..RobotConfig::default()
+            },
+            ..exact()
+        };
+        let mut sim = sim_in(World::empty(10.0, 10.0), config);
+        // 0.5 m/s for 0.1 s: 0.05 m, of which the encoders see one 0.03 m step.
+        drive(&mut sim, Twist::drive(0.5, 0.0), 0.1);
+        let odometry = sim.odometry().unwrap();
+        assert!(close(odometry.pose.position.x, 5.03, 1e-9), "{odometry:?}");
+        assert!(close(sim.pose().position.x, 5.05, 1e-9));
+        // Over a long way, the counts keep up with the wheels.
+        drive(&mut sim, Twist::drive(0.5, 0.0), 2.0);
+        let gap = sim.pose().position.x - sim.odometry().unwrap().pose.position.x;
+        assert!((-1e-9..0.03).contains(&gap), "gap {gap}");
+    }
+
     #[test]
     fn speed_is_limited() {
         let mut sim = sim_in(World::empty(10.0, 10.0), exact());
@@ -318,7 +465,7 @@ mod tests {
         assert!(sim.collisions() > 0);
         sim.reset();
         assert_eq!(sim.pose(), Pose::planar(1.0, 2.0, 0.0));
-        assert_eq!(sim.odometry().pose, Pose::planar(1.0, 2.0, 0.0));
+        assert_eq!(sim.odometry().unwrap().pose, Pose::planar(1.0, 2.0, 0.0));
         assert_eq!(sim.collisions(), 0);
         // The last command is forgotten: the robot stays still.
         sim.step(0.1);
@@ -366,9 +513,9 @@ mod tests {
         for sim in [&mut exact_sim, &mut noisy_sim] {
             drive(sim, Twist::drive(0.4, 0.3), 8.0);
         }
-        assert_eq!(exact_sim.odometry().pose, exact_sim.pose());
+        assert_eq!(exact_sim.odometry().unwrap().pose, exact_sim.pose());
         let truth = noisy_sim.pose().position;
-        let odom = noisy_sim.odometry().pose.position;
+        let odom = noisy_sim.odometry().unwrap().pose.position;
         let error = ((truth.x - odom.x).powi(2) + (truth.y - odom.y).powi(2)).sqrt();
         assert!(error > 0.0 && error < 0.1, "odometry error {error} m");
     }
@@ -379,7 +526,7 @@ mod tests {
         world.start = Point::new(1.0, 2.0);
         world.start_yaw = PI; // facing the wall at x = 0
         let mut sim = sim_in(world, exact());
-        let scan = sim.scan();
+        let scan = sim.scan(0).unwrap();
         assert_eq!(scan.ranges.len(), 180);
         // The ray straight ahead (angle 0) is in the middle of the scan.
         let ahead = scan
@@ -390,6 +537,30 @@ mod tests {
             .map(|(_, range)| *range)
             .unwrap();
         assert!(close(ahead, 1.0, 1e-9), "ahead: {ahead}");
+        assert_eq!(sim.scan(1), None, "one lidar only");
+    }
+
+    #[test]
+    fn a_lidar_sees_from_where_it_is_on_the_robot() {
+        let mut world = World::empty(10.0, 4.0);
+        world.start = Point::new(1.0, 2.0);
+        world.start_yaw = PI; // facing the wall at x = 0
+        let config = SimConfig {
+            lidars: vec![LidarMount {
+                config: crate::LidarConfig {
+                    rays: 4, // behind, right, ahead, left (of the lidar)
+                    ..crate::LidarConfig::default()
+                },
+                at: Point::new(0.2, 0.0), // 0.2 m in front of the wheels
+                yaw: std::f64::consts::FRAC_PI_2, // its angle 0 to the left
+            }],
+            ..exact()
+        };
+        let mut sim = sim_in(world, config);
+        let scan = sim.scan(0).unwrap();
+        // The lidar is at x = 0.8; its "right" is the robot's front.
+        assert!(close(scan.ranges[1], 0.8, 1e-9), "{:?}", scan.ranges);
+        assert!(close(scan.ranges[3], 9.2, 1e-9) || scan.ranges[3] == f64::INFINITY);
     }
 
     #[test]

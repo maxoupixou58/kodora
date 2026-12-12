@@ -270,6 +270,33 @@ def test_window_tabs(tmp_path: Path) -> None:
     assert colors["robot"][SIMULATOR] == 0
 
 
+# The chassis-2wd-acrylic plate (parts/mechanics/chassis-2wd-acrylic.yaml).
+ACRYLIC = bytes((170, 205, 215))
+
+
+@needs_screen
+def test_a_robot_made_of_parts_in_the_window(tmp_path: Path) -> None:
+    robot = project(tmp_path)
+    (robot / "robot.yaml").write_text(
+        "name: rover\nparts:\n"
+        "  chassis: { part: chassis-2wd-acrylic }\n"
+        "  base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm }\n"
+        "  lidar: { part: ld19, at: [0.03, 0, 0.002] }\n"
+        "simulator: { world: world.yaml }\n"
+        "nodes:\n  ticker:\n    run: nodes/ticker.py\n"
+    )
+    # A small world: the robot is large on the screen.
+    (robot / "world.yaml").write_text("size: [1.0, 0.8]\nstart: [0.5, 0.4, 0.3]\n")
+    flat, solid, graph = screenshots(robot, [["--tab", "robot"], ["--3d"], ["--tab", "graph"]])
+    # From above, the plate in its colour; in 3D, its faces are shaded.
+    assert png_colors(flat)[2][ACRYLIC] > 5_000, png_colors(flat)[2][ACRYLIC]
+    assert solid != flat and len(solid) > 20_000, len(solid)
+    # A card for each part that talks (`base`, `lidar`) instead of `sim`.
+    _, _, colors = png_colors(graph)
+    assert colors[SIMULATOR] > 6_000, colors[SIMULATOR]
+    assert colors[SCRIPT] > 3_000, colors[SCRIPT]
+
+
 @needs_screen
 def test_without_a_simulator_the_window_shows_the_graph(tmp_path: Path) -> None:
     assert kd("new", "hello", cwd=tmp_path).returncode == 0

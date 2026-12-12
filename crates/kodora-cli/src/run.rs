@@ -312,7 +312,13 @@ fn start_simulator(
         return Ok(None);
     };
     let sim_prefix = prefixes.next(sim_node::NAME);
-    let sim = SimNode::start(config, endpoint, sim_prefix.clone(), log.clone())?;
+    let sim = SimNode::start(
+        config,
+        robot.parts.as_ref(),
+        endpoint,
+        sim_prefix.clone(),
+        log.clone(),
+    )?;
     let world = &config.world;
     let text = format!(
         "world {} ({} × {} m), robot at ({:.1}, {:.1}){}",
@@ -323,9 +329,52 @@ fn start_simulator(
         world.start.y,
         if config.noise { "" } else { ", no noise" }
     );
-    anstream::println!("{sim_prefix}{text}");
-    publish(log, sim_node::NAME, &text, Level::Info);
+    let mut lines = vec![text];
+    if let Some(parts) = &robot.parts {
+        lines.extend(parts_lines(parts));
+    }
+    for text in &lines {
+        anstream::println!("{sim_prefix}{text}");
+        publish(log, sim_node::NAME, text, Level::Info);
+    }
     Ok(Some(sim))
+}
+
+/// What the simulator says of a robot made of parts: how fast it goes
+/// and why, what its lidars are.
+fn parts_lines(parts: &kodora_parts::Assembly) -> Vec<String> {
+    let mut lines = Vec::new();
+    match &parts.drive {
+        Some(drive) => {
+            lines.push(format!(
+                "{}: top speed {:.2} m/s, turns at up to {:.1} rad/s",
+                drive.key, drive.max_speed, drive.max_turn
+            ));
+            lines.push(format!("  because {}", drive.explain()));
+            if drive.encoder_step.is_none() {
+                lines.push(format!(
+                    "{}: its motors ({}) have no encoders: no {}",
+                    drive.key,
+                    drive.motors.id,
+                    drive.topic("odom")
+                ));
+            }
+        }
+        None => lines.push("the robot has no drive: it does not move".to_owned()),
+    }
+    for lidar in &parts.lidars {
+        lines.push(format!(
+            "{}: {} on {}, {:.1} Hz, {} rays, {} to {} m",
+            lidar.key,
+            lidar.part.name,
+            lidar.topic("scan"),
+            lidar.config.rate,
+            lidar.config.rays,
+            lidar.config.range_min,
+            lidar.config.range_max
+        ));
+    }
+    lines
 }
 
 /// Starts every node of robot.yaml.
