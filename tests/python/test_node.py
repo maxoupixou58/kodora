@@ -81,6 +81,9 @@ def test_params_come_from_the_environment(router, monkeypatch) -> None:
     node = Node(endpoint=router.endpoint)
     assert node.name == "from_env"
     assert node.params == {"rate_hz": 2}
+    # The name of robot.yaml wins over the one in the code: the same code
+    # can run as two nodes.
+    assert Node("avoid", endpoint=router.endpoint).name == "from_env"
 
 
 def test_node_without_router_explains_kd_run() -> None:

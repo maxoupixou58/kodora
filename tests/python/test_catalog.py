@@ -64,6 +64,8 @@ def every_node(tmp_path_factory: pytest.TempPathFactory) -> Path:
     assert kd("new", "rover", "--template", "mobile-robot", cwd=root).returncode == 0
     project = root / "rover"
     nodes = "".join(f"  {name}:\n    use: {name}\n" for name in NODES)
+    # A second avoid, under another name.
+    nodes += "  avoid_2:\n    use: avoid\n    params: { speed: 0.1 }\n"
     (project / "robot.yaml").write_text(
         f"name: rover\nsimulator:\n  world: worlds/room.yaml\nnodes:\n{nodes}",
         encoding="utf-8",
@@ -81,7 +83,7 @@ def test_every_ready_made_node_runs_as_its_card_says(every_node: Path) -> None:
             assert result.returncode == 0, result.stderr
             nodes = {node["name"]: node for node in json.loads(result.stdout)}
             found = {name: describes(nodes[name]) for name in NODES if name in nodes}
-            if found == expected:
+            if found == expected and "avoid_2" in nodes:
                 break
             assert time.monotonic() < deadline, (
                 f"{json.dumps(found, indent=1)}\n{log.read_text(encoding='utf-8')}"
@@ -89,6 +91,9 @@ def test_every_ready_made_node_runs_as_its_card_says(every_node: Path) -> None:
             time.sleep(0.3)
         for name in NODES:
             assert nodes[name]["program"] == f"use: {name}"
+        # It runs under the name robot.yaml gives it.
+        assert nodes["avoid_2"]["program"] == "use: avoid"
+        assert nodes["avoid_2"]["params"]["speed"] == 0.1
         # They keep running with the simulator: no error, no node that ends.
         time.sleep(3)
         output = log.read_text(encoding="utf-8")

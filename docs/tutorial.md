@@ -616,7 +616,7 @@ robot.
 | A node listens to a topic that nobody publishes, with a close name | KD1101 | a typo in a topic name |
 | A node listens to a topic that nobody publishes | KD1102 | the publisher is not in `robot.yaml`, or has crashed |
 | Type mismatch on a topic | KD0401, KD1103 | two definitions of the same message |
-| Two nodes with the same name | KD1104 | a copied node whose `Node("...")` was not renamed |
+| Two nodes with the same name | KD1104 | a script started by hand while `kd run` runs it too |
 | `node … exited with code 1` | | an exception in the node: read the traceback above it |
 | `no robot is running` | KD0709 | the robot of this folder is stopped: ▶ Start it |
 

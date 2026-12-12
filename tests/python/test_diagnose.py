@@ -56,7 +56,8 @@ def on_chatter(message: Chatter) -> None:
 node.spin()
 """
 
-# A copy of the talker that forgot to change the node name.
+# A copy of the talker that forgot to change the node name: `kd run` gives
+# it its name in robot.yaml, so it is not a second `talker`.
 COPYCAT = """
 from kodora import Node
 
@@ -90,8 +91,8 @@ def test_each_problem_is_explained_once(tmp_path: Path) -> None:
         "warning[KD1102]: node `lonely` listens to /temperature, but nobody publishes it",
         "warning[KD1103]: type mismatch on /chatter: `imposter` publishes Chatter(text: str), "
         "but `listener` expects Chatter(text: str, count: int)",
-        "warning[KD1104]: 2 nodes are named `talker` (nodes/copycat.py, nodes/talker.py)",
     ], out
+    assert "KD1104" not in out, out
     assert "  did you mean /chatter? (published by `imposter`, `talker`)" in out, out
     # The talker and the listener still talk.
     assert "[listener] received  Chatter(text='hello'" in out, out

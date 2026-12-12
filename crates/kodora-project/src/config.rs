@@ -196,6 +196,8 @@ impl Robot {
             let details = err.to_string();
             let details = details.strip_prefix("error: ").unwrap_or(&details);
             let details = details.replace("<input>", FILE_NAME);
+            // The parser's advice to programmers means nothing to the user.
+            let details = details.replace(", set DuplicateKeyPolicy in Options if acceptable", "");
             Error::new("KD0502", format!("{FILE_NAME} is not valid: {details}")).with_fix(format!(
                 "compare with this example:\n\n{}\n",
                 indent(EXAMPLE)
@@ -455,6 +457,16 @@ nodes:
             "name: hello\nnodes:\n  talker:\n    params: {}\n",
             &[]
         ));
+    }
+
+    #[test]
+    fn duplicate_key() {
+        let err = parse_error(
+            "name: hello\nnodes:\n  a:\n    run: nodes/a.py\n    params: {}\n    params: {}\n",
+            &["nodes/a.py"],
+        );
+        assert!(err.contains("duplicate mapping key: params"), "{err}");
+        assert!(!err.contains("DuplicateKeyPolicy"), "{err}");
     }
 
     #[test]

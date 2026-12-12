@@ -24,6 +24,7 @@
 mod app;
 mod code_files;
 mod code_tab;
+mod graph_edit;
 mod graph_tab;
 mod highlight;
 mod home;

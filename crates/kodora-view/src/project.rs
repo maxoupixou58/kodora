@@ -111,8 +111,9 @@ impl ProjectScreen {
     pub fn attached(link: Link, name: String, root: Option<PathBuf>) -> Self {
         let files = root.as_deref().map(FileWatch::new);
         let mut view = RobotView::default();
-        view.code_mut()
-            .set_project(root.clone(), installed_python());
+        view.set_project(root.clone(), installed_python());
+        // `kd run` runs robot.yaml as it is now.
+        view.robot_started();
         Self {
             root,
             name,
@@ -131,8 +132,7 @@ impl ProjectScreen {
     /// The project in `root`, whose robot the app runs.
     pub fn owned(root: PathBuf, launcher: Launcher) -> Self {
         let mut view = RobotView::default();
-        view.code_mut()
-            .set_project(Some(root.clone()), Some(launcher.python.clone()));
+        view.set_project(Some(root.clone()), Some(launcher.python.clone()));
         let mut screen = Self {
             name: project_name(&root),
             root: Some(root),
@@ -243,6 +243,7 @@ impl ProjectScreen {
                     stopping_since: None,
                 }));
                 self.files = Some(FileWatch::new(&root));
+                self.view.robot_started();
             }
             Err(err) => {
                 self.problem = Some(format!(
@@ -389,6 +390,7 @@ impl ProjectScreen {
                     if let Some(root) = &self.root {
                         self.files = Some(FileWatch::new(root));
                     }
+                    self.view.robot_started();
                     self.read_robot_yaml();
                 }
                 Ok(()) => {}
@@ -605,7 +607,7 @@ pub struct FileWatch {
 }
 
 /// When each file was last modified, and its size.
-type Snapshot = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
+pub(crate) type Snapshot = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
 
 /// Only these files change what the robot does.
 const WATCHED: [&str; 5] = ["py", "yaml", "yml", "png", "toml"];
@@ -636,7 +638,7 @@ impl FileWatch {
     }
 }
 
-fn snapshot(root: &Path) -> Snapshot {
+pub(crate) fn snapshot(root: &Path) -> Snapshot {
     let mut files = Snapshot::new();
     let mut folders = vec![(root.to_path_buf(), 0)];
     while let Some((folder, depth)) = folders.pop() {

@@ -221,8 +221,8 @@ fn duplicate_names(nodes: &[NodeInfo]) -> Vec<Warning> {
                     programs.into_iter().collect::<Vec<_>>().join(", ")
                 ),
                 hint: String::from(
-                    "give each node its own name: write `Node()` without a name in the script, \
-                     and the name from robot.yaml is used",
+                    "is a script started by hand while `kd run` runs it too? Stop one of \
+                     them, or give it another name in `Node(\"...\")`",
                 ),
                 topic: None,
                 nodes: vec![name.to_owned()],

@@ -6,12 +6,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key};
+use kodora_core::diagnose::{self, Warning};
+use kodora_core::graph::{self, NodeInfo};
 use kodora_core::msgs::Twist;
 use kodora_sim::SimInfo;
 
 use crate::Tab;
 use crate::code_tab::CodeTab;
-use crate::graph_tab::{GraphAction, GraphTab, System};
+use crate::graph_edit::ProjectGraph;
+use crate::graph_tab::{GraphAction, GraphTab, Showing, System};
+use crate::layout;
 use crate::link::{Latest, Link};
 use crate::logs_tab::{LogSource, LogsTab};
 use crate::robot::RobotTab;
@@ -39,6 +43,8 @@ pub struct RobotView {
     chosen: Option<Tab>,
     robot: RobotTab,
     graph: GraphTab,
+    /// robot.yaml and its graph, changed from the Graph tab.
+    edit: ProjectGraph,
     code: CodeTab,
     topics: TopicsTab,
     logs: LogsTab,
@@ -57,6 +63,19 @@ impl RobotView {
     pub fn select_node(&mut self, name: &str) {
         self.graph.select(name);
         self.chosen = self.chosen.or(Some(Tab::Graph));
+    }
+
+    /// Follows the project in `root` (`None`: a robot of the network):
+    /// its files in the Code tab, its graph. `python` checks and reads
+    /// the code.
+    pub fn set_project(&mut self, root: Option<PathBuf>, python: Option<PathBuf>) {
+        self.code.set_project(root.clone(), python.clone());
+        self.edit.set_project(root, python);
+    }
+
+    /// The robot starts or restarts with robot.yaml as it is now.
+    pub fn robot_started(&mut self) {
+        self.edit.robot_started();
     }
 
     /// The Code tab.
@@ -89,6 +108,7 @@ impl RobotView {
         if let Some(link) = link.as_deref_mut() {
             link.refresh();
         }
+        self.edit.refresh(&ctx);
         // The live world when the simulator runs, else the one of
         // robot.yaml.
         let live = link.as_deref().and_then(Link::sim);
@@ -110,6 +130,34 @@ impl RobotView {
                 (nodes, summaries, link.warnings().to_vec())
             }
             None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        // robot.yaml's graph: the robot does not run, or robot.yaml changed
+        // since it started.
+        // (A restart from a terminal is not seen: once the nodes that run
+        // are those of robot.yaml, the graph shows them.)
+        let showing = match (&link, self.edit.planned()) {
+            (None, Some(_)) => Some(Showing::Stopped),
+            (Some(_), Some(planned))
+                if self.edit.changed_since_start()
+                    && layout::shape(&planned.plan.nodes) != layout::shape(&nodes) =>
+            {
+                Some(Showing::Changed)
+            }
+            (Some(_), _) => Some(Showing::Running),
+            (None, None) => None,
+        };
+        let planned = match (showing, self.edit.planned()) {
+            (Some(Showing::Stopped | Showing::Changed), Some(planned)) => {
+                let nodes = planned.plan.nodes.clone();
+                let summaries = match link.as_deref_mut() {
+                    // Rates of the topics that already exist.
+                    Some(link) => link.topics(&nodes),
+                    None => graph::topics(&nodes),
+                };
+                let warnings = planned_warnings(&nodes);
+                Some((nodes, summaries, warnings))
+            }
+            _ => None,
         };
         let counts = Counts {
             nodes: nodes.len(),
@@ -142,30 +190,45 @@ impl RobotView {
                     }
                 };
             }
-            (_, _, None) => not_running(ui),
-            (Tab::Robot | Tab::Graph, _, Some(link)) => {
-                let system = System {
-                    nodes: &nodes,
-                    topics: &summaries,
-                    watch: link.topic_watch(),
-                    warnings: &warnings,
-                };
-                let action = egui::CentralPanel::default()
-                    .show(ui, |ui| self.graph.show(ui, &system, link.node()))
-                    .inner;
-                if let Some(GraphAction::OpenTopic(topic)) = action {
-                    self.topics.selected = Some(topic);
-                    self.chosen = Some(Tab::Topics);
-                }
-            }
             (Tab::Topics, _, Some(link)) => {
                 self.topics
                     .show(ui, &summaries, link.topic_watch(), &warnings);
             }
+            (Tab::Topics, _, None) => not_running(ui),
+            (Tab::Robot | Tab::Graph, _, _) => {
+                let Some(showing) = showing else {
+                    not_running(ui);
+                    return;
+                };
+                let (nodes, summaries, warnings) = match &planned {
+                    Some((nodes, summaries, warnings)) => (nodes, summaries, warnings),
+                    None => (&nodes, &summaries, &warnings),
+                };
+                let system = System {
+                    nodes,
+                    topics: summaries,
+                    watch: link.map(Link::topic_watch),
+                    warnings,
+                    showing,
+                };
+                let edit = self.edit.root().is_some().then_some(&mut self.edit);
+                let live = link.map(Link::node);
+                let action = egui::CentralPanel::default()
+                    .show(ui, |ui| self.graph.show(ui, &system, live, edit))
+                    .inner;
+                match action {
+                    Some(GraphAction::OpenTopic(topic)) => {
+                        self.topics.selected = Some(topic);
+                        self.chosen = Some(Tab::Topics);
+                    }
+                    Some(GraphAction::OpenFile(file)) => opened = Some((file, 0)),
+                    None => {}
+                }
+            }
         });
-        // A file and line clicked in the Logs.
+        // A file and line clicked in the Logs, or a file of the graph.
         if let Some((path, line)) = opened {
-            self.open_file(&path, Some(line));
+            self.open_file(&path, (line > 0).then_some(line));
         }
     }
 
@@ -273,6 +336,23 @@ fn not_running(ui: &mut egui::Ui) {
     });
 }
 
+/// The warnings about robot.yaml's graph. A type the code computes ("?")
+/// is not a type mismatch.
+fn planned_warnings(nodes: &[NodeInfo]) -> Vec<Warning> {
+    let computed = |topic: &str| {
+        nodes
+            .iter()
+            .flat_map(|node| node.publishers.iter().chain(&node.subscribers))
+            .any(|info| info.topic == topic && info.type_name == "?")
+    };
+    diagnose::check(nodes)
+        .into_iter()
+        .filter(|warning| {
+            warning.code != "KD1103" || !warning.topic.as_deref().is_some_and(computed)
+        })
+        .collect()
+}
+
 /// What the tab bar counts.
 #[derive(Clone, Copy)]
 struct Counts {
@@ -318,8 +398,7 @@ mod tests {
         view.choose(Tab::Code);
         assert_eq!(view.tab(false), Tab::Graph);
         let tmp = tempfile::tempdir().unwrap();
-        view.code_mut()
-            .set_project(Some(tmp.path().to_path_buf()), None);
+        view.set_project(Some(tmp.path().to_path_buf()), None);
         assert_eq!(view.tab(false), Tab::Code);
     }
 }

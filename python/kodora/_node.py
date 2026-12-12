@@ -104,12 +104,13 @@ class Node:
 
         node.spin()
 
-    When the node is started by ``kd run``, ``name`` can be omitted: the name
-    from ``robot.yaml`` is used.
+    When the node is started by ``kd run``, it takes the name it has in
+    ``robot.yaml`` (``name`` can then be omitted): the same code can run as
+    two nodes, for example two ``use: avoid``.
     """
 
     def __init__(self, name: str | None = None, *, endpoint: str | None = None) -> None:
-        name = name or os.environ.get("KODORA_NODE_NAME")
+        name = os.environ.get("KODORA_NODE_NAME") or name
         if not name:
             raise TypeError('give your node a name, for example: Node("talker")')
         self._core = _core.Node(name, endpoint or _core.default_endpoint(), _program())
