@@ -84,6 +84,23 @@ impl ParamTable {
     }
 }
 
+/// `value` as the node `node` would take it for its parameter `name`,
+/// whose value is `current`: converted to the same kind (an integer
+/// becomes a number), or the error the node would answer (KD0907). Tools
+/// check a value with it before they save it.
+///
+/// ```
+/// use kodora_core::check_param_value;
+/// use serde_json::json;
+///
+/// assert_eq!(check_param_value("avoid", "speed", &json!(0.3), json!(1)).unwrap(), json!(1.0));
+/// let error = check_param_value("avoid", "speed", &json!(0.3), json!("fast")).unwrap_err();
+/// assert_eq!(error.code(), "KD0907");
+/// ```
+pub fn check_param_value(node: &str, name: &str, current: &Json, value: Json) -> Result<Json> {
+    convert(name, current, value).map_err(|failure| failure.into_error(node))
+}
+
 /// `value`, converted to the kind of `current` (an integer becomes a
 /// number), or why it cannot be.
 fn convert(name: &str, current: &Json, value: Json) -> Result<Json, ParamFailure> {

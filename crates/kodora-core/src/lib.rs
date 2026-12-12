@@ -28,6 +28,7 @@ pub use node::{
     DEFAULT_ENDPOINT, ENDPOINT_ENV, Inbox, Node, Publisher, RawMessage, Received, Router,
     Subscriber, Tap, endpoint_from_env,
 };
+pub use param::check_param_value;
 pub use schema::{Field, FieldType, Schema, SchemaError};
 pub use service::{Answer, Responder, Service};
 

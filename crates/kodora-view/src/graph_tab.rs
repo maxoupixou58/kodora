@@ -1595,8 +1595,18 @@ impl GraphTab {
             return;
         }
         let new = panel::parse_value(&typed, &param.value);
-        let values = (param.value.clone(), new);
-        self.commit(ui.ctx(), info, &param.name, values, live, edit);
+        // Checked as the node checks it: a value that it would refuse is
+        // neither sent nor saved in robot.yaml.
+        match kodora_core::check_param_value(&info.name, &param.name, &param.value, new) {
+            Ok(new) => {
+                let values = (param.value.clone(), new);
+                self.commit(ui.ctx(), info, &param.name, values, live, edit);
+            }
+            Err(error) => {
+                let doing = format!("setting {}", param.name);
+                self.job = Some(Job::done(doing, Err(panel::error_text(error))));
+            }
+        }
     }
 
     /// Keeps the value `new` of `param`, which was `before`: set in the
@@ -2427,6 +2437,35 @@ mod tests {
             edit.message,
             Some(Ok("undone: setting brain.speed to 0.4".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_typed_value_that_does_not_fit_is_neither_sent_nor_saved() {
+        let (tmp, mut edit) = project();
+        let read = || std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        let original = read();
+        let mut window = Window::new(&mut edit);
+        // Looked up each time: a message above the graph moves it down.
+        let type_value = |window: &mut Window, edit: &mut ProjectGraph, text: &str| {
+            let field = window.tab.fields[&("brain".to_owned(), "speed".to_owned())];
+            window.click(edit, field.center());
+            window.key(edit, Key::A, Modifiers::COMMAND);
+            window.type_text(edit, text);
+            window.key(edit, Key::Enter, Modifiers::NONE);
+        };
+
+        type_value(&mut window, &mut edit, "fast");
+        assert_eq!(read(), original, "a text is not a speed");
+        let job = window.tab.job.as_ref().expect("the refusal is shown");
+        let error = job.outcome().unwrap().unwrap_err();
+        assert!(
+            error.starts_with("error[KD0907]: the parameter `speed` of node `brain` is a number"),
+            "{error}"
+        );
+
+        // A number as people write it, with a decimal comma.
+        type_value(&mut window, &mut edit, "0,5");
+        assert!(read().contains("speed: 0.5"), "{}", read());
     }
 
     #[test]

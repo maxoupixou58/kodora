@@ -56,6 +56,13 @@ impl Job {
         Self { doing, result }
     }
 
+    /// Work already done, such as a value refused before it is sent: its
+    /// result is shown at once.
+    pub fn done(doing: String, outcome: Result<String, String>) -> Self {
+        let result = Arc::new(Mutex::new(Some(outcome)));
+        Self { doing, result }
+    }
+
     /// What the work did, once done.
     pub fn outcome(&self) -> Option<Result<String, String>> {
         lock(&self.result).clone()
@@ -330,14 +337,29 @@ pub fn value_text(value: &Json) -> String {
 
 /// What the user typed for a parameter whose value is `current`. Text
 /// parameters take the text as it is; anything else is read as JSON
-/// (`0.5`, `true`, `[1, 2]`), or else sent as text, and the node explains
-/// why it does not fit (KD0907).
+/// (`0.5`, `true`, `[1, 2]`), or else as text, which
+/// [`kodora_core::check_param_value`] then refuses (KD0907). A number may
+/// be typed as people write it, though JSON refuses it: `02`, `.5`, and
+/// `0,5` with a decimal comma.
 pub fn parse_value(typed: &str, current: &Json) -> Json {
     if current.is_string() {
         return Json::String(typed.to_owned());
     }
     let typed = typed.trim();
-    serde_json::from_str(typed).unwrap_or_else(|_| Json::String(typed.to_owned()))
+    if let Ok(value) = serde_json::from_str(typed) {
+        return value;
+    }
+    if current.is_number() {
+        let number = typed.replacen(',', ".", 1);
+        if let Ok(integer) = number.parse::<i64>() {
+            return Json::from(integer);
+        }
+        // `from_f64` refuses what JSON cannot hold: `inf`, `NaN`.
+        if let Some(number) = number.parse().ok().and_then(serde_json::Number::from_f64) {
+            return Json::Number(number);
+        }
+    }
+    Json::String(typed.to_owned())
 }
 
 /// "called /sim/reset: done", or the answer when there is one.
@@ -359,7 +381,7 @@ fn answer_text(
 }
 
 /// An error as the command line shows it: `error[KD0907]: …`.
-fn error_text(error: kodora_core::Error) -> String {
+pub fn error_text(error: kodora_core::Error) -> String {
     format!("error[{}]: {error}", error.code())
 }
 
@@ -453,8 +475,16 @@ mod tests {
         assert_eq!(parse_value("[1, 2, 3]", &json!([1])), json!([1, 2, 3]));
         // Text stays text, even when it looks like a number.
         assert_eq!(parse_value("42", &json!("name")), json!("42"));
-        // Not a number: sent as text, the node says why it does not fit.
+        // Not a number: read as text, which does not fit.
         assert_eq!(parse_value("fast", &json!(0.3)), json!("fast"));
+        // Numbers as people type them.
+        assert_eq!(parse_value("02", &json!(0.5)), json!(2));
+        assert_eq!(parse_value(".5", &json!(0.3)), json!(0.5));
+        assert_eq!(parse_value("0,25", &json!(0.3)), json!(0.25));
+        assert_eq!(parse_value("+3", &json!(1)), json!(3));
+        assert_eq!(parse_value("inf", &json!(0.3)), json!("inf"));
+        // A comma stays a comma for other kinds.
+        assert_eq!(parse_value("[1,2]", &json!([1])), json!([1, 2]));
     }
 
     #[test]

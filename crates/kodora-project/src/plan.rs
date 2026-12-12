@@ -208,9 +208,18 @@ fn describe(config: &NodeConfig, code: &Scanned, notes: &mut Vec<String>) -> Nod
             params.insert(name.clone(), default.clone());
         }
     }
-    // robot.yaml gives the values the node will have.
+    // robot.yaml gives the values the node will have, of the kind of the
+    // code's default as the node takes them (`1` for a default of 0.3 is
+    // 1.0), so that the graph checks a typed value as the node will.
     for (name, value) in &config.params {
-        params.insert(name.clone(), value.clone());
+        let value = match params.get(name) {
+            Some(default) => {
+                kodora_core::check_param_value(&config.name, name, default, value.clone())
+                    .unwrap_or_else(|_| value.clone())
+            }
+            None => value.clone(),
+        };
+        params.insert(name.clone(), value);
     }
     if computed {
         notes.push(format!(
@@ -306,6 +315,22 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         tmp
+    }
+
+    #[test]
+    fn values_of_robot_yaml_take_the_kind_of_the_default() {
+        let tmp = project(&[(
+            "robot.yaml",
+            "name: rover\nnodes:\n  safety:\n    use: safety_stop\n    \
+             params: { stop_distance: 1 }\n",
+        )]);
+        let robot = Robot::load_from_dir(tmp.path()).unwrap();
+        let plan = plan(&robot, None);
+        // The default 0.35 is a number: the node takes 1 as 1.0.
+        assert_eq!(
+            plan.nodes[0].params["stop_distance"],
+            serde_json::json!(1.0)
+        );
     }
 
     #[test]
