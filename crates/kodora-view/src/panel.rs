@@ -1,13 +1,14 @@
-//! The panel of the node selected in the graph: its parameters, which can
-//! be changed while the robot runs, and its services, which can be called.
+//! The side panel of the graph (N, as in Blender): the details of the
+//! active node, its renamed topics, its services, which can be called,
+//! and its code. Its parameters are in the node itself
+//! ([`crate::node_card`]); [`set_param`] changes them while it runs.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use eframe::egui::{self, Key, RichText, TextEdit};
+use eframe::egui::{self, RichText};
 use kodora_core::diagnose::Warning;
 use kodora_core::graph::{NodeInfo, ServiceInfo};
 use kodora_core::msgs::{Empty, Message};
@@ -26,18 +27,64 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the window asked a node, done in the background so that the
 /// window never freezes.
-struct Job {
+pub struct Job {
     /// What is being done, shown while waiting: "setting speed".
-    doing: String,
+    pub doing: String,
     result: Arc<Mutex<Option<Result<String, String>>>>,
+}
+
+impl Job {
+    /// Runs `work` in a background thread; its result is shown when done.
+    pub fn start(
+        ctx: &egui::Context,
+        doing: String,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Self {
+        let result = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&result);
+        let ctx = ctx.clone();
+        let started = thread::Builder::new()
+            .name("kodora-view-job".to_owned())
+            .spawn(move || {
+                let outcome = work();
+                *lock(&slot) = Some(outcome);
+                ctx.request_repaint();
+            });
+        if let Err(err) = started {
+            *lock(&result) = Some(Err(format!("cannot start: {err}")));
+        }
+        Self { doing, result }
+    }
+
+    /// What the work did, once done.
+    pub fn outcome(&self) -> Option<Result<String, String>> {
+        lock(&self.result).clone()
+    }
+}
+
+/// Sets the parameter `name` of the running node `info` to `new`, in the
+/// background.
+pub fn set_param(
+    ctx: &egui::Context,
+    node: &Arc<Node>,
+    info: &NodeInfo,
+    name: &str,
+    new: Json,
+) -> Job {
+    let before = info.params.get(name).cloned().unwrap_or(Json::Null);
+    let (node, info, name) = (Arc::clone(node), info.clone(), name.to_owned());
+    Job::start(ctx, format!("setting {name}"), move || {
+        let values = Map::from_iter([(name.clone(), new)]);
+        let after = node.set_params_of(&info, values).map_err(error_text)?;
+        let now = after.get(&name).cloned().unwrap_or(Json::Null);
+        Ok(format!("{name}: {before} → {now}"))
+    })
 }
 
 #[derive(Default)]
 pub struct NodePanel {
     /// The node shown; the rest belongs to it.
     node: String,
-    /// What is typed in the fields being edited, by parameter.
-    edits: HashMap<String, String>,
     job: Option<Job>,
     /// "Remove the node" was clicked: it asks once more.
     removing: bool,
@@ -104,99 +151,12 @@ impl NodePanel {
                 .on_hover_text(&warning.hint);
         }
 
-        ui.add_space(8.0);
-        ui.label(RichText::new("PARAMETERS").small().color(MUTED));
-        if info.params.is_empty() {
-            ui.colored_label(MUTED, "none");
-        } else {
-            // The values robot.yaml gives, to save the ones changed live.
-            let saved = project
-                .as_deref()
-                .and_then(|project| project.planned_node(&info.name))
-                .map(|planned| planned.params.clone())
-                .unwrap_or_default();
-            let mut changes = Vec::new();
-            egui::Grid::new("params")
-                .num_columns(3)
-                .spacing([12.0, 6.0])
-                .show(ui, |ui| {
-                    for (name, value) in &info.params {
-                        let about = card.and_then(|card| card.params.get(name));
-                        let label = ui.label(name);
-                        if let Some(about) = about.filter(|about| !about.about.is_empty()) {
-                            label.on_hover_text(&about.about);
-                        }
-                        let choices = about.map(|about| about.choices.as_slice()).unwrap_or(&[]);
-                        let new = if choices.is_empty() {
-                            self.param_field(ui, name, value)
-                        } else {
-                            choice_field(ui, (&self.node, name), value, choices)
-                        };
-                        ui.horizontal(|ui| {
-                            if let Some(unit) = about.and_then(|about| about.unit.as_ref()) {
-                                ui.colored_label(MUTED, unit);
-                            }
-                            if config.is_none() {
-                                return;
-                            }
-                            let differs = saved.get(name).is_some_and(|saved| saved != value);
-                            if live.is_some() && differs {
-                                let save = ui
-                                    .small_button("Save")
-                                    .on_hover_text("save this value in robot.yaml");
-                                if save.clicked() {
-                                    changes.push((name.clone(), Some(value.clone())));
-                                }
-                            }
-                            let in_robot_yaml = config
-                                .as_ref()
-                                .is_some_and(|config| config.params.contains_key(name));
-                            if in_robot_yaml {
-                                let reset = ui.small_button("↺").on_hover_text(
-                                    "remove it from robot.yaml: the node takes the value \
-                                     of its code",
-                                );
-                                if reset.clicked() {
-                                    changes.push((name.clone(), None));
-                                }
-                            }
-                        });
-                        if let Some(new) = new {
-                            match live {
-                                Some(node) => self.set_param(ui.ctx(), node, info, name, new),
-                                None => changes.push((name.clone(), Some(new))),
-                            }
-                        }
-                        ui.end_row();
-                    }
-                });
-            let hint = match (live.is_some(), config.is_some()) {
-                (true, true) => {
-                    "Enter changes the value while the robot runs; Save keeps it in robot.yaml."
-                }
-                (true, false) => {
-                    "Enter changes the value while the robot runs (robot.yaml is not modified)."
-                }
-                (false, _) => {
-                    "Enter saves the value in robot.yaml: it applies when the robot starts."
-                }
-            };
-            ui.colored_label(MUTED, hint);
-            if let Some(project) = project.as_deref_mut() {
-                for (param, value) in changes {
-                    let node = info.name.clone();
-                    match value {
-                        Some(value) => {
-                            let done = format!("{node}.{param} = {value} in robot.yaml");
-                            project.apply(&Change::SetParam { node, param, value }, done);
-                        }
-                        None => {
-                            let done = format!("{node}.{param} removed from robot.yaml");
-                            project.apply(&Change::RemoveParam { node, param }, done);
-                        }
-                    }
-                }
-            }
+        if !info.params.is_empty() {
+            ui.add_space(8.0);
+            ui.colored_label(
+                MUTED,
+                "Parameters: in the node. Drag a field, or click it to type.",
+            );
         }
 
         if let (Some(config), Some(project)) = (&config, project.as_deref_mut()) {
@@ -207,7 +167,7 @@ impl NodePanel {
                     .color(MUTED),
             );
             if config.topics.is_empty() {
-                ui.colored_label(MUTED, "none: drag ● from a box to a topic to connect it");
+                ui.colored_label(MUTED, "none: drag a ● to another to connect two nodes");
             }
             let mut reset = None;
             for (code, to) in &config.topics {
@@ -276,7 +236,7 @@ impl NodePanel {
         if let Some(job) = &self.job {
             ui.add_space(8.0);
             ui.separator();
-            match lock(&job.result).as_ref() {
+            match job.outcome().as_ref() {
                 None => {
                     ui.colored_label(MUTED, format!("{}…", job.doing));
                 }
@@ -342,103 +302,16 @@ impl NodePanel {
         action
     }
 
-    /// The field of one parameter. Returns the new value when the user
-    /// changed it.
-    fn param_field(&mut self, ui: &mut egui::Ui, name: &str, value: &Json) -> Option<Json> {
-        if let Json::Bool(current) = value {
-            let mut checked = *current;
-            let changed = ui.checkbox(&mut checked, "").changed();
-            return changed.then_some(Json::Bool(checked));
-        }
-        let id = ui.make_persistent_id(("param", &self.node, name));
-        let editing = ui.memory(|memory| memory.has_focus(id));
-        // While the field is edited, it shows what is typed; otherwise the
-        // node's current value.
-        let mut typed = match self.edits.get(name) {
-            Some(typed) if editing => typed.clone(),
-            _ => value_text(value),
-        };
-        let response = ui.add(TextEdit::singleline(&mut typed).id(id).desired_width(140.0));
-        if response.has_focus() {
-            self.edits.insert(name.to_owned(), typed);
-            return None;
-        }
-        let typed = self.edits.remove(name)?;
-        let entered = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-        (entered && typed != value_text(value)).then(|| parse_value(&typed, value))
-    }
-
-    fn set_param(
-        &mut self,
-        ctx: &egui::Context,
-        node: &Arc<Node>,
-        info: &NodeInfo,
-        name: &str,
-        new: Json,
-    ) {
-        let before = info.params.get(name).cloned().unwrap_or(Json::Null);
-        let (node, info, name) = (Arc::clone(node), info.clone(), name.to_owned());
-        self.start(ctx, format!("setting {name}"), move || {
-            let values = Map::from_iter([(name.clone(), new)]);
-            let after = node.set_params_of(&info, values).map_err(error_text)?;
-            let now = after.get(&name).cloned().unwrap_or(Json::Null);
-            Ok(format!("{name}: {before} → {now}"))
-        });
-    }
-
     fn call(&mut self, ctx: &egui::Context, node: &Arc<Node>, service: &str) {
         let (node, service) = (Arc::clone(node), service.to_owned());
-        self.start(ctx, format!("calling {service}"), move || {
+        self.job = Some(Job::start(ctx, format!("calling {service}"), move || {
             let answer = node
                 .call(&service, &Empty::schema(), &Empty.to_value(), CALL_TIMEOUT)
                 .map_err(error_text)?;
             let (schema, value) = answer.decode().map_err(error_text)?;
             Ok(answer_text(&service, &answer.node, &schema, &value))
-        });
+        }));
     }
-
-    /// Runs `work` in a background thread; its result is shown when done.
-    fn start(
-        &mut self,
-        ctx: &egui::Context,
-        doing: String,
-        work: impl FnOnce() -> Result<String, String> + Send + 'static,
-    ) {
-        let result = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&result);
-        let ctx = ctx.clone();
-        let started = thread::Builder::new()
-            .name("kodora-view-job".to_owned())
-            .spawn(move || {
-                let outcome = work();
-                *lock(&slot) = Some(outcome);
-                ctx.request_repaint();
-            });
-        if let Err(err) = started {
-            *lock(&result) = Some(Err(format!("cannot start: {err}")));
-        }
-        self.job = Some(Job { doing, result });
-    }
-}
-
-/// A parameter that takes one of a few texts (`side: left or right`).
-/// Returns the new value when the user picked another one.
-fn choice_field(
-    ui: &mut egui::Ui,
-    id: (&str, &str),
-    value: &Json,
-    choices: &[String],
-) -> Option<Json> {
-    let current = value_text(value);
-    let mut picked = current.clone();
-    egui::ComboBox::from_id_salt(("choice", id.0, id.1))
-        .selected_text(&current)
-        .show_ui(ui, |ui| {
-            for choice in choices {
-                ui.selectable_value(&mut picked, choice.clone(), choice);
-            }
-        });
-    (picked != current).then_some(Json::String(picked))
 }
 
 /// Services without request (`Empty`) get a button.
@@ -505,12 +378,11 @@ mod tests {
     use kodora_core::{Inbox, Router};
     use serde_json::json;
 
-    /// The result of the panel's job, once done.
-    fn outcome(panel: &NodePanel) -> Result<String, String> {
-        let job = panel.job.as_ref().expect("a job was started");
+    /// The result of a job, once done.
+    fn outcome(job: &Job) -> Result<String, String> {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            if let Some(result) = lock(&job.result).clone() {
+            if let Some(result) = job.outcome() {
                 return result;
             }
             assert!(
@@ -549,18 +421,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut panel = NodePanel::default();
 
-        panel.set_param(&ctx, &window, &info, "speed", json!(0.5));
-        assert_eq!(outcome(&panel), Ok("speed: 0.3 → 0.5".to_owned()));
+        let job = set_param(&ctx, &window, &info, "speed", json!(0.5));
+        assert_eq!(outcome(&job), Ok("speed: 0.3 → 0.5".to_owned()));
         assert_eq!(robot.param("speed").unwrap(), json!(0.5));
 
-        panel.set_param(
-            &ctx,
-            &window,
-            &info,
-            "speed",
-            parse_value("fast", &json!(0.5)),
-        );
-        let error = outcome(&panel).unwrap_err();
+        let fast = parse_value("fast", &json!(0.5));
+        let job = set_param(&ctx, &window, &info, "speed", fast);
+        let error = outcome(&job).unwrap_err();
         assert!(
             error.starts_with("error[KD0907]: the parameter `speed`"),
             "{error}"
@@ -568,11 +435,11 @@ mod tests {
 
         panel.call(&ctx, &window, "/reset");
         assert_eq!(
-            outcome(&panel),
+            outcome(panel.job.as_ref().unwrap()),
             Ok("called /reset: done (`avoid` answered)".to_owned())
         );
         panel.call(&ctx, &window, "/nothing");
-        let error = outcome(&panel).unwrap_err();
+        let error = outcome(panel.job.as_ref().unwrap()).unwrap_err();
         assert!(error.starts_with("error[KD0901]"), "{error}");
     }
 

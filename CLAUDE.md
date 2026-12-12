@@ -47,9 +47,12 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      project.rs (Start/Stop/Restart bar, changed files),
                      runner.rs (`kd run` started by the app, its output),
                      view.rs (the tabs, keyboard), link.rs (connection),
-                     robot.rs, graph_tab.rs + layout.rs + panel.rs (a node's
-                     parameters and services) + graph_edit.rs (robot.yaml's
-                     graph, changed with the mouse), code_tab.rs + code_files.rs
+                     robot.rs, graph_tab.rs (the node editor) + canvas.rs
+                     (zoom and move) + node_card.rs (a node's card, its
+                     fields) + value_line.rs (a message in one line) +
+                     layout.rs + panel.rs (side panel: services, code) +
+                     graph_edit.rs (robot.yaml's graph, changed with the
+                     mouse), code_tab.rs + code_files.rs
                      + highlight.rs (the editor: files, saving, editing
                      keys, colors), topics_tab.rs + watch.rs (rates),
                      logs_tab.rs
@@ -146,13 +149,19 @@ Key decisions:
   `run:`. Before the robot runs, the graph comes from robot.yaml, the
   cards, the scripts read by Python's `ast` without running them
   (`plan.rs`, `scan.py`) and the simulator's fixed description.
-- The Graph tab changes robot.yaml (`kodora-view/src/graph_edit.rs`):
+- The Graph tab is a node editor in the spirit of Blender's: a space
+  zoomed and moved by hand (`canvas.rs`, not `egui::Scene`, whose text
+  blurs), nodes as cards that fold (outputs on the right, parameter
+  fields, inputs on the left, with rates and latest values), and a wire
+  is a topic. It changes robot.yaml (`kodora-view/src/graph_edit.rs`):
   "+ Node" (a ready-made node, or a new `nodes/<name>.py`), remove a node,
   parameters, and wires. A wire renames a topic of a node (`topics:`):
-  from a node to a topic it publishes there, from a topic to a node it
-  listens to it (the topic of the same message type). The changes apply
-  at the next start or restart; until then the graph shows robot.yaml
-  ("changed" mode), with the rates of the topics that already run.
+  the input follows the output, unless the input's node publishes that
+  topic itself (then the output follows the input); the simulator is
+  never renamed. Wires apply at the next start or restart; until then the
+  graph shows robot.yaml ("changed" mode), with the rates of the topics
+  that already run. A parameter changed while the robot runs is set in
+  the node at once and saved in robot.yaml, without asking to restart.
 - When `kd run` starts a node, the name of robot.yaml wins over the one in
   the code (`KODORA_NODE_NAME`): the same code can run as two nodes.
 - A project's environment uses the Python where Kodora is installed:

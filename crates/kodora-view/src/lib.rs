@@ -10,7 +10,8 @@
 //! A project shows these tabs:
 //! - **Robot**: the simulated world, the robot and what its lidar sees; the
 //!   keyboard drives it. Shown only with a simulator.
-//! - **Graph**: the nodes and the topics that connect them.
+//! - **Graph**: the nodes, as cards in a space that zooms, and the topics
+//!   that connect them, as wires.
 //! - **Code**: the files of the project, edited in the window; saving
 //!   checks their syntax. Shown when the project is on this computer.
 //! - **Topics**: every topic with its type and rate, and the latest message
@@ -22,6 +23,7 @@
 //! world.
 
 mod app;
+mod canvas;
 mod code_files;
 mod code_tab;
 mod graph_edit;
@@ -31,6 +33,7 @@ mod home;
 mod layout;
 mod link;
 mod logs_tab;
+mod node_card;
 mod panel;
 mod project;
 mod robot;
@@ -39,6 +42,7 @@ mod style;
 mod teleop;
 mod topics_tab;
 mod transform;
+mod value_line;
 mod view;
 mod watch;
 

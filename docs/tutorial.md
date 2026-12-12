@@ -175,11 +175,14 @@ Click **▶ Start** again.
 ### In the app
 
 This project has no simulator, so the app shows the **Graph** tab:
-`talker` → `/chatter` → `listener`. Nodes are blue boxes, topics are grey
-boxes with their type and rate.
+`talker` → `listener`. Each node is a card: what it publishes on the right,
+its parameters, what it listens to on the left, with the rate and the latest
+value of each topic. A wire is a topic.
 
-- **Graph**: click a node to see its parameters and services; click a topic
-  to see its messages. Drag the boxes to move them; double-click to tidy up.
+- **Graph**: the mouse wheel zooms, dragging the background moves the view,
+  Home shows everything. Drag a node to move it; ▾ folds it. Drag a
+  parameter's field to change it, or click it to type a value. Click a
+  topic's name to see its messages; press N for the node's services.
 - **Topics**: every topic with its type, rate, publishers and subscribers.
   Click one to see its latest message, updated live.
 - **Logs**: the output of every node. Filter by node, by text, or tick
@@ -269,7 +272,8 @@ Add it at the end of `robot.yaml`:
 Save the files. The robot reads `robot.yaml` and the nodes when it starts:
 the app says *Files changed since the robot started*. Click **↻ Restart**
 (in a terminal, Ctrl+C then `kd run` again). The Graph tab now shows
-`shouter` between `/chatter` and `/shout`. In the terminal:
+`shouter`, wired to `talker` by `/chatter`, and publishing `/shout`. In
+the terminal:
 
 ```console
 > kd node list
@@ -339,8 +343,9 @@ text: "HELLO!!!!!"
 count: 7
 ```
 
-The same works in the window: in the Graph tab, click `shouter`, type a
-value next to `exclamations` and press Enter.
+The same works in the window: in the Graph tab, drag the `exclamations`
+field of `shouter`, or click it, type a value and press Enter. The window
+also saves the value in `robot.yaml`.
 
 Kodora checks the value and the name:
 
@@ -418,9 +423,10 @@ Called /shouter/mute: done (`shouter` answered Empty).
 ```
 
 `kd topic echo shout` now prints nothing, until the next call. In the
-window, a service without request gets a button in the node's panel:
+window, a service without request gets a button in the node's panel (select
+the node, then press N):
 
-![The Graph tab of the tutorial project: talker, listener and shouter with their topics, and the panel of shouter with its parameter and its service](images/tutorial-panel.png)
+![The Graph tab of the tutorial project: the cards of talker, listener and shouter wired by their topics, and the side panel of shouter with its services](images/tutorial-panel.png)
 
 ### A service with a request and an answer
 
@@ -542,7 +548,7 @@ warning[KD1101]: node `shouter` listens to /chater, but nobody publishes it
   did you mean /chatter? (published by `talker`)
 ```
 
-The Graph tab shows the same warning, and outlines the boxes involved:
+The Graph tab shows the same warning, and outlines the nodes involved:
 
 ![The Graph tab with the warning KD1101: shouter listens to /chater, which nobody publishes](images/tutorial-warning.png)
 
@@ -773,7 +779,7 @@ so on.
 | **↻ Restart** | start it again with your changes to `robot.yaml` and the nodes |
 | **◀ Projects** | back to the home screen: new project, open a project, recent projects |
 | **Robot** | the simulated robot; drive it with the arrow keys (or WASD, ZQSD) |
-| **Graph** | the nodes and topics; click a node for its parameters and services |
+| **Graph** | the nodes and the topics between them; zoom with the wheel, drag a parameter to change it, N for a node's services |
 | **Topics** | every topic with its type and rate; click one for its messages |
 | **Logs** | the output of the nodes, filtered by node, by text or by problems |
 

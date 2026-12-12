@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key};
 use kodora_core::diagnose::{self, Warning};
-use kodora_core::graph::{self, NodeInfo};
+use kodora_core::graph::NodeInfo;
 use kodora_core::msgs::Twist;
 use kodora_sim::SimInfo;
 
@@ -18,6 +18,7 @@ use crate::graph_tab::{GraphAction, GraphTab, Showing, System};
 use crate::layout;
 use crate::link::{Latest, Link};
 use crate::logs_tab::{LogSource, LogsTab};
+use crate::project::FileState;
 use crate::robot::RobotTab;
 use crate::style::{MUTED, WARNING};
 use crate::teleop::Keys;
@@ -76,6 +77,13 @@ impl RobotView {
     /// The robot starts or restarts with robot.yaml as it is now.
     pub fn robot_started(&mut self) {
         self.edit.robot_started();
+    }
+
+    /// The states of robot.yaml (before, after) of each save of a value
+    /// also set in the running robot, since the last call: the robot
+    /// already has these changes.
+    pub fn take_live_saves(&mut self) -> Vec<(Option<FileState>, Option<FileState>)> {
+        self.edit.take_live_saves()
     }
 
     /// The Code tab.
@@ -149,13 +157,12 @@ impl RobotView {
         let planned = match (showing, self.edit.planned()) {
             (Some(Showing::Stopped | Showing::Changed), Some(planned)) => {
                 let nodes = planned.plan.nodes.clone();
-                let summaries = match link.as_deref_mut() {
+                if let Some(link) = link.as_deref_mut() {
                     // Rates of the topics that already exist.
-                    Some(link) => link.topics(&nodes),
-                    None => graph::topics(&nodes),
-                };
+                    link.topics(&nodes);
+                }
                 let warnings = planned_warnings(&nodes);
-                Some((nodes, summaries, warnings))
+                Some((nodes, warnings))
             }
             _ => None,
         };
@@ -200,13 +207,12 @@ impl RobotView {
                     not_running(ui);
                     return;
                 };
-                let (nodes, summaries, warnings) = match &planned {
-                    Some((nodes, summaries, warnings)) => (nodes, summaries, warnings),
-                    None => (&nodes, &summaries, &warnings),
+                let (nodes, warnings) = match &planned {
+                    Some((nodes, warnings)) => (nodes, warnings),
+                    None => (&nodes, &warnings),
                 };
                 let system = System {
                     nodes,
-                    topics: summaries,
                     watch: link.map(Link::topic_watch),
                     warnings,
                     showing,

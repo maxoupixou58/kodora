@@ -276,16 +276,17 @@ other `@msg` classes, or sized numbers such as `kodora.i32` and `kodora.f32`.
 The project window (in the app, or opened by `kd run`) shows the whole
 running system, in tabs, even without a simulator:
 
-- **Graph**: the nodes and the topics they publish and listen to. Click a
-  node to change its parameters while the robot runs, or to call its
-  services (such as `/sim/reset`, which puts the robot back at its start).
+- **Graph**: the nodes and the topics between them, in a space that zooms
+  like Blender's node editor. Drag a node's parameter to change it while
+  the robot runs; select a node and press N to call its services (such as
+  `/sim/reset`, which puts the robot back at its start).
 - **Topics**: the type and rate of each topic; click one to see its latest
   message, updated live.
 - **Logs**: the output of every node, filtered by node, by text, or to show
   only the problems.
 - **Robot**: the simulator, when there is one.
 
-![The Graph tab: the simulator and the avoid node with their topics, and the panel of the avoid node with its parameters](docs/images/debug-window.png)
+![The Graph tab: the cards of the simulator and the avoid node, wired by their topics, with each topic's rate and latest value, and the parameters of avoid as fields](docs/images/debug-window.png)
 
 The same from a terminal, in the project folder, while the robot runs
 (started by the app or by `kd run`):

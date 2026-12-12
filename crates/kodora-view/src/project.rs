@@ -480,6 +480,11 @@ impl ProjectScreen {
         };
         let world = self.world.clone();
         self.view.show(ui, Shown { link, world, logs });
+        if let Some(files) = &mut self.files {
+            for (before, after) in self.view.take_live_saves() {
+                files.accept(before, after);
+            }
+        }
         action
     }
 
@@ -606,8 +611,11 @@ pub struct FileWatch {
     changed: bool,
 }
 
-/// When each file was last modified, and its size.
-pub(crate) type Snapshot = BTreeMap<PathBuf, (Option<SystemTime>, u64)>;
+/// When a file was last modified, and its size.
+pub(crate) type FileState = (Option<SystemTime>, u64);
+
+/// The state of each file of a project.
+pub(crate) type Snapshot = BTreeMap<PathBuf, FileState>;
 
 /// Only these files change what the robot does.
 const WATCHED: [&str; 5] = ["py", "yaml", "yml", "png", "toml"];
@@ -628,6 +636,21 @@ impl FileWatch {
         }
     }
 
+    /// robot.yaml was saved with values the running robot already has
+    /// (see [`crate::graph_edit::ProjectGraph::apply_live`]): it is not a
+    /// change to apply by restarting, unless the file had other changes
+    /// before.
+    pub fn accept(&mut self, before: Option<FileState>, after: Option<FileState>) {
+        let path = self.root.join(kodora_project::config::FILE_NAME);
+        if self.changed || self.seen.get(&path).copied() != before {
+            return;
+        }
+        match after {
+            Some(state) => self.seen.insert(path, state),
+            None => self.seen.remove(&path),
+        };
+    }
+
     /// Whether a file changed, appeared or disappeared since [`Self::new`].
     pub fn changed(&mut self) -> bool {
         if !self.changed && self.checked_at.elapsed() >= CHECK_EVERY {
@@ -636,6 +659,12 @@ impl FileWatch {
         }
         self.changed
     }
+}
+
+/// The state of the file at `path`, if it exists.
+pub(crate) fn file_state(path: &Path) -> Option<FileState> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
 }
 
 pub(crate) fn snapshot(root: &Path) -> Snapshot {
@@ -705,6 +734,30 @@ mod tests {
         fresh.checked_at -= CHECK_EVERY;
         std::fs::write(root.join("nodes/new.py"), "pass\n").unwrap();
         assert!(fresh.changed());
+    }
+
+    #[test]
+    fn values_the_robot_already_has_are_not_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let yaml = root.join("robot.yaml");
+        std::fs::write(&yaml, "nodes: {}\n").unwrap();
+        let mut watch = FileWatch::new(root);
+
+        // A parameter set in the running robot, then saved.
+        let before = file_state(&yaml);
+        std::fs::write(&yaml, "nodes: { a: {} }\n").unwrap();
+        watch.accept(before, file_state(&yaml));
+        watch.checked_at -= CHECK_EVERY;
+        assert!(!watch.changed());
+
+        // robot.yaml changed elsewhere first: restarting is still needed.
+        std::fs::write(&yaml, "nodes: { b: {} }  # by hand\n").unwrap();
+        let before = file_state(&yaml);
+        std::fs::write(&yaml, "nodes: { b: {}, c: {} }\n").unwrap();
+        watch.accept(before, file_state(&yaml));
+        watch.checked_at -= CHECK_EVERY;
+        assert!(watch.changed());
     }
 
     #[test]

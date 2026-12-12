@@ -202,10 +202,11 @@ def png_colors(data: bytes) -> tuple[int, int, Counter[bytes]]:
     return width, height, colors
 
 
-# Fill colors of the graph's boxes (see crates/kodora-view/src/graph_tab.rs):
-# a box is about 2500 pixels.
-NODE_FILL = bytes((44, 66, 102))
-TOPIC_FILL = bytes((42, 45, 52))
+# Colors of the graph's cards (see crates/kodora-view/src/node_card.rs): the
+# header of a card is about 5500 pixels, of the color of its kind.
+SIMULATOR = bytes((131, 49, 74))
+SCRIPT = bytes((39, 105, 83))
+CARD = bytes((49, 50, 52))
 # Warnings (crates/kodora-view/src/style.rs), and the strongest text.
 WARNING = bytes((255, 180, 70))
 WHITE = bytes((255, 255, 255))
@@ -261,10 +262,11 @@ def test_window_tabs(tmp_path: Path) -> None:
     # A blank image compresses to a few hundred bytes; the world, the robot
     # and the lidar rays take much more.
     assert len(shots[0]) > 20_000, len(shots[0])
-    # The graph: `sim` and `ticker`, and the simulator's five topics.
-    assert colors["graph"][NODE_FILL] > 4_000, colors["graph"][NODE_FILL]
-    assert colors["graph"][TOPIC_FILL] > 10_000, colors["graph"][TOPIC_FILL]
-    assert colors["robot"][NODE_FILL] == 0
+    # The graph: the cards of `sim` and `ticker`.
+    assert colors["graph"][SIMULATOR] > 3_000, colors["graph"][SIMULATOR]
+    assert colors["graph"][SCRIPT] > 3_000, colors["graph"][SCRIPT]
+    assert colors["graph"][CARD] > 20_000, colors["graph"][CARD]
+    assert colors["robot"][SIMULATOR] == 0
 
 
 @needs_screen
@@ -272,9 +274,9 @@ def test_without_a_simulator_the_window_shows_the_graph(tmp_path: Path) -> None:
     assert kd("new", "hello", cwd=tmp_path).returncode == 0
     [shot] = screenshots(tmp_path / "hello", [[]])
     _, _, colors = png_colors(shot)
-    # talker → /chatter → listener
-    assert colors[NODE_FILL] > 4_000, colors[NODE_FILL]
-    assert 1_500 < colors[TOPIC_FILL] < 4_000, colors[TOPIC_FILL]
+    # talker → listener: two cards of scripts, no simulator.
+    assert colors[SCRIPT] > 8_000, colors[SCRIPT]
+    assert colors[SIMULATOR] == 0, colors[SIMULATOR]
     assert colors[WARNING] == 0, "no problem"
 
 
@@ -288,8 +290,8 @@ def test_the_graph_shows_problems(tmp_path: Path) -> None:
     # (and the nodes start slowly on the Windows runners).
     [shot] = screenshots(robot, [[]], seconds=8)
     _, _, colors = png_colors(shot)
-    # The warning, its count in the tab bar, `/chater` and `listener`
-    # outlined (a healthy robot has none: see the test above).
+    # The warning, its count in the tab bar, and `listener` outlined (a
+    # healthy robot has none: see the test above).
     assert colors[WARNING] > 300, colors[WARNING]
 
 
@@ -301,4 +303,4 @@ def test_clicking_a_node_opens_its_panel(tmp_path: Path) -> None:
     # The panel's title, and the selected node outlined in white.
     assert opened[WHITE] > without[WHITE] + 300, (without[WHITE], opened[WHITE])
     # The graph is still there, beside the panel.
-    assert opened[NODE_FILL] > 4_000, opened[NODE_FILL]
+    assert opened[SIMULATOR] > 3_000, opened[SIMULATOR]

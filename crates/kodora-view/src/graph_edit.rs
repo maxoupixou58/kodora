@@ -6,12 +6,12 @@
 //! not run, or when `robot.yaml` changed since the robot started. Every
 //! change the user makes (a node added or removed, a wire, a parameter) is
 //! written to `robot.yaml` ([`kodora_project::edit`]): it applies when the
-//! robot starts or restarts.
+//! robot starts or restarts. A parameter changed while the robot runs
+//! applies at once, and is saved too ([`ProjectGraph::apply_live`]).
 //!
-//! A wire renames a topic of a node (`topics:` in robot.yaml): dragged from
-//! a node to a topic, the node publishes on that topic; from a topic to a
-//! node, the node listens to it. [`wire`] finds the topic of the node that
-//! fits (same message type).
+//! A wire is a topic that a node publishes and another listens to: it
+//! renames a topic of one of them (`topics:` in robot.yaml). See
+//! [`connect`] and [`disconnect`].
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -25,8 +25,7 @@ use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
 use kodora_project::edit::{self, Change, Source};
 use kodora_project::plan::{self, Plan};
 
-use crate::layout::Item;
-use crate::project::{Snapshot, snapshot};
+use crate::project::{FileState, Snapshot, file_state, snapshot};
 
 /// The project's files are looked at this often.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -59,6 +58,9 @@ pub struct ProjectGraph {
     running_yaml: Option<String>,
     /// What the last change did, or why it failed.
     pub message: Option<Result<String, String>>,
+    /// robot.yaml saved with values the running robot already has: how
+    /// the file was before and after (see [`Self::apply_live`]).
+    live_saves: Vec<(Option<FileState>, Option<FileState>)>,
 }
 
 impl ProjectGraph {
@@ -90,13 +92,6 @@ impl ProjectGraph {
     /// The node `name` of robot.yaml.
     pub fn config(&self, name: &str) -> Option<&NodeConfig> {
         self.robot()?.nodes.iter().find(|node| node.name == name)
-    }
-
-    /// The planned description of the node `name`: its parameters as
-    /// robot.yaml and the code give them.
-    pub fn planned_node(&self, name: &str) -> Option<&NodeInfo> {
-        let planned = self.planned.as_ref()?;
-        planned.plan.nodes.iter().find(|node| node.name == name)
     }
 
     /// Remembers robot.yaml as the robot reads it now: it starts or
@@ -186,6 +181,28 @@ impl ProjectGraph {
         self.reread();
     }
 
+    /// Makes `change`, a value the running robot already has, to
+    /// robot.yaml: it does not count as a change to apply by restarting.
+    pub fn apply_live(&mut self, change: &Change, done: String) {
+        let Some(path) = self.root.as_ref().map(|root| root.join(FILE_NAME)) else {
+            return;
+        };
+        let before = std::fs::read_to_string(&path).ok();
+        let before_state = file_state(&path);
+        self.apply(change, done);
+        if matches!(self.message, Some(Ok(_))) {
+            if before.is_some() && before == self.running_yaml {
+                self.running_yaml = std::fs::read_to_string(&path).ok();
+            }
+            self.live_saves.push((before_state, file_state(&path)));
+        }
+    }
+
+    /// The saves of [`Self::apply_live`] since the last call.
+    pub fn take_live_saves(&mut self) -> Vec<(Option<FileState>, Option<FileState>)> {
+        std::mem::take(&mut self.live_saves)
+    }
+
     /// Adds the ready-made node `card` to robot.yaml.
     pub fn add_ready_made(&mut self, card: &str) {
         let Some(robot) = self.robot() else {
@@ -265,98 +282,255 @@ fn read(root: &Path, python: Option<&Path>) -> Planned {
     Planned { yaml, robot, plan }
 }
 
-/// What a wire drawn in the graph does.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Wire {
-    /// This change, and what it does.
-    Change(Change, String),
-    /// Several topics of the node fit: the user chooses one.
-    Choose(Vec<(Change, String)>),
-    /// It cannot be done, and why.
-    Refused(String),
+/// One end of a wire: a topic that a node publishes (an output, on the
+/// right of the node) or listens to (an input, on its left).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Port {
+    pub node: String,
+    pub topic: String,
 }
 
-/// What a wire from `from` to `to` changes in robot.yaml. `nodes` are the
-/// nodes shown in the graph.
-pub fn wire(robot: &Robot, nodes: &[NodeInfo], from: &Item, to: &Item) -> Wire {
-    let (node, topic, publishes) = match (from, to) {
-        (Item::Node(node), Item::Topic(topic)) => (node, topic, true),
-        (Item::Topic(topic), Item::Node(node)) => (node, topic, false),
-        _ => {
-            return Wire::Refused(
-                "draw a wire from a node to a topic (it publishes there), \
-                 or from a topic to a node (it listens to it)"
-                    .to_owned(),
-            );
+impl Port {
+    pub fn new(node: &str, topic: &str) -> Self {
+        Self {
+            node: node.to_owned(),
+            topic: topic.to_owned(),
         }
+    }
+}
+
+/// A change of robot.yaml, and what it does.
+pub type Edit = (Change, String);
+
+/// What connecting `output` to `input` changes in robot.yaml, or why it
+/// cannot be done. `nodes` are the nodes shown in the graph.
+///
+/// A wire is a topic that both use: one of them is renamed (`topics:`).
+/// The input follows the output (the node listens to the output's topic),
+/// unless that node publishes this topic itself: then the output follows
+/// the input. So one wire from `avoid` to `safety_stop` puts `safety_stop`
+/// between `avoid` and the simulator, whose topics never change.
+pub fn connect(
+    robot: &Robot,
+    nodes: &[NodeInfo],
+    output: &Port,
+    input: &Port,
+) -> Result<Edit, String> {
+    if output.node == input.node {
+        return Err(format!("`{}` cannot listen to itself", output.node));
+    }
+    for port in [output, input] {
+        if port.topic == UNKNOWN {
+            return Err(format!(
+                "the code of `{}` computes the name of this topic: it cannot be connected here",
+                port.node
+            ));
+        }
+    }
+    if output.topic == input.topic {
+        return Err(format!(
+            "`{}` already listens to `{}` on {}",
+            input.node, output.node, output.topic
+        ));
+    }
+    let sent = port_type(nodes, output, true);
+    let wanted = port_type(nodes, input, false);
+    if let (Some(sent), Some(wanted)) = (sent, wanted)
+        && sent != wanted
+    {
+        return Err(format!(
+            "`{}` publishes {sent} messages on {}, but `{}` listens to {wanted} messages on {}: \
+             they cannot be connected",
+            output.node, output.topic, input.node, input.topic
+        ));
+    }
+    let config = |node: &str| robot.nodes.iter().find(|config| config.name == node);
+    let publishes = |node: &str, topic: &str| uses(nodes, node, topic, true);
+    let listens = |node: &str, topic: &str| uses(nodes, node, topic, false);
+
+    // The input follows the output.
+    if let Some(config) = config(&input.node)
+        && !publishes(&input.node, &output.topic)
+    {
+        let code = code_topic(config, &input.topic);
+        let lost = users(nodes, &input.topic, true, &[&input.node, &output.node]);
+        let mut done = format!(
+            "`{}` now listens to {} (instead of {})",
+            input.node, output.topic, input.topic
+        );
+        if !lost.is_empty() {
+            done.push_str(&format!(", and no longer hears {}", names(&lost)));
+        }
+        done.push_str(": restart to apply");
+        return Ok((rename(&input.node, &code, &output.topic), done));
+    }
+    // Or the output follows the input.
+    if let Some(config) = config(&output.node)
+        && !listens(&output.node, &input.topic)
+    {
+        let code = code_topic(config, &output.topic);
+        let lost = users(nodes, &output.topic, false, &[&input.node, &output.node]);
+        let mut done = format!(
+            "`{}` now publishes on {} (instead of {})",
+            output.node, input.topic, output.topic
+        );
+        if !lost.is_empty() {
+            done.push_str(&format!(", and no longer reaches {}", names(&lost)));
+        }
+        done.push_str(": restart to apply");
+        return Ok((rename(&output.node, &code, &input.topic), done));
+    }
+    Err(match (config(&output.node), config(&input.node)) {
+        (None, None) => not_in_robot_yaml(&output.node, &input.node),
+        _ => format!(
+            "`{}` publishes {} itself: listening to it would make a loop",
+            input.node, output.topic
+        ),
+    })
+}
+
+/// What removing the wire from `output` to `input` (the same topic)
+/// changes in robot.yaml, or why it cannot be done. One of the nodes gets
+/// a topic of its own: the name of its code if no other node uses it,
+/// else `/<node>/<name>`. The input is changed, unless it hears other
+/// nodes on this topic: then the output is.
+pub fn disconnect(
+    robot: &Robot,
+    nodes: &[NodeInfo],
+    output: &Port,
+    input: &Port,
+) -> Result<Edit, String> {
+    let topic = &output.topic;
+    let config = |node: &str| robot.nodes.iter().find(|config| config.name == node);
+    let hears_others = !users(nodes, topic, true, &[&input.node, &output.node]).is_empty();
+    let sides = if hears_others {
+        [false, true]
+    } else {
+        [true, false]
     };
-    let Some(config) = robot.nodes.iter().find(|config| &config.name == node) else {
-        return Wire::Refused(if node == plan::SIMULATOR {
+    for input_side in sides {
+        let (port, other) = if input_side {
+            (input, output)
+        } else {
+            (output, input)
+        };
+        let Some(config) = config(&port.node) else {
+            continue;
+        };
+        let code = code_topic(config, topic);
+        let free = free_topic(nodes, &port.node, &code, topic, !input_side);
+        let done = if input_side {
             format!(
-                "the simulator's topics cannot be changed: connect the other \
-                 node to {topic} instead"
+                "`{}` now listens to {free}, and no longer hears `{}`: restart to apply",
+                port.node, other.node
             )
         } else {
-            format!("`{node}` is not in robot.yaml: it cannot be changed here")
-        });
-    };
-    let Some(info) = nodes.iter().find(|info| &info.name == node) else {
-        return Wire::Refused(format!("`{node}` is not in the graph"));
-    };
-    // The type of the topic, from the other nodes.
-    let types: Vec<&str> = nodes
-        .iter()
-        .filter(|other| &other.name != node)
-        .flat_map(|other| other.publishers.iter().chain(&other.subscribers))
-        .filter(|info| &info.topic == topic && info.type_name != UNKNOWN)
-        .map(|info| info.type_name.as_str())
-        .collect();
-    let ports = if publishes {
-        &info.publishers
-    } else {
-        &info.subscribers
-    };
-    let fits =
-        |type_name: &str| types.is_empty() || type_name == UNKNOWN || types.contains(&type_name);
-    let candidates: Vec<_> = ports
-        .iter()
-        .filter(|port| &port.topic != topic && fits(&port.type_name))
-        .collect();
-    let (verb, kind) = if publishes {
-        ("publishes on", "publishes")
-    } else {
-        ("listens to", "listens to")
-    };
-    if candidates.is_empty() {
-        let message = if ports.iter().any(|port| &port.topic == topic) {
-            format!("`{node}` already {verb} {topic}")
-        } else if ports.is_empty() {
-            format!("`{node}` {kind} no topic")
-        } else {
             format!(
-                "`{node}` {kind} no {} message: it cannot be connected to {topic}",
-                types.first().copied().unwrap_or("such")
+                "`{}` now publishes on {free}, and no longer reaches `{}`: restart to apply",
+                port.node, other.node
             )
         };
-        return Wire::Refused(message);
+        return Ok((rename(&port.node, &code, &free), done));
     }
-    let mut options: Vec<(Change, String)> = candidates
-        .into_iter()
-        .map(|port| {
-            let code = code_topic(config, &port.topic);
-            let done = format!(
-                "`{node}` now {verb} {topic} (instead of {}): restart to apply",
-                port.topic
-            );
-            (rename(node, &code, topic), done)
+    Err(not_in_robot_yaml(&output.node, &input.node))
+}
+
+/// Why the topics of the nodes `a` and `b` cannot be changed.
+fn not_in_robot_yaml(a: &str, b: &str) -> String {
+    let what = |node: &str| {
+        if node == plan::SIMULATOR {
+            String::from("the simulator's topics never change")
+        } else {
+            format!("`{node}` is not in robot.yaml")
+        }
+    };
+    format!(
+        "{} and {}: this wire cannot be changed here",
+        what(a),
+        what(b)
+    )
+}
+
+/// The type of the messages `port` publishes (`output`) or listens to,
+/// when known.
+fn port_type<'a>(nodes: &'a [NodeInfo], port: &Port, output: bool) -> Option<&'a str> {
+    nodes
+        .iter()
+        .filter(|node| node.name == port.node)
+        .flat_map(|node| {
+            if output {
+                &node.publishers
+            } else {
+                &node.subscribers
+            }
         })
+        .find(|info| info.topic == port.topic)
+        .map(|info| info.type_name.as_str())
+        .filter(|type_name| *type_name != UNKNOWN)
+}
+
+/// Whether `node` publishes (`output`) or listens to `topic`.
+fn uses(nodes: &[NodeInfo], node: &str, topic: &str, output: bool) -> bool {
+    nodes
+        .iter()
+        .filter(|info| info.name == node)
+        .flat_map(|info| {
+            if output {
+                &info.publishers
+            } else {
+                &info.subscribers
+            }
+        })
+        .any(|info| info.topic == topic)
+}
+
+/// The nodes, but `except`, that publish (`output`) or listen to `topic`.
+fn users(nodes: &[NodeInfo], topic: &str, output: bool, except: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = nodes
+        .iter()
+        .filter(|node| !except.contains(&node.name.as_str()))
+        .filter(|node| uses(nodes, &node.name, topic, output))
+        .map(|node| node.name.clone())
         .collect();
-    if options.len() == 1 {
-        let (change, done) = options.remove(0);
-        Wire::Change(change, done)
-    } else {
-        Wire::Choose(options)
+    found.dedup();
+    found
+}
+
+/// `` `a` ``, `` `a` and `b` ``, `` `a`, `b` and `c` ``.
+fn names(nodes: &[String]) -> String {
+    let quoted: Vec<String> = nodes.iter().map(|node| format!("`{node}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
+}
+
+/// A topic for the port of `node` named `code` in its code, now on
+/// `used`, that connects it to nothing: the code's own name when no other
+/// node uses it on the other side, else `/<node>/<name>`.
+fn free_topic(nodes: &[NodeInfo], node: &str, code: &str, used: &str, output: bool) -> String {
+    let own = normalize_topic(code).unwrap_or_else(|_| format!("/{code}"));
+    let taken = |topic: &str| !users(nodes, topic, !output, &[node]).is_empty();
+    if own != used && !taken(&own) {
+        return own;
+    }
+    let anywhere = |topic: &str| {
+        nodes.iter().any(|info| {
+            info.publishers
+                .iter()
+                .chain(&info.subscribers)
+                .any(|port| port.topic == topic)
+        })
+    };
+    let base = format!("/{node}{own}");
+    if !anywhere(&base) {
+        return base;
+    }
+    (2..)
+        .map(|number| format!("{base}_{number}"))
+        .find(|topic| !anywhere(topic))
+        .unwrap_or(base)
 }
 
 /// The change that makes `node` use `topic` where its code says `code`
@@ -513,23 +687,77 @@ mod tests {
         (tmp, robot, nodes)
     }
 
-    fn node(name: &str) -> Item {
-        Item::Node(name.to_owned())
+    fn port(node: &str, topic: &str) -> Port {
+        Port::new(node, topic)
     }
 
-    fn topic_item(name: &str) -> Item {
-        Item::Topic(name.to_owned())
+    /// Applies `change` to robot.yaml, and reads it again.
+    fn apply(tmp: &tempfile::TempDir, change: &Change) -> Robot {
+        edit::apply_to_file(&tmp.path().join(FILE_NAME), change).unwrap();
+        Robot::load_from_dir(tmp.path()).unwrap()
     }
 
     #[test]
-    fn a_wire_from_a_node_to_a_topic_renames_its_output() {
-        let (tmp, robot, nodes) = rover();
-        // avoid → /cmd_vel/in: safety_stop now stands between avoid and
+    fn the_input_follows_the_output() {
+        let (tmp, robot, mut nodes) = rover();
+        nodes[0].subscribers.push(topic("/odom_in", "Odometry"));
+        let (change, done) = connect(
+            &robot,
+            &nodes,
+            &port("sim", "/odom"),
+            &port("avoid", "/odom_in"),
+        )
+        .unwrap();
+        assert_eq!(
+            change,
+            Change::SetTopic {
+                node: "avoid".into(),
+                topic: "odom_in".into(),
+                to: "odom".into()
+            }
+        );
+        assert_eq!(
+            done,
+            "`avoid` now listens to /odom (instead of /odom_in): restart to apply"
+        );
+        let robot = apply(&tmp, &change);
+        assert_eq!(robot.nodes[0].topics["odom_in"], "odom");
+
+        // Taken off again, it gets back the name of its code.
+        nodes[0].subscribers[1].topic = "/odom".into();
+        let (change, done) = disconnect(
+            &robot,
+            &nodes,
+            &port("sim", "/odom"),
+            &port("avoid", "/odom"),
+        )
+        .unwrap();
+        assert_eq!(
+            change,
+            Change::RemoveTopic {
+                node: "avoid".into(),
+                topic: "odom_in".into()
+            }
+        );
+        assert_eq!(
+            done,
+            "`avoid` now listens to /odom_in, and no longer hears `sim`: restart to apply"
+        );
+    }
+
+    #[test]
+    fn an_input_that_publishes_the_topic_makes_the_output_follow() {
+        // avoid → safety: safety_stop publishes /cmd_vel itself, so avoid
+        // moves to /cmd_vel/in, and safety_stop stands between avoid and
         // the simulator.
-        let wire = wire(&robot, &nodes, &node("avoid"), &topic_item("/cmd_vel/in"));
-        let Wire::Change(change, done) = wire else {
-            panic!("{wire:?}");
-        };
+        let (tmp, robot, nodes) = rover();
+        let (change, done) = connect(
+            &robot,
+            &nodes,
+            &port("avoid", "/cmd_vel"),
+            &port("safety", "/cmd_vel/in"),
+        )
+        .unwrap();
         assert_eq!(
             change,
             Change::SetTopic {
@@ -540,45 +768,49 @@ mod tests {
         );
         assert_eq!(
             done,
-            "`avoid` now publishes on /cmd_vel/in (instead of /cmd_vel): restart to apply"
+            "`avoid` now publishes on /cmd_vel/in (instead of /cmd_vel), and no longer \
+             reaches `sim`: restart to apply"
         );
-        let path = tmp.path().join(FILE_NAME);
-        edit::apply_to_file(&path, &change).unwrap();
-        let robot = Robot::load_from_dir(tmp.path()).unwrap();
+        let robot = apply(&tmp, &change);
         assert_eq!(robot.nodes[0].topics["cmd_vel"], "cmd_vel/in");
-
-        // And back: the renaming goes away.
-        let mut nodes = nodes;
-        nodes[0].publishers = vec![topic("/cmd_vel/in", "Twist")];
-        let wire = super::wire(&robot, &nodes, &node("avoid"), &topic_item("/cmd_vel"));
-        assert_eq!(
-            wire,
-            Wire::Change(
-                Change::RemoveTopic {
-                    node: "avoid".into(),
-                    topic: "cmd_vel".into()
-                },
-                "`avoid` now publishes on /cmd_vel (instead of /cmd_vel/in): restart to apply"
-                    .into()
-            )
-        );
     }
 
     #[test]
-    fn a_wire_from_a_topic_to_a_node_renames_its_input() {
-        let (_tmp, robot, nodes) = rover();
-        let wire = wire(&robot, &nodes, &topic_item("/cmd_vel"), &node("safety"));
-        // safety_stop listens to /cmd_vel/in (Twist) and /scan (LaserScan):
-        // only the Twist fits.
+    fn the_simulator_never_changes() {
+        let (_tmp, robot, mut nodes) = rover();
+        // To the simulator's other input: avoid changes, not the simulator.
+        let (change, _) = connect(
+            &robot,
+            &nodes,
+            &port("avoid", "/cmd_vel"),
+            &port("sim", "/cmd_vel/teleop"),
+        )
+        .unwrap();
         assert_eq!(
-            wire,
-            Wire::Change(
-                Change::SetTopic {
-                    node: "safety".into(),
-                    topic: "cmd_vel/in".into(),
-                    to: "cmd_vel".into()
-                },
-                "`safety` now listens to /cmd_vel (instead of /cmd_vel/in): restart to apply"
+            change,
+            Change::SetTopic {
+                node: "avoid".into(),
+                topic: "cmd_vel".into(),
+                to: "cmd_vel/teleop".into()
+            }
+        );
+        // Between the simulator and a node robot.yaml does not run.
+        let mut other = NodeInfo {
+            name: "other".to_owned(),
+            ..NodeInfo::default()
+        };
+        other.subscribers = vec![topic("/pose", "Odometry")];
+        nodes.push(other);
+        assert_eq!(
+            connect(
+                &robot,
+                &nodes,
+                &port("sim", "/odom"),
+                &port("other", "/pose")
+            ),
+            Err(
+                "the simulator's topics never change and `other` is not in robot.yaml: \
+                 this wire cannot be changed here"
                     .into()
             )
         );
@@ -586,33 +818,85 @@ mod tests {
 
     #[test]
     fn wires_that_cannot_be_made_say_why() {
-        let (_tmp, robot, nodes) = rover();
-        let refused = |from: Item, to: Item| match wire(&robot, &nodes, &from, &to) {
-            Wire::Refused(why) => why,
-            other => panic!("{other:?}"),
+        let (_tmp, robot, mut nodes) = rover();
+        let refused = |nodes: &[NodeInfo], output: Port, input: Port| {
+            connect(&robot, nodes, &output, &input).unwrap_err()
         };
-        assert!(refused(node("sim"), topic_item("/x")).starts_with("the simulator's topics"));
-        assert!(refused(node("avoid"), node("safety")).starts_with("draw a wire from a node"));
         assert_eq!(
-            refused(node("avoid"), topic_item("/odom")),
-            "`avoid` publishes no Odometry message: it cannot be connected to /odom"
+            refused(&nodes, port("avoid", "/cmd_vel"), port("safety", "/scan")),
+            "`avoid` publishes Twist messages on /cmd_vel, but `safety` listens to LaserScan \
+             messages on /scan: they cannot be connected"
         );
         assert_eq!(
-            refused(node("avoid"), topic_item("/cmd_vel")),
-            "`avoid` already publishes on /cmd_vel"
+            refused(&nodes, port("sim", "/scan"), port("avoid", "/scan")),
+            "`avoid` already listens to `sim` on /scan"
+        );
+        assert_eq!(
+            refused(&nodes, port("avoid", "/cmd_vel"), port("avoid", "/scan")),
+            "`avoid` cannot listen to itself"
+        );
+        // avoid also listens to /cmd_vel/in: neither side can follow.
+        nodes[0].subscribers.push(topic("/cmd_vel/in", "Twist"));
+        assert_eq!(
+            refused(
+                &nodes,
+                port("avoid", "/cmd_vel"),
+                port("safety", "/cmd_vel/in")
+            ),
+            "`safety` publishes /cmd_vel itself: listening to it would make a loop"
         );
     }
 
     #[test]
-    fn several_fitting_topics_are_a_choice() {
+    fn a_wire_taken_off_gets_a_topic_of_its_own() {
         let (_tmp, robot, mut nodes) = rover();
-        nodes[0].publishers.push(topic("/cmd_vel/slow", "Twist"));
-        let Wire::Choose(options) =
-            wire(&robot, &nodes, &node("avoid"), &topic_item("/cmd_vel/in"))
-        else {
-            panic!("a choice");
+        // The input changes: the simulator never does.
+        let (change, done) = disconnect(
+            &robot,
+            &nodes,
+            &port("sim", "/scan"),
+            &port("avoid", "/scan"),
+        )
+        .unwrap();
+        assert_eq!(
+            change,
+            Change::SetTopic {
+                node: "avoid".into(),
+                topic: "scan".into(),
+                to: "avoid/scan".into()
+            }
+        );
+        assert_eq!(
+            done,
+            "`avoid` now listens to /avoid/scan, and no longer hears `sim`: restart to apply"
+        );
+        // An input that hears other nodes keeps its topic: the output moves.
+        let mut publisher = NodeInfo {
+            name: "safety".to_owned(),
+            ..NodeInfo::default()
         };
-        assert_eq!(options.len(), 2);
+        publisher.publishers = vec![topic("/cmd_vel", "Twist")];
+        nodes[1] = publisher;
+        let (change, done) = disconnect(
+            &robot,
+            &nodes,
+            &port("avoid", "/cmd_vel"),
+            &port("sim", "/cmd_vel"),
+        )
+        .unwrap();
+        assert_eq!(
+            change,
+            Change::SetTopic {
+                node: "avoid".into(),
+                topic: "cmd_vel".into(),
+                to: "avoid/cmd_vel".into()
+            }
+        );
+        assert_eq!(
+            done,
+            "`avoid` now publishes on /avoid/cmd_vel, and no longer reaches `sim`: restart to \
+             apply"
+        );
     }
 
     #[test]
@@ -695,10 +979,9 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(graph.changed_since_start());
-        assert_eq!(
-            graph.planned_node("safety_stop").unwrap().program,
-            "use: safety_stop"
-        );
+        let planned = &graph.planned().unwrap().plan.nodes;
+        let added = planned.iter().find(|node| node.name == "safety_stop");
+        assert_eq!(added.unwrap().program, "use: safety_stop");
 
         // A mistake in robot.yaml: the last graph stays, with the error.
         std::fs::write(tmp.path().join(FILE_NAME), "name: rover\nnodes: [\n").unwrap();
