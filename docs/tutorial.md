@@ -177,7 +177,9 @@ Click **▶ Start** again.
 This project has no simulator, so the app shows the **Graph** tab:
 `talker` → `listener`. Each node is a card: what it publishes on the right,
 its parameters, what it listens to on the left, with the rate and the latest
-value of each topic. A wire is a topic.
+value of each topic. A wire is a topic: wires go around the cards, and one
+that comes back to an earlier node (a feedback loop) passes below them, with
+the topic's name.
 
 - **Graph**: the mouse wheel zooms, dragging the background moves the view,
   Home shows everything. Drag a node to move it; ▾ folds it. Drag a

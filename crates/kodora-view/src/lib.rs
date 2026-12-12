@@ -45,6 +45,7 @@ mod transform;
 mod value_line;
 mod view;
 mod watch;
+mod wires;
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};

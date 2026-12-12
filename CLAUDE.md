@@ -49,7 +49,8 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      view.rs (the tabs, keyboard), link.rs (connection),
                      robot.rs, graph_tab.rs (the node editor) + canvas.rs
                      (zoom and move) + node_card.rs (a node's card, its
-                     fields) + value_line.rs (a message in one line) +
+                     fields) + wires.rs (where the wires go) +
+                     value_line.rs (a message in one line) +
                      layout.rs + panel.rs (side panel: services, code) +
                      graph_edit.rs (robot.yaml's graph, changed with the
                      mouse), code_tab.rs + code_files.rs
@@ -149,13 +150,17 @@ Key decisions:
   `run:`. Before the robot runs, the graph comes from robot.yaml, the
   cards, the scripts read by Python's `ast` without running them
   (`plan.rs`, `scan.py`) and the simulator's fixed description.
-- The Graph tab is a node editor in the spirit of Blender's: a space
-  zoomed and moved by hand (`canvas.rs`, not `egui::Scene`, whose text
-  blurs), nodes as cards that fold (outputs on the right, parameter
-  fields, inputs on the left, with rates and latest values), and a wire
-  is a topic. It changes robot.yaml (`kodora-view/src/graph_edit.rs`):
-  "+ Node" (a ready-made node, or a new `nodes/<name>.py`), remove a node,
-  parameters, and wires. A wire renames a topic of a node (`topics:`):
+- The Graph tab is a node editor, used like Blender's but with a look of
+  its own: a space zoomed and moved by hand (`canvas.rs`, not
+  `egui::Scene`, whose text blurs), nodes as cards that fold (outputs on
+  the right, parameter fields, inputs on the left, with rates and latest
+  values), and a wire is a topic. Wires are drawn as in a control block
+  diagram (`wires.rs`): lines at right angles that never cross a node,
+  feedback loops in lanes of their own below the nodes (shorter loops
+  inside longer ones) with the topic's name, and a dot where the wires of
+  a topic part or meet. It changes robot.yaml
+  (`kodora-view/src/graph_edit.rs`): "+ Node" (a ready-made node, or a
+  new `nodes/<name>.py`), remove a node, parameters, and wires. A wire renames a topic of a node (`topics:`):
   the input follows the output, unless the input's node publishes that
   topic itself (then the output follows the input); the simulator is
   never renamed. Wires apply at the next start or restart; until then the

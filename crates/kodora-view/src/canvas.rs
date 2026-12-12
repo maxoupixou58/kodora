@@ -27,9 +27,9 @@ const MARGIN: f32 = 40.0;
 /// Small and big squares of the grid, in units of the graph.
 const GRID: (f32, f32) = (20.0, 100.0);
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(29, 29, 29);
-const GRID_SMALL: Color32 = Color32::from_rgb(36, 36, 36);
-const GRID_BIG: Color32 = Color32::from_rgb(44, 44, 44);
+pub const BACKGROUND: Color32 = Color32::from_rgb(24, 26, 30);
+const GRID_SMALL: Color32 = Color32::from_rgb(30, 33, 38);
+const GRID_BIG: Color32 = Color32::from_rgb(38, 42, 49);
 
 /// Where the graph is looked at, and how close.
 #[derive(Debug, Clone, Copy, PartialEq)]

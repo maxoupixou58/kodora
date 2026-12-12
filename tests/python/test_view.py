@@ -203,13 +203,14 @@ def png_colors(data: bytes) -> tuple[int, int, Counter[bytes]]:
 
 
 # Colors of the graph's cards (see crates/kodora-view/src/node_card.rs): the
-# header of a card is about 5500 pixels, of the color of its kind.
-SIMULATOR = bytes((131, 49, 74))
-SCRIPT = bytes((39, 105, 83))
-CARD = bytes((49, 50, 52))
-# Warnings (crates/kodora-view/src/style.rs), and the strongest text.
+# header of a card is tinted by its kind.
+SIMULATOR = bytes((82, 70, 59))
+SCRIPT = bytes((54, 78, 73))
+CARD = bytes((33, 37, 44))
+# The outline of the selected card.
+SELECTED = bytes((120, 180, 255))
+# Warnings (crates/kodora-view/src/style.rs).
 WARNING = bytes((255, 180, 70))
-WHITE = bytes((255, 255, 255))
 
 
 def screenshots(robot: Path, views: list[list[str]], seconds: float = 3) -> list[bytes]:
@@ -300,7 +301,7 @@ def test_clicking_a_node_opens_its_panel(tmp_path: Path) -> None:
     graph, panel = screenshots(project(tmp_path), [["--tab", "graph"], ["--node", "sim"]])
     _, _, without = png_colors(graph)
     _, _, opened = png_colors(panel)
-    # The panel's title, and the selected node outlined in white.
-    assert opened[WHITE] > without[WHITE] + 300, (without[WHITE], opened[WHITE])
+    # The selected node is outlined.
+    assert opened[SELECTED] > without[SELECTED] + 300, (without[SELECTED], opened[SELECTED])
     # The graph is still there, beside the panel.
     assert opened[SIMULATOR] > 3_000, opened[SIMULATOR]

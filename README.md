@@ -277,9 +277,10 @@ The project window (in the app, or opened by `kd run`) shows the whole
 running system, in tabs, even without a simulator:
 
 - **Graph**: the nodes and the topics between them, in a space that zooms
-  like Blender's node editor. Drag a node's parameter to change it while
-  the robot runs; select a node and press N to call its services (such as
-  `/sim/reset`, which puts the robot back at its start).
+  and moves like a node editor. The wires go around the nodes, as in a
+  block diagram, so feedback loops stay readable. Drag a node's parameter
+  to change it while the robot runs; select a node and press N to call its
+  services (such as `/sim/reset`, which puts the robot back at its start).
 - **Topics**: the type and rate of each topic; click one to see its latest
   message, updated live.
 - **Logs**: the output of every node, filtered by node, by text, or to show

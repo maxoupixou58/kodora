@@ -1,11 +1,14 @@
-//! The Graph tab, as Blender's node editor: the nodes are cards in a
-//! space that can be moved and zoomed ([`crate::canvas`]), and the wires
-//! are topics, from what a node publishes (a ● on its right) to what
-//! another listens to (a ● on its left). Problems found by the diagnosis
-//! are listed above the graph, and their nodes outlined.
+//! The Graph tab, a node editor: the nodes are cards in a space that can
+//! be moved and zoomed ([`crate::canvas`]), and the wires are topics, from
+//! what a node publishes (a pin on its right side) to what another
+//! listens to (a pin on its left side). The wires turn at right angles
+//! and go around the nodes, as in a block diagram ([`crate::wires`]):
+//! feedback loops pass below the nodes, with the name of their topic.
+//! Problems found by the diagnosis are listed above the graph, and their
+//! nodes outlined.
 //!
 //! In a project, the graph can be changed (see [`crate::graph_edit`]):
-//! "+ Node" adds a ready-made node or a new Python node, dragging a ● to
+//! "+ Node" adds a ready-made node or a new Python node, dragging a pin to
 //! another draws a wire, and dragging a wire off an input removes it.
 //! The parameters are changed in the cards: while the robot runs, at
 //! once, and they are saved in robot.yaml too. The other changes apply
@@ -19,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align2, Color32, Key, PointerButton, Pos2, Rect, RichText, Sense, Stroke, TextEdit, Vec2,
-    epaint::CubicBezierShape, vec2,
+    pos2, vec2,
 };
 use kodora_core::Node;
 use kodora_core::diagnose::Warning;
@@ -32,17 +35,17 @@ use serde_json::Value as Json;
 use crate::canvas::{self, Camera};
 use crate::graph_edit::{self, Port, ProjectGraph};
 use crate::layout;
-use crate::node_card::{self, Card, FieldLook, Param, PortRow, Range, Spot};
+use crate::node_card::{self, Card, FieldLook, Param, PortRow, Range, Socket, Spot};
 use crate::panel::{self, Job, NodePanel, PanelAction};
 use crate::style::{ERROR, GOOD, MUTED, WARNING};
 use crate::watch::{Rate, TopicWatch};
+use crate::wires;
 
-/// The outline of the selected node.
-const ACTIVE: Color32 = Color32::from_rgb(255, 255, 255);
-const OUTLINE: Color32 = Color32::from_rgb(18, 18, 18);
 /// A wire being drawn.
 const DRAWING: Color32 = Color32::from_rgb(230, 230, 230);
-/// How close to a ● the pointer must be to drop a wire on it, in points.
+/// The radius of a wire's turns.
+const TURN: f32 = 10.0;
+/// How close to a pin the pointer must be to drop a wire on it, in points.
 const DROP: f32 = 14.0;
 /// While a field is dragged, the running node gets its value this often.
 const SEND_EVERY: Duration = Duration::from_millis(100);
@@ -117,10 +120,22 @@ struct Typing {
 struct DrawnWire {
     output: Port,
     input: Port,
-    curve: CubicBezierShape,
+    /// Its corners: in the graph, then on the screen once drawn.
+    path: Vec<Pos2>,
     /// The color of its messages' type, red when the types differ.
     color: Color32,
     hover: String,
+}
+
+/// The wires of the graph, and what is drawn on them.
+#[derive(Default)]
+struct Wires {
+    list: Vec<DrawnWire>,
+    /// Where wires of the same output part: a dot.
+    junctions: Vec<(Pos2, Color32)>,
+    /// The name of a topic on the longest level line of an output's wires:
+    /// (its first wire, the line).
+    labels: Vec<(usize, wires::Label)>,
 }
 
 #[derive(Default)]
@@ -147,7 +162,7 @@ pub struct GraphTab {
     library: bool,
     /// The name typed for a new Python node.
     new_name: String,
-    /// Where each ● was drawn at the last frame: (node, output, topic).
+    /// Where each pin was drawn at the last frame: (node, output, topic).
     sockets: BTreeMap<(String, bool, String), Pos2>,
     /// Where each field was drawn at the last frame: (node, parameter).
     fields: BTreeMap<(String, String), Rect>,
@@ -458,41 +473,69 @@ impl GraphTab {
         }
 
         let infos = unique_nodes(system.nodes);
-        let cards = self.cards(&infos, system, edit.as_deref());
+        let mut cards = self.cards(&infos, system, edit.as_deref());
         self.place_new(&infos, &cards);
+        let mut wires = self.wires_of(&mut cards, system);
         let typing = ui.ctx().egui_wants_keyboard_input();
         let home = !typing && ui.input(|input| input.key_pressed(Key::Home));
         if !self.framed || home {
-            self.frame_all(area, &cards);
+            self.frame_all(area, &cards, &wires);
         }
         self.camera.navigate(ui, area, &background);
         if !typing && ui.input(|input| input.key_pressed(Key::N)) {
             self.sidebar = !self.sidebar;
         }
 
-        // The wires, under the nodes.
+        // The wires, under the nodes, with their dots and names.
+        let camera = self.camera;
+        for wire in &mut wires.list {
+            for point in &mut wire.path {
+                *point = camera.to_screen(area, *point);
+            }
+            wire.path = rounded(&wire.path, camera.size(TURN));
+        }
         let pointer = ui.input(|input| input.pointer.latest_pos());
         let over_a_node = pointer.is_some_and(|at| self.cards.values().any(|r| r.contains(at)));
-        self.wires = self.wires_of(area, &cards, system);
         let hovered_wire = pointer
             .filter(|_| !over_a_node && background.hovered() && self.wiring.is_none())
             .and_then(|at| {
-                self.wires
+                wires
+                    .list
                     .iter()
-                    .position(|wire| distance(&wire.curve, at) < 6.0)
+                    .position(|wire| distance(&wire.path, at) < 6.0)
             });
         let time = ui.input(|input| input.time);
         let mut animated = false;
-        for (index, wire) in self.wires.iter().enumerate() {
+        for (index, wire) in wires.list.iter().enumerate() {
             let rate = system.watch.map(|watch| watch.rate(&wire.output.topic));
             let hovered = Some(index) == hovered_wire;
-            animated |= paint_wire(&painter, &self.camera, wire, rate, hovered, time);
+            animated |= paint_wire(&painter, &camera, wire, rate, hovered, time);
         }
         if animated {
             ui.ctx().request_repaint_after(ANIMATE_EVERY);
         }
-
+        for (at, color) in &wires.junctions {
+            painter.circle_filled(camera.to_screen(area, *at), camera.size(3.5), *color);
+        }
         let mut action = None;
+        // The names of the topics: the shortest lines first, they have the
+        // least room to choose from.
+        let mut labels = wires.labels.clone();
+        labels.sort_by(|a, b| a.1.room().total_cmp(&b.1.room()));
+        let mut taken = Vec::new();
+        for (index, label) in labels {
+            let wire = &wires.list[index];
+            let line = (
+                camera.to_screen(area, label.left),
+                camera.to_screen(area, label.right),
+            );
+            let clicked = self.wire_label(ui, &painter, wire, line, &mut taken);
+            if clicked.is_some() && system.watch.is_some() {
+                action = clicked;
+            }
+        }
+        self.wires = wires.list;
+
         if let Some(index) = hovered_wire {
             let wire = &self.wires[index];
             let topic = wire.output.topic.clone();
@@ -541,12 +584,8 @@ impl GraphTab {
             if response.double_clicked() {
                 self.sidebar = true;
             }
-            let outline = if self.active.as_ref() == Some(&card.name) {
-                Stroke::new(1.5, ACTIVE)
-            } else {
-                Stroke::new(1.0, OUTLINE)
-            };
-            card.paint(&painter, spot, folded, outline);
+            let selected = self.active.as_ref() == Some(&card.name);
+            card.paint(&painter, spot, folded, selected);
 
             let fold = ui.interact(
                 spot.rect(card.fold_button()),
@@ -569,7 +608,8 @@ impl GraphTab {
                 for (index, param) in card.params.iter().enumerate() {
                     let rect = spot.rect(card.field(index));
                     fields.insert((card.name.clone(), param.name.clone()), rect);
-                    self.field(ui, rect, info, param, live, edit.as_deref_mut());
+                    let place = (rect, card.kind.color());
+                    self.field(ui, place, info, param, live, edit.as_deref_mut());
                 }
             }
             for (output, ports) in [(true, &card.outputs), (false, &card.inputs)] {
@@ -597,7 +637,7 @@ impl GraphTab {
         }
 
         let hint = if can_wire {
-            "wheel: zoom · drag the background: move · Home: see all · drag a ● to another: \
+            "wheel: zoom · drag the background: move · Home: see all · drag a pin to another: \
              connect · drag a field: change it · N: details"
         } else {
             "wheel: zoom · drag the background: move · Home: see all · N: details"
@@ -697,38 +737,53 @@ impl GraphTab {
     }
 
     /// Shows every node.
-    fn frame_all(&mut self, area: Rect, cards: &[Card]) {
+    fn frame_all(&mut self, area: Rect, cards: &[Card], wires: &Wires) {
         let rects = cards.iter().filter_map(|card| {
             let at = self.places.get(&card.name)?;
             let folded = self.folded.contains(&card.name);
             Some(Rect::from_min_size(*at, card.size(folded)))
         });
-        if let Some(all) = canvas::bounds(rects) {
+        // The lanes of the loops, below or above the nodes, too.
+        let lines = wires
+            .list
+            .iter()
+            .flat_map(|wire| &wire.path)
+            .map(|point| Rect::from_center_size(*point, Vec2::ZERO));
+        if let Some(all) = canvas::bounds(rects.chain(lines)) {
             self.camera.fit(area, all);
             self.framed = true;
         }
     }
 
-    /// The wires between the cards: from every node that publishes a
-    /// topic to every other node that listens to it.
-    fn wires_of(&self, area: Rect, cards: &[Card], system: &System<'_>) -> Vec<DrawnWire> {
-        let socket = |card: &Card, output: bool, index: usize| {
-            let at = self.places.get(&card.name).copied().unwrap_or(Pos2::ZERO);
-            let folded = self.folded.contains(&card.name);
-            self.camera
-                .to_screen(area, at + card.socket(folded, output, index))
-        };
-        let mut wires = Vec::new();
-        for from in cards {
+    /// The wires between the cards, in the graph: from every node that
+    /// publishes a topic to every other node that listens to it, around
+    /// the nodes. The sockets of `cards` with a wire are marked connected.
+    fn wires_of(&self, cards: &mut [Card], system: &System<'_>) -> Wires {
+        let folded = |card: &Card| self.folded.contains(&card.name);
+        let rects: Vec<Rect> = cards
+            .iter()
+            .map(|card| {
+                let at = self.places.get(&card.name).copied().unwrap_or(Pos2::ZERO);
+                Rect::from_min_size(at, card.size(folded(card)))
+            })
+            .collect();
+        let mut requests = Vec::new();
+        let mut list = Vec::new();
+        let mut plugged = Vec::new();
+        // A net per topic: its wires may share their way.
+        let mut nets: BTreeMap<&str, usize> = BTreeMap::new();
+        for (from_index, from) in cards.iter().enumerate() {
             for (out_index, out) in from.outputs.iter().enumerate() {
-                for to in cards.iter().filter(|to| to.name != from.name) {
+                let count = nets.len();
+                let net = *nets.entry(out.topic.as_str()).or_insert(count);
+                for (to_index, to) in cards.iter().enumerate() {
                     let Some(in_index) = to.inputs.iter().position(|i| i.topic == out.topic) else {
                         continue;
                     };
+                    if to_index == from_index {
+                        continue;
+                    }
                     let input = &to.inputs[in_index];
-                    let start = socket(from, true, out_index);
-                    let end = socket(to, false, in_index);
-                    let pull = ((end.x - start.x).abs() / 2.0).max(self.camera.size(60.0));
                     let known = out.type_name != "?" && input.type_name != "?";
                     let mismatch = known && out.type_name != input.type_name;
                     let color = if mismatch {
@@ -736,13 +791,6 @@ impl GraphTab {
                     } else {
                         node_card::type_color(&out.type_name)
                     };
-                    let width = self.camera.size(2.5).max(1.5);
-                    let curve = CubicBezierShape::from_points_stroke(
-                        [start, start + vec2(pull, 0.0), end - vec2(pull, 0.0), end],
-                        false,
-                        Color32::TRANSPARENT,
-                        Stroke::new(width, color),
-                    );
                     let rate = system
                         .watch
                         .map(|watch| format!(" · {}", watch.rate(&out.topic).text()))
@@ -760,17 +808,87 @@ impl GraphTab {
                     if system.watch.is_some() {
                         hover.push_str("\ndouble-click: see its messages");
                     }
-                    wires.push(DrawnWire {
+                    requests.push(wires::Wire {
+                        net,
+                        from: rects[from_index].min + from.socket(folded(from), true, out_index),
+                        from_card: from_index,
+                        to: rects[to_index].min + to.socket(folded(to), false, in_index),
+                        to_card: to_index,
+                    });
+                    list.push(DrawnWire {
                         output: Port::new(&from.name, &out.topic),
                         input: Port::new(&to.name, &input.topic),
-                        curve,
+                        path: Vec::new(),
                         color,
                         hover,
                     });
+                    plugged.push([(from_index, true, out_index), (to_index, false, in_index)]);
                 }
             }
         }
-        wires
+        for (card, output, index) in plugged.into_iter().flatten() {
+            let ports = if output {
+                &mut cards[card].outputs
+            } else {
+                &mut cards[card].inputs
+            };
+            ports[index].connected = true;
+        }
+        let routes = wires::route(&rects, &requests);
+        for (wire, path) in list.iter_mut().zip(routes.paths) {
+            wire.path = path;
+        }
+        // The dots of a net take the color of its first wire.
+        let first = |net: usize| requests.iter().position(|wire| wire.net == net);
+        let junctions = routes
+            .junctions
+            .iter()
+            .filter_map(|(net, at)| Some((*at, list[first(*net)?].color)))
+            .collect();
+        Wires {
+            list,
+            junctions,
+            labels: routes.labels,
+        }
+    }
+
+    /// The name of the topic of `wire`, written on it at `at` if it fits
+    /// in `room` (on the screen). Returns the topic when it is clicked.
+    /// The name of a wire's topic, on its line from `left` to `right`
+    /// (on the screen): in the middle, or slid along the line away from
+    /// the names already `taken`. Left out where there is no room.
+    fn wire_label(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        wire: &DrawnWire,
+        (left, right): (Pos2, Pos2),
+        taken: &mut Vec<Rect>,
+    ) -> Option<GraphAction> {
+        let font = self.camera.font(11.0);
+        let text = painter.layout_no_wrap(wire.output.topic.clone(), font, wire.color);
+        let size = text.size() + vec2(self.camera.size(14.0), self.camera.size(5.0));
+        let space = self.camera.size(4.0);
+        let rect = place_label((left, right), size, space, taken)?;
+        taken.push(rect);
+        let corner = (size.y / 2.0).min(255.0) as u8;
+        painter.rect(
+            rect,
+            corner,
+            canvas::BACKGROUND,
+            Stroke::new(1.0, wire.color),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.center() - text.size() / 2.0, text, wire.color);
+        let id = ui
+            .scope_id()
+            .with(("graph_wire_label", &wire.output.node, &wire.output.topic));
+        let response = ui
+            .interact(rect, id, Sense::click())
+            .on_hover_text(&wire.hover);
+        response
+            .clicked()
+            .then(|| GraphAction::OpenTopic(wire.output.topic.clone()))
     }
 
     /// The field of a parameter: dragged, clicked to type, or reset with
@@ -778,7 +896,7 @@ impl GraphTab {
     fn field(
         &mut self,
         ui: &mut egui::Ui,
-        rect: Rect,
+        (rect, accent): (Rect, Color32),
         info: &NodeInfo,
         param: &Param,
         live: Option<&Arc<Node>>,
@@ -815,10 +933,12 @@ impl GraphTab {
                 hover.push_str("click: change it");
                 FieldLook {
                     name: &param.name,
-                    value: String::from(if *on { "☑ yes" } else { "☐ no" }),
+                    value: String::new(),
                     filled: None,
                     hovered,
                     arrows: false,
+                    switch: Some(*on),
+                    accent,
                 }
             }
             Json::String(current) if !choices.is_empty() => {
@@ -836,34 +956,42 @@ impl GraphTab {
                     filled: None,
                     hovered,
                     arrows: false,
+                    switch: None,
+                    accent,
                 }
             }
             Json::Number(number) => {
                 let value = number.as_f64().unwrap_or_default();
                 let range = Range::of(about, &param.value);
                 new = self.drag_number(ui, &response, info, &param.name, (value, &range), live);
-                if response.clicked() {
-                    // ◂ and ▸ on the sides change it by a step.
-                    let at = response.interact_pointer_pos().unwrap_or(rect.center());
-                    let side = (rect.height() * 0.8).min(rect.width() / 4.0);
-                    let step = range.step(value);
-                    if at.x < rect.min.x + side {
-                        new = Some(number_json(range.clamp(value - step), &param.value));
-                    } else if at.x > rect.max.x - side {
-                        new = Some(number_json(range.clamp(value + step), &param.value));
-                    } else {
-                        self.start_typing(node, &param.name, panel::value_text(&param.value));
-                    }
-                }
                 hover.push_str("drag: change it (Shift: finer) · click: type it");
                 let unit = about.and_then(|about| about.unit.as_deref());
-                FieldLook {
+                let look = FieldLook {
                     name: &param.name,
                     value: node_card::number_text(value, range.integer, unit),
                     filled: range.filled(value),
                     hovered,
                     arrows: true,
+                    switch: None,
+                    accent,
+                };
+                if response.clicked() {
+                    // ◂ and ▸ at the ends of the value's box change it by
+                    // a step.
+                    let at = response.interact_pointer_pos().unwrap_or(rect.center());
+                    let value_box = node_card::value_box(ui.painter(), &self.camera, rect, &look);
+                    let side = self.camera.size(node_card::ARROW + 2.0);
+                    let step = range.step(value);
+                    let inside = value_box.y_range().contains(at.y);
+                    if inside && (value_box.min.x..value_box.min.x + side).contains(&at.x) {
+                        new = Some(number_json(range.clamp(value - step), &param.value));
+                    } else if inside && (value_box.max.x - side..value_box.max.x).contains(&at.x) {
+                        new = Some(number_json(range.clamp(value + step), &param.value));
+                    } else {
+                        self.start_typing(node, &param.name, panel::value_text(&param.value));
+                    }
                 }
+                look
             }
             other => {
                 if response.clicked() {
@@ -876,6 +1004,8 @@ impl GraphTab {
                     filled: None,
                     hovered,
                     arrows: false,
+                    switch: None,
+                    accent,
                 }
             }
         };
@@ -1077,7 +1207,7 @@ impl GraphTab {
         }
     }
 
-    /// A ● that starts a wire when dragged.
+    /// A pin that starts a wire when dragged.
     fn socket(&mut self, ui: &egui::Ui, node: &str, port: &PortRow, output: bool, center: Pos2) {
         let id = ui
             .scope_id()
@@ -1085,9 +1215,9 @@ impl GraphTab {
         let side = self.camera.size(node_card::SOCKET * 3.0).max(12.0);
         let hit = Rect::from_center_size(center, Vec2::splat(side));
         let hover = if output {
-            "drag to the ● of another node: it will listen to this"
+            "drag to the pin of another node: it will listen to this"
         } else {
-            "drag to the ● of another node: this will listen to it · drag a wire off to remove it"
+            "drag to the pin of another node: this will listen to it · drag a wire off to remove it"
         };
         let response = ui.interact(hit, id, Sense::drag()).on_hover_text(hover);
         if !response.drag_started_by(PointerButton::Primary) {
@@ -1127,7 +1257,7 @@ impl GraphTab {
             return;
         };
         let pointer = ui.input(|input| input.pointer.latest_pos());
-        // The end that stays, and the kind of ● to drop on.
+        // The end that stays, and the kind of pin to drop on.
         let (fixed, fixed_output) = match &wiring {
             Wiring::FromOutput(port) => (port, true),
             Wiring::FromInput(port) => (port, false),
@@ -1152,9 +1282,13 @@ impl GraphTab {
                 (Port::new(node, topic), *center, type_name)
             })
             .collect();
-        let radius = self.camera.size(node_card::SOCKET);
         for (_, center, type_name) in ends.iter().filter(|end| fits(&end.2)) {
-            node_card::paint_socket(painter, *center, radius, type_name, true);
+            let socket = Socket {
+                type_name,
+                connected: true,
+                lit: true,
+            };
+            node_card::paint_socket(painter, &self.camera, *center, &socket);
         }
         let target = pointer.and_then(|at| {
             ends.iter()
@@ -1172,13 +1306,11 @@ impl GraphTab {
             } else {
                 (end, *start)
             };
-            let pull = ((to.x - from.x).abs() / 2.0).max(self.camera.size(40.0));
-            painter.add(CubicBezierShape::from_points_stroke(
-                [from, from + vec2(pull, 0.0), to - vec2(pull, 0.0), to],
-                false,
-                Color32::TRANSPARENT,
-                Stroke::new(2.0, DRAWING),
-            ));
+            // Out, across at the middle, in: as the wire will be.
+            let middle = (from.x + to.x) / 2.0;
+            let path = [from, pos2(middle, from.y), pos2(middle, to.y), to];
+            let path = rounded(&path, self.camera.size(TURN));
+            painter.add(egui::Shape::line(path, Stroke::new(2.0, DRAWING)));
         }
         if !ui.input(|input| input.pointer.primary_released()) {
             if !ui.input(|input| input.pointer.primary_down()) {
@@ -1265,15 +1397,45 @@ fn number_json(number: f64, like: &Json) -> Json {
     }
 }
 
-/// How far the point `at` is from `curve`, in points.
-fn distance(curve: &CubicBezierShape, at: Pos2) -> f32 {
-    let points: Vec<Pos2> = (0..=24)
-        .map(|step| curve.sample(step as f32 / 24.0))
-        .collect();
-    points
-        .windows(2)
-        .map(|segment| {
-            let (a, b) = (segment[0], segment[1]);
+/// Where a label of `size` goes on the level line from `left` to `right`:
+/// in the middle, or slid along the line until it is `space` away from
+/// every label `taken`. None where the line is too short or full.
+fn place_label(
+    (left, right): (Pos2, Pos2),
+    size: Vec2,
+    space: f32,
+    taken: &[Rect],
+) -> Option<Rect> {
+    // Keep the ends of the line, where it turns, free.
+    let room = 3.0 * space + size.x / 2.0;
+    let (low, high) = (left.x + room, right.x - room);
+    if low > high {
+        return None;
+    }
+    let middle = (low + high) / 2.0;
+    let step = size.x / 2.0 + space;
+    (0..64)
+        .map(|k| {
+            let distance = ((k + 1) / 2) as f32 * step;
+            if k % 2 == 0 {
+                middle + distance
+            } else {
+                middle - distance
+            }
+        })
+        .filter(|x| (low..=high).contains(x))
+        .map(|x| Rect::from_center_size(pos2(x, left.y), size))
+        .find(|rect| {
+            let around = rect.expand(space * 0.75);
+            !taken.iter().any(|other| other.intersects(around))
+        })
+}
+
+/// How far the point `at` is from the line through `path`, in points.
+fn distance(path: &[Pos2], at: Pos2) -> f32 {
+    path.windows(2)
+        .map(|line| {
+            let (a, b) = (line[0], line[1]);
             let along = b - a;
             let t = if along.length_sq() > 0.0 {
                 ((at - a).dot(along) / along.length_sq()).clamp(0.0, 1.0)
@@ -1285,8 +1447,58 @@ fn distance(curve: &CubicBezierShape, at: Pos2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// Draws a wire. While messages go through it, dots move along it.
-/// Returns whether it moves, to draw it again soon.
+/// `path` with its corners rounded, as arcs of `radius` (smaller where
+/// the lines are short).
+fn rounded(path: &[Pos2], radius: f32) -> Vec<Pos2> {
+    let Some((first, last)) = path.first().zip(path.last()) else {
+        return Vec::new();
+    };
+    let mut points = vec![*first];
+    for corner in path.windows(3) {
+        let (before, at, after) = (corner[0], corner[1], corner[2]);
+        let r = radius
+            .min(before.distance(at) / 2.0)
+            .min(at.distance(after) / 2.0);
+        let start = at + (before - at).normalized() * r;
+        let end = at + (after - at).normalized() * r;
+        // A quadratic curve from `start` to `end`, pulled by the corner.
+        for step in 0..=6 {
+            let t = step as f32 / 6.0;
+            let point = start.to_vec2() * (1.0 - t) * (1.0 - t)
+                + at.to_vec2() * 2.0 * t * (1.0 - t)
+                + end.to_vec2() * t * t;
+            points.push(point.to_pos2());
+        }
+    }
+    if path.len() > 1 {
+        points.push(*last);
+    }
+    points
+}
+
+/// The part of `path` from `start` to `end`, counted along it.
+fn part(path: &[Pos2], start: f32, end: f32) -> Vec<Pos2> {
+    let mut points = Vec::new();
+    let mut walked = 0.0;
+    for line in path.windows(2) {
+        let (a, b) = (line[0], line[1]);
+        let length = a.distance(b);
+        let (from, to) = (walked, walked + length);
+        walked = to;
+        if length <= 0.0 || to < start || from > end {
+            continue;
+        }
+        let point = |at: f32| a + (b - a) * ((at - from) / length).clamp(0.0, 1.0);
+        if points.is_empty() {
+            points.push(point(start.max(from)));
+        }
+        points.push(point(end.min(to)));
+    }
+    points
+}
+
+/// Draws a wire. While messages go through it, short dashes run along
+/// it. Returns whether it moves, to draw it again soon.
 fn paint_wire(
     painter: &egui::Painter,
     camera: &Camera,
@@ -1295,9 +1507,8 @@ fn paint_wire(
     hovered: bool,
     time: f64,
 ) -> bool {
-    let mut curve = wire.curve.clone();
     let mut color = wire.color;
-    let mut width = curve.stroke.width;
+    let mut width = camera.size(2.5).max(1.5);
     let flowing = matches!(rate, Some(Rate::Hz(_) | Rate::Slow));
     if rate.is_some() && !flowing {
         // The robot runs, but nothing goes through: a pale wire.
@@ -1307,26 +1518,26 @@ fn paint_wire(
         width += 1.5;
         color = color.lerp_to_gamma(Color32::WHITE, 0.3);
     }
-    curve.stroke = Stroke::new(width, color).into();
-    painter.add(curve.clone());
+    painter.add(egui::Shape::line(
+        wire.path.clone(),
+        Stroke::new(width, color),
+    ));
     if !flowing {
         return false;
     }
-    let length: f32 = (0..16)
-        .map(|step| {
-            let a = curve.sample(step as f32 / 16.0);
-            a.distance(curve.sample((step + 1) as f32 / 16.0))
-        })
-        .sum();
-    let gap = camera.size(36.0).max(12.0);
-    let dots = (length / gap).floor().max(1.0) as usize;
-    // The dots move at 60 points per second.
-    let phase = ((time * 60.0 / f64::from(length.max(1.0))) % 1.0) as f32;
-    let radius = camera.size(2.2).max(1.2);
-    let dot = color.lerp_to_gamma(Color32::WHITE, 0.6);
-    for index in 0..dots {
-        let t = (index as f32 + phase) / dots as f32;
-        painter.circle_filled(curve.sample(t), radius, dot);
+    let length = wires::length(&wire.path);
+    let gap = camera.size(40.0).max(14.0);
+    let dash = camera.size(8.0).max(4.0);
+    // The dashes move at 50 units of the graph per second.
+    let offset = (time * f64::from(camera.size(50.0))) % f64::from(gap);
+    let light = Stroke::new(width + 0.5, color.lerp_to_gamma(Color32::WHITE, 0.45));
+    let mut start = offset as f32 - gap;
+    while start < length {
+        let points = part(&wire.path, start.max(0.0), (start + dash).min(length));
+        if points.len() > 1 {
+            painter.add(egui::Shape::line(points, light));
+        }
+        start += gap;
     }
     true
 }
@@ -1443,6 +1654,26 @@ mod tests {
 
     fn socket(tab: &GraphTab, node: &str, output: bool, topic: &str) -> Pos2 {
         tab.sockets[&(node.to_owned(), output, topic.to_owned())]
+    }
+
+    #[test]
+    fn names_on_lanes_side_by_side_do_not_cover_each_other() {
+        let size = vec2(60.0, 16.0);
+        let line = |y: f32| (pos2(0.0, y), pos2(400.0, y));
+        let mut taken = Vec::new();
+        for y in [100.0, 110.0, 120.0] {
+            let rect = place_label(line(y), size, 4.0, &taken).expect("room");
+            assert!(taken.iter().all(|other: &Rect| !other.intersects(rect)));
+            taken.push(rect);
+        }
+        // The first one is in the middle, the others beside it.
+        assert_eq!(taken[0].center().x, 200.0);
+        assert_ne!(taken[1].center().x, 200.0);
+        // No name on a line too short for it.
+        assert_eq!(
+            place_label((pos2(0.0, 0.0), pos2(50.0, 0.0)), size, 4.0, &[]),
+            None
+        );
     }
 
     #[test]

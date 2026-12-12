@@ -167,7 +167,7 @@ impl NodePanel {
                     .color(MUTED),
             );
             if config.topics.is_empty() {
-                ui.colored_label(MUTED, "none: drag a ● to another to connect two nodes");
+                ui.colored_label(MUTED, "none: drag a pin to another to connect two nodes");
             }
             let mut reset = None;
             for (code, to) in &config.topics {

@@ -1,12 +1,14 @@
-//! A node of the graph, drawn as in Blender's node editor: a header in
-//! the color of its sort (▾ folds it), then what it publishes (outputs,
-//! with a ● on the right), its parameters, and what it listens to
-//! (inputs, with a ● on the left). While the robot runs, every topic shows
-//! its rate and its latest message on one line.
+//! A node of the graph, as a card: a header tinted by its sort and
+//! underlined in its color (▾ folds it), then what it publishes
+//! (outputs, with a pin on the right side), its parameters, and what it
+//! listens to (inputs, with a pin on the left side). A pin is filled when
+//! a wire is plugged in, hollow when not. Under each topic, its type; while
+//! the robot runs, its rate and its latest message instead.
 //!
 //! Sizes are in units of the graph; [`Camera`] puts them on the screen.
-//! The parameters are fields as in Blender: drag them left or right to
-//! change the value ([`dragged_value`]), click them to type it.
+//! A parameter is a field: its value is in a box on the right, with a
+//! slider below when it has a range. Drag the field left or right to
+//! change the value ([`dragged_value`]), click it to type it.
 
 use std::sync::Arc;
 
@@ -34,26 +36,32 @@ const SUBTITLE: f32 = 20.0;
 const PORT: f32 = 22.0;
 /// The line of the latest message, under a port.
 const VALUE: f32 = 15.0;
-const FIELD: f32 = 24.0;
+const FIELD: f32 = 28.0;
 const BOTTOM: f32 = 8.0;
 /// Space between the sides of the node and its text.
 const INSIDE: f32 = 12.0;
-/// Radius of a socket (the ● of a port).
-pub const SOCKET: f32 = 5.0;
-const CORNER: u8 = 5;
+/// Half the height of a socket: a pin on the side of the node.
+pub const SOCKET: f32 = 6.0;
+const CORNER: f32 = 8.0;
+/// The line under the header, in the color of the node's sort.
+const UNDERLINE: f32 = 2.0;
 
-const BODY: Color32 = Color32::from_rgb(49, 50, 52);
-const OUTLINE: Color32 = Color32::from_rgb(18, 18, 18);
-const TITLE: Color32 = Color32::from_rgb(235, 235, 235);
-const LABEL: Color32 = Color32::from_rgb(205, 205, 205);
-const VALUE_TEXT: Color32 = Color32::from_rgb(135, 140, 150);
+const BODY: Color32 = Color32::from_rgb(33, 37, 44);
+const BORDER: Color32 = Color32::from_rgb(56, 63, 76);
+/// The outline of the selected node.
+const SELECTED: Color32 = Color32::from_rgb(120, 180, 255);
+const TITLE: Color32 = Color32::from_rgb(240, 242, 246);
+const LABEL: Color32 = Color32::from_rgb(205, 210, 218);
+const VALUE_TEXT: Color32 = Color32::from_rgb(128, 136, 150);
 const RUNNING: Color32 = Color32::from_rgb(90, 210, 120);
-const NOT_RUNNING: Color32 = Color32::from_rgb(110, 110, 110);
-const FIELD_FILL: Color32 = Color32::from_rgb(84, 84, 84);
-const FIELD_HOVER: Color32 = Color32::from_rgb(101, 101, 101);
-const SLIDER: Color32 = Color32::from_rgb(71, 114, 179);
+const NOT_RUNNING: Color32 = Color32::from_rgb(95, 102, 115);
+const FIELD_HOVER: Color32 = Color32::from_rgb(42, 48, 58);
+/// The box of a field's value.
+const BOX: Color32 = Color32::from_rgb(47, 54, 66);
+const BOX_HOVER: Color32 = Color32::from_rgb(60, 69, 84);
+const TRACK: Color32 = Color32::from_rgb(60, 68, 82);
 
-/// The sort of a node, which gives the color of its header.
+/// The sort of a node, which gives the colors of its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Simulator,
@@ -66,12 +74,23 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The color of the line under the header, and of the sliders.
     pub fn color(self) -> Color32 {
         match self {
-            Self::Simulator => Color32::from_rgb(131, 49, 74),
-            Self::ReadyMade => Color32::from_rgb(36, 98, 131),
-            Self::Script => Color32::from_rgb(39, 105, 83),
-            Self::Other => Color32::from_rgb(78, 78, 78),
+            Self::Simulator => Color32::from_rgb(240, 160, 70),
+            Self::ReadyMade => Color32::from_rgb(90, 160, 240),
+            Self::Script => Color32::from_rgb(100, 200, 140),
+            Self::Other => Color32::from_rgb(150, 158, 170),
+        }
+    }
+
+    /// The header: a fifth of [`Self::color`] over a dark gray.
+    pub fn header(self) -> Color32 {
+        match self {
+            Self::Simulator => Color32::from_rgb(82, 70, 59),
+            Self::ReadyMade => Color32::from_rgb(52, 70, 93),
+            Self::Script => Color32::from_rgb(54, 78, 73),
+            Self::Other => Color32::from_rgb(64, 69, 79),
         }
     }
 }
@@ -85,6 +104,8 @@ pub struct PortRow {
     pub rate: Option<Rate>,
     /// The latest message, on one line and in full, while the robot runs.
     pub value: Option<(String, String)>,
+    /// A wire is plugged in.
+    pub connected: bool,
 }
 
 /// A parameter of a node.
@@ -182,6 +203,7 @@ impl Card {
                     type_name: topic.type_name.clone(),
                     rate: watch.map(|watch| watch.rate(&topic.topic)),
                     value: watch.map(|watch| latest(watch, &topic.topic)),
+                    connected: false,
                 });
             }
             // The same order whether the robot runs or not.
@@ -299,7 +321,7 @@ impl Card {
         let y = self.rows().params.get(index).copied().unwrap_or(0.0);
         Rect::from_center_size(
             pos2(WIDTH / 2.0, y),
-            vec2(WIDTH - 2.0 * INSIDE, FIELD - 5.0),
+            vec2(WIDTH - 2.0 * INSIDE + 8.0, FIELD - 4.0),
         )
     }
 
@@ -314,14 +336,14 @@ impl Card {
 
     /// Draws the card with its top left corner at `at` (in the graph),
     /// but its fields (see [`paint_field`]).
-    pub fn paint(&self, painter: &Painter, spot: Spot<'_>, folded: bool, outline: Stroke) {
+    pub fn paint(&self, painter: &Painter, spot: Spot<'_>, folded: bool, selected: bool) {
         let camera = spot.camera;
         let on_screen = |rect: Rect| spot.rect(rect);
         let point = |offset: Vec2| spot.point(offset);
-        let corner = camera.size(f32::from(CORNER)).round().clamp(0.0, 255.0) as u8;
+        let corner = radius(camera, CORNER);
         let card = on_screen(Rect::from_min_size(Pos2::ZERO, self.size(folded)));
         let header = on_screen(self.header());
-        // The body, then the header over its top.
+        // The body, then the header over its top, underlined.
         painter.rect_filled(card, corner, BODY);
         let header_corners = if folded {
             CornerRadius::same(corner)
@@ -333,15 +355,21 @@ impl Card {
                 se: 0,
             }
         };
-        painter.rect_filled(header, header_corners, self.kind.color());
-        let outline = match &self.problems {
-            Some((color, _)) if outline.color == OUTLINE => Stroke::new(1.5, *color),
-            _ => outline,
+        painter.rect_filled(header, header_corners, self.kind.header());
+        // Folded, the corners are round below too: the line stops before.
+        let inset = if folded { CORNER } else { 0.0 };
+        let underline =
+            Rect::from_min_max(pos2(inset, HEADER - UNDERLINE), pos2(WIDTH - inset, HEADER));
+        painter.rect_filled(on_screen(underline), 0.0, self.kind.color());
+        let (width, color) = match &self.problems {
+            _ if selected => (1.5, SELECTED),
+            Some((color, _)) => (1.5, *color),
+            None => (1.0, BORDER),
         };
         painter.rect_stroke(
             card,
             corner,
-            Stroke::new(camera.size(outline.width).max(1.0), outline.color),
+            Stroke::new(camera.size(width).max(1.0), color),
             StrokeKind::Outside,
         );
 
@@ -456,8 +484,12 @@ impl Card {
         for (output, ports) in [(true, &self.outputs), (false, &self.inputs)] {
             for (index, port) in ports.iter().enumerate() {
                 let center = spot.point(self.socket(folded, output, index));
-                let radius = spot.camera.size(SOCKET);
-                paint_socket(painter, center, radius, &port.type_name, false);
+                let socket = Socket {
+                    type_name: &port.type_name,
+                    connected: port.connected,
+                    lit: false,
+                };
+                paint_socket(painter, spot.camera, center, &socket);
             }
         }
     }
@@ -477,23 +509,56 @@ fn latest(watch: &TopicWatch, topic: &str) -> (String, String) {
     }
 }
 
-/// A ● in the color of its message type; `lit` while a wire is drawn to
-/// it.
-pub fn paint_socket(painter: &Painter, center: Pos2, radius: f32, type_name: &str, lit: bool) {
-    let color = type_color(type_name);
-    if lit {
-        painter.circle_stroke(center, radius * 2.0, Stroke::new(radius * 0.5, color));
+/// A socket to draw.
+pub struct Socket<'a> {
+    pub type_name: &'a str,
+    /// A wire is plugged in: the pin is filled.
+    pub connected: bool,
+    /// A wire being drawn can go there: it is outlined.
+    pub lit: bool,
+}
+
+/// A pin across the side of a node, centered on `center`, in the color of
+/// its message type.
+pub fn paint_socket(painter: &Painter, camera: &Camera, center: Pos2, socket: &Socket<'_>) {
+    let color = type_color(socket.type_name);
+    let pin = Rect::from_center_size(center, vec2(7.0, 2.0 * SOCKET) * camera.zoom);
+    let corner = radius(camera, 2.0);
+    let line = camera.size(1.5).max(1.0);
+    if socket.lit {
+        painter.rect_stroke(
+            pin.expand(camera.size(3.0)),
+            radius(camera, 4.0),
+            Stroke::new(line, color),
+            StrokeKind::Outside,
+        );
     }
-    if type_name == "?" {
-        painter.circle(center, radius, BODY, Stroke::new(radius * 0.4, color));
+    if socket.connected && socket.type_name != "?" {
+        painter.rect(
+            pin,
+            corner,
+            color,
+            Stroke::new(1.0, BODY),
+            StrokeKind::Outside,
+        );
     } else {
-        painter.circle(center, radius, color, Stroke::new(1.0, OUTLINE));
+        painter.rect(
+            pin,
+            corner,
+            BODY,
+            Stroke::new(line, color),
+            StrokeKind::Inside,
+        );
     }
 }
 
-/// The color of the sockets and wires of a message type, as Blender colors
-/// its sockets by type. The standard messages have their own; the others
-/// get one from their name.
+/// A corner radius of `size` in the graph, on the screen.
+fn radius(camera: &Camera, size: f32) -> u8 {
+    camera.size(size).round().clamp(0.0, 255.0) as u8
+}
+
+/// The color of the sockets and wires of a message type. The standard
+/// messages have their own; the others get one from their name.
 pub fn type_color(type_name: &str) -> Color32 {
     match type_name {
         "Twist" => Color32::from_rgb(120, 120, 230),
@@ -522,58 +587,118 @@ pub struct FieldLook<'a> {
     /// How full the slider is, for numbers with a range.
     pub filled: Option<f32>,
     pub hovered: bool,
-    /// ◂ ▸ on the sides: numbers.
+    /// ◂ ▸ in the box: numbers.
     pub arrows: bool,
+    /// A switch instead of a value: yes or no.
+    pub switch: Option<bool>,
+    /// The color of the slider and the switch: the node's.
+    pub accent: Color32,
 }
 
-/// Draws a parameter's field at `rect` (on the screen).
-pub fn paint_field(painter: &Painter, camera: &Camera, rect: Rect, look: &FieldLook<'_>) {
-    let corner = camera.size(4.0).round().clamp(0.0, 255.0) as u8;
-    let fill = if look.hovered {
-        FIELD_HOVER
+/// The width of ◂ and ▸ in a value's box.
+pub const ARROW: f32 = 11.0;
+
+/// Where the box of a field's value is, on the screen: on the right of
+/// the field `rect`, on the line of the name.
+pub fn value_box(painter: &Painter, camera: &Camera, rect: Rect, look: &FieldLook<'_>) -> Rect {
+    let width = if look.switch.is_some() {
+        camera.size(26.0)
     } else {
-        FIELD_FILL
+        let text = painter.layout_no_wrap(look.value.clone(), camera.font(12.0), TITLE);
+        let arrows = if look.arrows { 2.0 * ARROW } else { 0.0 };
+        text.size().x + camera.size(12.0 + arrows)
     };
-    painter.rect_filled(rect, corner, fill);
-    if let Some(filled) = look.filled {
-        let mut bar = rect;
-        bar.set_width(rect.width() * filled.clamp(0.0, 1.0));
-        painter.rect_filled(bar, corner, SLIDER);
+    let height = camera.size(17.0);
+    let middle = text_line(camera, rect, look);
+    Rect::from_min_size(
+        pos2(rect.max.x - camera.size(4.0) - width, middle - height / 2.0),
+        vec2(width, height),
+    )
+}
+
+/// The middle of a field's line of text: above the slider, if any.
+fn text_line(camera: &Camera, rect: Rect, look: &FieldLook<'_>) -> f32 {
+    if look.filled.is_some() {
+        rect.min.y + camera.size(10.0)
+    } else {
+        rect.center().y
     }
-    let pad = camera.size(8.0);
-    let font = camera.font(12.0);
-    let value = painter.layout_no_wrap(look.value.clone(), font.clone(), TITLE);
-    let name_room = (rect.width() - value.size().x - 3.0 * pad).max(0.0);
-    let name = elided(painter, look.name, font, LABEL, name_room);
-    let middle = rect.center().y;
+}
+
+/// Draws a parameter's field at `rect` (on the screen): its name, its
+/// value in a box, and the slider of numbers with a range.
+pub fn paint_field(painter: &Painter, camera: &Camera, rect: Rect, look: &FieldLook<'_>) {
+    if look.hovered {
+        painter.rect_filled(rect, radius(camera, 4.0), FIELD_HOVER);
+    }
+    let pad = camera.size(6.0);
+    let middle = text_line(camera, rect, look);
+    let value_box = value_box(painter, camera, rect, look);
+    let name_room = (value_box.min.x - rect.min.x - 2.0 * pad).max(0.0);
+    let name = elided(painter, look.name, camera.font(12.0), LABEL, name_room);
     painter.galley(
         pos2(rect.min.x + pad, middle - name.size().y / 2.0),
         name,
         LABEL,
     );
-    painter.galley(
-        pos2(
-            rect.max.x - pad - value.size().x,
-            middle - value.size().y / 2.0,
-        ),
-        value,
-        TITLE,
-    );
-    if look.arrows && look.hovered {
-        let arrow_font = camera.font(10.0);
-        painter.text(
-            pos2(rect.min.x + camera.size(3.0), middle),
-            Align2::LEFT_CENTER,
-            "◂",
-            arrow_font.clone(),
-            TITLE,
+    match look.switch {
+        Some(on) => {
+            let track = value_box.shrink2(vec2(camera.size(2.0), camera.size(3.0)));
+            let fill = if on { look.accent } else { TRACK };
+            painter.rect_filled(track, radius(camera, 6.0), fill);
+            let knob = if on {
+                track.right_center() - vec2(track.height() / 2.0, 0.0)
+            } else {
+                track.left_center() + vec2(track.height() / 2.0, 0.0)
+            };
+            painter.circle_filled(knob, track.height() / 2.0 - camera.size(1.5), TITLE);
+        }
+        None => {
+            let fill = if look.hovered { BOX_HOVER } else { BOX };
+            painter.rect_filled(value_box, radius(camera, 4.0), fill);
+            painter.text(
+                value_box.center(),
+                Align2::CENTER_CENTER,
+                &look.value,
+                camera.font(12.0),
+                TITLE,
+            );
+            if look.arrows && look.hovered {
+                let font = camera.font(10.0);
+                let side = camera.size(ARROW / 2.0 + 1.0);
+                painter.text(
+                    pos2(value_box.min.x + side, value_box.center().y),
+                    Align2::CENTER_CENTER,
+                    "◂",
+                    font.clone(),
+                    LABEL,
+                );
+                painter.text(
+                    pos2(value_box.max.x - side, value_box.center().y),
+                    Align2::CENTER_CENTER,
+                    "▸",
+                    font,
+                    LABEL,
+                );
+            }
+        }
+    }
+    if let Some(filled) = look.filled {
+        // The slider: a thin track, full up to the value, and a knob.
+        let y = rect.max.y - camera.size(5.0);
+        let (start, end) = (rect.min.x + pad, rect.max.x - pad);
+        let thick = camera.size(2.0).max(1.0);
+        painter.line_segment([pos2(start, y), pos2(end, y)], Stroke::new(thick, TRACK));
+        let at = start + (end - start) * filled.clamp(0.0, 1.0);
+        painter.line_segment(
+            [pos2(start, y), pos2(at, y)],
+            Stroke::new(thick, look.accent),
         );
-        painter.text(
-            pos2(rect.max.x - camera.size(3.0), middle),
-            Align2::RIGHT_CENTER,
-            "▸",
-            arrow_font,
-            TITLE,
+        painter.circle(
+            pos2(at, y),
+            camera.size(3.5),
+            look.accent,
+            Stroke::new(1.0, BODY),
         );
     }
 }

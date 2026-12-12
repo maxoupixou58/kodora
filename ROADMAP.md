@@ -130,11 +130,13 @@ it.
   wire an output to an input (written as a `topics:` rename in
   `robot.yaml`), save parameters to `robot.yaml`. The graph is shown while the
   robot is stopped (`kd scan` reads a Python node's topics).
-- The graph as a node editor in the spirit of Blender's: a 2D space that
-  zooms and moves with the mouse or a touchpad; nodes are cards that unfold
-  to show their outputs (right), parameters (fields dragged or typed, set
-  live while the robot runs and saved to `robot.yaml`) and inputs (left),
-  with each topic's rate and latest value; a wire is a topic. Then
+- The graph as a node editor, used like Blender's, with a look of its own:
+  a 2D space that zooms and moves with the mouse or a touchpad; nodes are
+  cards that unfold to show their outputs (right), parameters (fields
+  dragged or typed, set live while the robot runs and saved to
+  `robot.yaml`) and inputs (left), with each topic's rate and latest value;
+  a wire is a topic, drawn as in a control block diagram: at right angles,
+  around the nodes, feedback loops below them with the topic's name. Then
   Blender's tools: the Add menu (Shift+A), delete (X), fold (H), box
   select, the knife, undo (Ctrl+Z), positions kept per project.
 
@@ -299,7 +301,7 @@ robot made of the same parts.
 - Block programming inside a node (in the spirit of Scratch, based on
   Blockly), generating readable Python that can be opened and edited (moved
   from v0.5; the node editor itself is in v0.4). The blocks live in the same
-  Blender-like editor as the graph: a node written in blocks opens (Tab) to
+  node editor as the graph: a node written in blocks opens (Tab) to
   show its blocks, with the same zoom, wires and fields.
 - More robots in the builder: mecanum and omni wheels, arms.
 - Electrical problems visible in the simulation (a battery that runs down, a
