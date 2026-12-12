@@ -1,0 +1,21 @@
+id: pi-camera-3
+name: Raspberry Pi Camera Module 3
+category: [Sensors, Camera]
+kind: camera
+maker: Raspberry Pi Ltd
+summary: A 12 megapixel camera with autofocus, connected to the Raspberry Pi's camera connector.
+price: { value: 27, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  brief: https://cdn.sparkfun.com/assets/c/b/3/a/1/Camera_Module_3_Product_Brief.pdf
+  docs: https://www.raspberrypi.com/documentation/accessories/camera-module-3.html
+specs:
+  field_of_view: { value: 66, unit: deg, source: brief, note: "horizontal; 75° diagonal" }
+  rate: { value: 50, unit: Hz, source: docs, note: "at 1080p; 120 at 720p" }
+  resolution: { value: 11.9, unit: MP, source: docs, note: 4608 × 2592 pixels }
+  mass: { value: 0.004, unit: kg, estimated: true }
+interface: { csi: 1 }
+shape:
+  - box: { size: [0.001, 0.025, 0.024], at: [0, 0, 0.012], color: green }
+  - box: { size: [0.0045, 0.0085, 0.0085], at: [0.0028, 0, 0.0145], color: black }
+  - cylinder: { radius: 0.003, height: 0.003, at: [0.0065, 0, 0.0145], axis: x, color: dark }

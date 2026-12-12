@@ -1,0 +1,24 @@
+id: n20-encoder-100
+name: N20 gear motor 100:1 with encoder (Pololu HP 6V)
+category: [Motors, Gear motors]
+kind: motor
+maker: Pololu
+summary: A small metal gear motor with a magnetic encoder, so the robot knows how far its wheels turned.
+price: { value: 28, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  product: https://www.pololu.com/product/5164
+specs:
+  rated_voltage: { value: 6, unit: V, source: product }
+  no_load_speed: { value: 310, unit: rpm, source: product, note: at 6 V }
+  no_load_current: { value: 0.1, unit: A, source: product, note: at 6 V }
+  stall_current: { value: 1.6, unit: A, source: product, note: "at 6 V; a stall can damage it" }
+  stall_torque: { value: 1.7, unit: kg·cm, source: product, note: at 6 V }
+  gear_ratio: { value: 100.37, unit: "1", source: product }
+  encoder_counts: { value: 1204, unit: counts/rev, source: product, note: "12 counts per turn of the motor × 100.37" }
+  mass: { value: 0.0105, unit: kg, estimated: true }
+shape:
+  - cylinder: { radius: 0.0015, height: 0.015, at: [0, -0.0075, 0], axis: y, color: silver }
+  - box: { size: [0.012, 0.009, 0.01], at: [0, -0.0195, 0], color: silver }
+  - cylinder: { radius: 0.006, height: 0.015, at: [0, -0.0315, 0], axis: y, color: silver }
+  - box: { size: [0.012, 0.002, 0.012], at: [0, -0.04, 0], color: green }

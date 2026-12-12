@@ -1,0 +1,22 @@
+id: tt-motor-1-48
+name: TT gear motor 1:48
+category: [Motors, Gear motors]
+kind: motor
+summary: The yellow gear motor of most robot car kits; no encoder, so no odometry.
+price: { value: 3, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  shop: https://www.adafruit.com/product/3777
+  kit: https://docs.sunfounder.com/projects/3in1-kit-v2/en/latest/components/component_tt_motor.html
+specs:
+  rated_voltage: { value: 6, unit: V, source: shop, note: made for 3 to 6 V }
+  no_load_speed: { value: 250, unit: rpm, source: shop, note: "measured at 6 V (120 rpm at 3 V); sellers promise at least 200 rpm" }
+  no_load_current: { value: 0.16, unit: A, source: shop, note: at 6 V }
+  stall_current: { value: 1.5, unit: A, source: shop, note: at 6 V }
+  stall_torque: { value: 0.8, unit: kg·cm, source: kit, estimated: true, note: at 6 V }
+  gear_ratio: { value: 48, unit: "1", source: shop }
+  mass: { value: 0.029, unit: kg, estimated: true }
+shape:
+  - box: { size: [0.042, 0.0225, 0.0185], at: [-0.01, -0.026, 0], color: yellow }
+  - cylinder: { radius: 0.0105, height: 0.028, at: [-0.045, -0.026, 0], axis: x, color: silver }
+  - cylinder: { radius: 0.0027, height: 0.03, at: [0, -0.012, 0], axis: y, color: white }

@@ -1,0 +1,25 @@
+id: rplidar-a1
+name: Slamtec RPLIDAR A1
+category: [Sensors, Lidar]
+kind: lidar
+maker: Slamtec
+summary: A 360° laser scanner that turns about 5.5 times a second; connected by its USB adapter.
+price: { value: 99, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  product: https://www.slamtec.com/en/Lidar/A1
+  wiki: https://www.waveshare.com/wiki/RPLIDAR_A1
+specs:
+  range_min: { value: 0.15, unit: m, source: wiki }
+  range_max: { value: 12, unit: m, source: product, note: "6 m for the versions A1M8-R4 and older" }
+  rate: { value: 5.5, unit: Hz, source: product, note: "2 to 10 Hz with the speed of its motor" }
+  samples: { value: 8000, unit: 1/s, source: product, note: "2000 for the versions R1 and R2 without a firmware update" }
+  accuracy_relative: { value: 1, unit: "%", source: wiki, note: "up to 3 m; 2 % up to 5 m, 2.5 % beyond" }
+  supply_voltage: { min: 4.9, max: 5.5, unit: V, source: wiki }
+  current: { value: 0.1, unit: A, estimated: true, note: "a seller's figure for the ranging core; its motor draws more" }
+  logic_level: { value: 3.3, unit: V, source: wiki, note: on its UART pins }
+  mass: { value: 0.17, unit: kg, estimated: true }
+interface: { usb: 1 }
+shape:
+  - box: { size: [0.0968, 0.0703, 0.03], at: [-0.012, 0, 0.015], color: dark }
+  - cylinder: { radius: 0.035, height: 0.025, at: [0, 0, 0.0425], color: black }

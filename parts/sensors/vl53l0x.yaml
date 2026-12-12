@@ -1,0 +1,25 @@
+id: vl53l0x
+name: VL53L0X time-of-flight distance sensor
+category: [Sensors, Distance]
+kind: distance
+maker: STMicroelectronics
+summary: A tiny laser distance sensor on I²C, on a breakout board; every one starts at address 0x29.
+price: { value: 5, unit: EUR, estimated: true, note: "breakout board, indicative" }
+checked: false
+sources:
+  product: https://www.st.com/en/imaging-and-photonics-solutions/vl53l0x.html
+  datasheet: https://www.st.com/resource/en/datasheet/vl53l0x.pdf
+specs:
+  range_min: { value: 0.03, unit: m, estimated: true }
+  range_max: { value: 2.0, unit: m, source: product, note: "less in sunlight or on a dark target" }
+  field_of_view: { value: 25, unit: deg, source: datasheet }
+  rate: { value: 30, unit: Hz, estimated: true, note: "with the default timing budget of 33 ms" }
+  accuracy_relative: { value: 3, unit: "%", estimated: true }
+  supply_voltage: { min: 3.3, max: 5, unit: V, estimated: true, note: "a breakout board with a regulator; the chip itself takes 2.6 to 3.5 V" }
+  current: { value: 0.02, unit: A, estimated: true }
+  logic_level: { value: 3.3, unit: V, estimated: true }
+  mass: { value: 0.0005, unit: kg, estimated: true }
+interface: { i2c: [0x29] }
+shape:
+  - box: { size: [0.0016, 0.025, 0.013], at: [0, 0, 0.0065], color: purple }
+  - box: { size: [0.0012, 0.0044, 0.0024], at: [0.0014, 0, 0.0065], color: black }

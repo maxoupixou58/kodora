@@ -1,0 +1,23 @@
+id: bno055
+name: BNO055 IMU with orientation (Adafruit board)
+category: [Sensors, Motion]
+kind: imu
+maker: Adafruit
+summary: An IMU that computes its own orientation (heading, roll, pitch) 100 times a second, on I²C.
+price: { value: 35, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  shop: https://www.adafruit.com/product/2472
+  guide: https://learn.adafruit.com/adafruit-bno055-absolute-orientation-sensor
+specs:
+  supply_voltage: { min: 3.3, max: 5, unit: V, source: guide, note: a regulator on the board }
+  current: { value: 0.0123, unit: A, estimated: true }
+  gyro_range: { value: 2000, unit: deg/s, estimated: true }
+  accel_range: { value: 16, unit: g, estimated: true }
+  rate: { value: 100, unit: Hz, source: shop, note: the orientation it computes }
+  logic_level: { min: 3.3, max: 5, unit: V, source: guide, note: level shifting on the board }
+  mass: { value: 0.003, unit: kg, estimated: true }
+interface: { i2c: [0x28, 0x29] }
+shape:
+  - box: { size: [0.027, 0.02, 0.0016], at: [0, 0, 0.0008], color: blue }
+  - box: { size: [0.0052, 0.0038, 0.0013], at: [0.002, 0, 0.0023], color: black }

@@ -1,0 +1,22 @@
+id: pca9685
+name: PCA9685 16-channel servo driver (Adafruit board)
+category: [Drivers, Servo drivers]
+kind: servo_driver
+maker: Adafruit
+summary: Drives up to 16 servos from one I²C bus; the servos take their power from its own terminal, not from the computer.
+price: { value: 15, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  shop: https://www.adafruit.com/product/815
+  guide: https://learn.adafruit.com/16-channel-pwm-servo-driver
+  chip: https://www.nxp.com/products/PCA9685
+specs:
+  supply_voltage: { min: 3.3, max: 5, unit: V, source: guide, note: "for its chip; the servos have their own terminal" }
+  channels: { value: 16, unit: "1", source: shop }
+  logic_level: { min: 3.3, max: 5, unit: V, source: guide }
+  mass: { value: 0.009, unit: kg, estimated: true }
+interface: { i2c: [0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47] }
+shape:
+  - box: { size: [0.0625, 0.0254, 0.0016], at: [0, 0, 0.0008], color: blue }
+  - box: { size: [0.04, 0.0075, 0.0085], at: [0.008, 0.007, 0.0058], color: black }
+  - box: { size: [0.008, 0.01, 0.009], at: [-0.025, 0, 0.0061], color: blue }

@@ -1,0 +1,16 @@
+id: microswitch-bumper
+name: Microswitch with a roller lever (bumper)
+category: [Sensors, Ground and contact]
+kind: bumper
+summary: A switch that closes when the robot touches something; one pin per switch.
+price: { value: 2, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  shop: https://www.sparkfun.com/products/12744
+specs:
+  mass: { value: 0.002, unit: kg, estimated: true }
+interface: { gpio: 1 }
+shape:
+  - box: { size: [0.0128, 0.02, 0.0065], at: [0, 0, 0.00325], color: black }
+  - box: { size: [0.004, 0.022, 0.0008], at: [0.0085, 0.002, 0.004], color: silver }
+  - cylinder: { radius: 0.0024, height: 0.003, at: [0.011, 0.012, 0.004], color: silver }

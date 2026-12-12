@@ -1,0 +1,26 @@
+id: arduino-uno-r3
+name: Arduino Uno R3
+category: [I/O boards, Arduino]
+kind: microcontroller
+maker: Arduino
+summary: A 5 V microcontroller board with analog inputs, connected to the computer by USB.
+price: { value: 25, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  docs: https://docs.arduino.cc/hardware/uno-rev3/
+  datasheet: https://docs.arduino.cc/resources/datasheets/A000066-datasheet.pdf
+specs:
+  supply_voltage: { min: 7, max: 12, unit: V, source: docs, note: "recommended, on its barrel jack; or 5 V by USB" }
+  current: { value: 0.05, unit: A, estimated: true }
+  logic_level: { value: 5, unit: V, source: docs }
+  pin_current: { value: 0.02, unit: A, source: docs, note: 40 mA damages it }
+  output_current: { value: 0.05, unit: A, source: docs, note: on its 3.3 V pin }
+  mass: { value: 0.025, unit: kg, source: docs }
+interface: { usb: 1 }
+ports: { uart: 1, i2c: 1, gpio: 14, pwm: 6, analog: 6 }
+shape:
+  - box: { size: [0.0686, 0.0534, 0.0016], at: [0, 0, 0.0008], color: blue }
+  - box: { size: [0.016, 0.012, 0.011], at: [-0.031, 0.012, 0.0071], color: silver }
+  - box: { size: [0.013, 0.009, 0.011], at: [-0.03, -0.019, 0.0071], color: black }
+  - box: { size: [0.045, 0.0025, 0.0085], at: [0.004, 0.0245, 0.0058], color: black }
+  - box: { size: [0.04, 0.0025, 0.0085], at: [0.006, -0.0245, 0.0058], color: black }

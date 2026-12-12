@@ -49,6 +49,16 @@ impl From<kodora_core::Error> for Error {
     }
 }
 
+impl From<kodora_parts::PartError> for Error {
+    fn from(err: kodora_parts::PartError) -> Self {
+        Error {
+            code: err.code,
+            message: err.message,
+            fix: err.fix,
+        }
+    }
+}
+
 impl From<kodora_sim::SimError> for Error {
     fn from(err: kodora_sim::SimError) -> Self {
         Error::new(err.code(), err.to_string()).with_fix(err.fix())

@@ -1,0 +1,17 @@
+id: chassis-2wd-acrylic
+name: 2WD acrylic chassis (robot car kit)
+category: [Mechanics, Chassis]
+kind: chassis
+summary: The clear plate of the common two-wheel robot kit, with two motor mounts at the front and a caster at the back.
+price: { value: 12, unit: EUR, estimated: true, note: "the whole kit: plate, two TT motors, two 65 mm wheels, a caster and a 4×AA holder" }
+checked: false
+specs:
+  mass: { value: 0.09, unit: kg, estimated: true, note: the plate and its screws }
+  load: { value: 1, unit: kg, estimated: true }
+mounts:
+  top: [0, 0, 0.003]
+  motor_left: [0.045, 0.09, -0.0115]
+  motor_right: [0.045, -0.09, -0.0115]
+  caster: [-0.08, 0, 0]
+shape:
+  - box: { size: [0.21, 0.15, 0.003], at: [0, 0, 0.0015], color: clear }

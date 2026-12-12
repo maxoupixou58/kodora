@@ -159,8 +159,15 @@ tab shows the simulated world and robot in 3D (blocks with flat shading,
 an orbit camera, the block under the pointer named), drawn with egui's
 painter and no new dependency. Its cost is small: under 100 faces for the
 template worlds once the cells of a map image are joined into
-rectangles, a fraction of a millisecond per frame. Next: the detailed plan
-of the milestone.
+rectangles, a fraction of a millisecond per frame.
+
+Block 1, the parts library, is done: 30 parts in `parts/` (one YAML file
+each, built into the program by the new crate `kodora-parts`), every value
+with its unit and its source, checked by a test; `kd parts` lists, shows and
+searches them, and a project can add its own in its `parts/` folder. No
+part is `checked` yet: the values come from the makers' and sellers' pages
+found on the web, and nobody has compared them with the datasheets. Next:
+the robot made of parts in robot.yaml, and the simulator built from them.
 
 **Goal**: a student builds their robot from real parts with industry
 references, in a simplified 3D digital twin made of coloured blocks, then

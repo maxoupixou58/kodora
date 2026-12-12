@@ -1,0 +1,26 @@
+id: ld19
+name: LDRobot LD19 lidar
+category: [Sensors, Lidar]
+kind: lidar
+maker: LDRobot
+summary: A small 360° lidar that turns 10 times a second; it talks over a 3.3 V UART.
+price: { value: 70, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  manual: https://elecrow.com/download/product/SLD06360F/LD19_Development%20Manual_V2.3.pdf
+  wiki: https://www.waveshare.com/wiki/DTOF_LIDAR_LD19
+specs:
+  range_min: { value: 0.02, unit: m, source: manual }
+  range_max: { value: 12, unit: m, source: manual, note: on a target that reflects 70 % of the light }
+  rate: { value: 10, unit: Hz, source: manual, note: "5 to 13 Hz with a PWM signal" }
+  samples: { value: 4500, unit: 1/s, source: manual }
+  accuracy: { value: 0.045, unit: m, source: wiki }
+  supply_voltage: { min: 4.5, max: 5.5, unit: V, source: manual }
+  current: { value: 0.18, unit: A, source: manual }
+  current_peak: { value: 0.3, unit: A, source: manual, note: when it starts }
+  logic_level: { value: 3.3, unit: V, source: manual }
+  mass: { value: 0.042, unit: kg, estimated: true }
+interface: { uart: 1 }
+shape:
+  - box: { size: [0.054, 0.046, 0.02], at: [-0.004, 0, 0.01], color: black }
+  - cylinder: { radius: 0.019, height: 0.015, at: [0, 0, 0.0275], color: dark }

@@ -1,0 +1,16 @@
+id: lipo-2s-2200
+name: LiPo battery 2S 2200 mAh (25C)
+category: [Power, Batteries]
+kind: battery
+summary: A flat 7.4 V lithium-polymer pack from model making; never discharge it below 3 V per cell.
+price: { value: 20, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  shop: https://hobbyking.com/en_us/turnigy-nano-tech-2200mah-2s-25-50c-lipo-pack.html
+specs:
+  voltage: { value: 7.4, unit: V, source: shop, note: "8.4 V full" }
+  capacity: { value: 2200, unit: mAh, source: shop }
+  output_current: { value: 55, unit: A, source: shop, note: 25C × 2.2 Ah }
+  mass: { value: 0.133, unit: kg, source: shop }
+shape:
+  - box: { size: [0.112, 0.035, 0.018], at: [0, 0, 0.009], color: red }

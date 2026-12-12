@@ -41,6 +41,8 @@ manifest-path = "crates/kodora-py/Cargo.toml"
 python-source = "python"
 module-name = "kodora._core"
 features = ["pyo3/extension-module"]
+# The parts library is built into the program from the repository's parts/.
+include = [{ path = "parts/**/*", format = "sdist" }]
 
 [tool.uv]
 # Rebuild the Rust extension when Rust sources change.
@@ -51,6 +53,8 @@ cache-keys = [
     { file = "crates/**/Cargo.toml" },
     { file = "crates/**/*.rs" },
     { file = "crates/**/templates/**" },
+    { file = "parts/**" },
+    { file = "python/kodora/nodes/**" },
 ]
 
 [tool.ruff]

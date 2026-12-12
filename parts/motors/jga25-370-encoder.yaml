@@ -1,0 +1,23 @@
+id: jga25-370-encoder
+name: JGA25-370 gear motor with encoder (6 V, 108 rpm)
+category: [Motors, Gear motors]
+kind: motor
+summary: A 25 mm metal gear motor with a Hall encoder; sellers' figures differ, so most values are estimates.
+price: { value: 12, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  shop: https://abra-electronics.com/electromechanical/motors/gear-motors/metal-gearmotors/jga25-370-series/jga25-370-6v108-e.html
+  datasheet: https://files.seeedstudio.com/Bazaar/product_pdf/114090046.pdf
+specs:
+  rated_voltage: { value: 6, unit: V, source: shop }
+  no_load_speed: { value: 108, unit: rpm, source: shop, note: at 6 V }
+  no_load_current: { value: 0.1, unit: A, estimated: true }
+  stall_current: { value: 1.2, unit: A, estimated: true }
+  gear_ratio: { value: 56, unit: "1", estimated: true, note: "not given by the seller; from the speed of a 370 motor at 6 V" }
+  encoder_counts: { value: 2464, unit: counts/rev, estimated: true, note: "11 pulses per turn of the motor × 4 edges × 56; check your motor's listing" }
+  mass: { value: 0.095, unit: kg, estimated: true }
+shape:
+  - cylinder: { radius: 0.002, height: 0.012, at: [0, -0.009, 0], axis: y, color: silver }
+  - cylinder: { radius: 0.0125, height: 0.019, at: [0, -0.0245, 0], axis: y, color: gold }
+  - cylinder: { radius: 0.012, height: 0.031, at: [0, -0.0495, 0], axis: y, color: silver }
+  - cylinder: { radius: 0.013, height: 0.01, at: [0, -0.07, 0], axis: y, color: black }

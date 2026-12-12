@@ -1,0 +1,24 @@
+id: mg996r
+name: MG996R servo (metal gears)
+category: [Servos]
+kind: servo
+maker: TowerPro
+summary: A strong servo for a gripper or an arm; blocked, it draws amps.
+price: { value: 8, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  datasheet: https://people.ece.cornell.edu/land/courses/ece4760/FinalProjects/f2017/kmv48_rp625/kmv48_rp625/kmv48_rp625/MG996RTowerPro.pdf
+specs:
+  supply_voltage: { min: 4.8, max: 7.2, unit: V, source: datasheet, note: "other copies say 4.8 to 6.6 V" }
+  current: { value: 0.5, unit: A, estimated: true, note: moving }
+  current_peak: { value: 2.5, unit: A, estimated: true, note: "blocked, at 6 V; a seller says 1.4 A" }
+  stall_torque: { value: 9.4, unit: kg·cm, source: datasheet, note: "at 4.8 V; 11 kg·cm at 6 V" }
+  speed: { value: 0.17, unit: s/60°, source: datasheet, note: "at 4.8 V; 0.14 s at 6 V" }
+  travel: { value: 180, unit: deg, estimated: true, note: "sellers say 120 to 180°" }
+  logic_level: { min: 3.3, max: 5, unit: V, estimated: true }
+  mass: { value: 0.055, unit: kg, source: datasheet }
+interface: { pwm: 1 }
+shape:
+  - box: { size: [0.0407, 0.0197, 0.037], at: [0, 0, 0.0185], color: black }
+  - box: { size: [0.054, 0.0197, 0.0025], at: [0, 0, 0.028], color: black }
+  - cylinder: { radius: 0.003, height: 0.005, at: [0.01, 0, 0.0395], color: silver }

@@ -2431,6 +2431,7 @@ dependencies = [
  "indexmap 2.14.2",
  "insta",
  "kodora-core",
+ "kodora-parts",
  "kodora-project",
  "kodora-sim",
  "kodora-view",
@@ -2451,12 +2452,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kodora-parts"
+version = "0.4.0"
+dependencies = [
+ "indexmap 2.14.2",
+ "kodora-core",
+ "serde",
+ "serde-saphyr",
+ "tempfile",
+]
+
+[[package]]
 name = "kodora-project"
 version = "0.4.0"
 dependencies = [
  "indexmap 2.14.2",
  "insta",
  "kodora-core",
+ "kodora-parts",
  "kodora-sim",
  "libc",
  "serde",

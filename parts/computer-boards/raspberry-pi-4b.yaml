@@ -1,0 +1,27 @@
+id: raspberry-pi-4b
+name: Raspberry Pi 4 Model B
+category: [Computer boards, Raspberry Pi]
+kind: computer
+maker: Raspberry Pi Ltd
+summary: A small Linux computer with a 40-pin header; it runs the robot's nodes.
+price: { value: 60, unit: EUR, estimated: true, note: "4 GB version, indicative" }
+checked: false
+sources:
+  brief: https://pip-assets.raspberrypi.com/categories/545-raspberry-pi-4-model-b/documents/RP-008344-DS-2-raspberry-pi-4-product-brief.pdf
+  specs: https://www.raspberrypi.com/products/raspberry-pi-4-model-b/specifications/
+  gpio: https://www.raspberrypi.com/documentation/computers/raspberry-pi.html
+specs:
+  supply_voltage: { value: 5.1, unit: V, source: brief, note: through its USB-C connector }
+  current: { value: 1.0, unit: A, estimated: true, note: "busy, without USB devices" }
+  current_peak: { value: 3.0, unit: A, source: brief, note: "the supply it needs (2.5 A if USB devices draw under 0.5 A)" }
+  logic_level: { value: 3.3, unit: V, source: gpio, note: its pins do not take 5 V }
+  pin_current: { value: 0.016, unit: A, source: gpio }
+  mass: { value: 0.046, unit: kg, estimated: true }
+ports: { usb: 4, uart: 1, i2c: 1, gpio: 26, pwm: 2, csi: 1 }
+shape:
+  - box: { size: [0.085, 0.056, 0.0015], at: [0, 0, 0.00075], color: green }
+  - box: { size: [0.021, 0.016, 0.0135], at: [-0.033, 0.019, 0.0083], color: silver }
+  - box: { size: [0.017, 0.0135, 0.016], at: [-0.035, 0.001, 0.0095], color: silver }
+  - box: { size: [0.017, 0.0135, 0.016], at: [-0.035, -0.017, 0.0095], color: silver }
+  - box: { size: [0.051, 0.005, 0.0085], at: [0.004, 0.025, 0.0058], color: black }
+  - box: { size: [0.015, 0.015, 0.0015], at: [0.012, 0.0, 0.0022], color: dark }

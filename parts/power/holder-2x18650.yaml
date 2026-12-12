@@ -1,0 +1,18 @@
+id: holder-2x18650
+name: 2×18650 Li-ion pack (2S)
+category: [Power, Batteries]
+kind: battery
+summary: Two rechargeable 18650 cells in series give 7.2 V and a lot of current; charge them with a proper charger.
+price: { value: 15, unit: EUR, estimated: true, note: holder and two cells }
+checked: false
+sources:
+  cells: https://lygte-info.dk/review/batteries2012/Samsung%20INR18650-25R%202500mAh%20(Cyan)%20UK.html
+specs:
+  voltage: { value: 7.2, unit: V, source: cells, note: "2 × 3.6 V; 8.4 V full, about 6 V empty (Samsung 25R cells)" }
+  capacity: { value: 2500, unit: mAh, source: cells }
+  output_current: { value: 20, unit: A, source: cells, note: "the cells' limit; the holder's wires carry less" }
+  mass: { value: 0.11, unit: kg, estimated: true }
+shape:
+  - box: { size: [0.077, 0.041, 0.004], at: [0, 0, 0.002], color: black }
+  - cylinder: { radius: 0.009, height: 0.065, at: [0, 0.0095, 0.012], axis: x, color: blue }
+  - cylinder: { radius: 0.009, height: 0.065, at: [0, -0.0095, 0.012], axis: x, color: blue }

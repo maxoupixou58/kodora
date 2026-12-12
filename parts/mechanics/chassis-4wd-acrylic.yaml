@@ -1,0 +1,25 @@
+id: chassis-4wd-acrylic
+name: 4WD acrylic chassis, two decks (robot car kit)
+category: [Mechanics, Chassis]
+kind: chassis
+summary: Two clear plates on standoffs, with four motor mounts; the wheels slip sideways when the robot turns.
+price: { value: 20, unit: EUR, estimated: true, note: "the whole kit: plates, four TT motors and four 65 mm wheels" }
+checked: false
+sources:
+  kit: https://www.seeedstudio.com/4WD-Smart-Robot-Car-4-wheel-2-Layer-Chassis-Kit-p-4109.html
+specs:
+  mass: { value: 0.2, unit: kg, estimated: true, note: the plates and standoffs }
+  load: { value: 1, unit: kg, estimated: true }
+mounts:
+  top: [0, 0, 0.036]
+  motor_front_left: [0.07, 0.09, -0.0115]
+  motor_front_right: [0.07, -0.09, -0.0115]
+  motor_rear_left: [-0.07, 0.09, -0.0115]
+  motor_rear_right: [-0.07, -0.09, -0.0115]
+shape:
+  - box: { size: [0.25, 0.15, 0.003], at: [0, 0, 0.0015], color: clear }
+  - box: { size: [0.25, 0.15, 0.003], at: [0, 0, 0.0345], color: clear }
+  - cylinder: { radius: 0.003, height: 0.03, at: [0.1, 0.06, 0.018], color: gold }
+  - cylinder: { radius: 0.003, height: 0.03, at: [0.1, -0.06, 0.018], color: gold }
+  - cylinder: { radius: 0.003, height: 0.03, at: [-0.1, 0.06, 0.018], color: gold }
+  - cylinder: { radius: 0.003, height: 0.03, at: [-0.1, -0.06, 0.018], color: gold }

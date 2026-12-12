@@ -13,6 +13,7 @@ mod interrupt;
 pub mod live;
 pub mod nodes;
 pub mod param;
+pub mod parts;
 pub mod robots;
 pub mod run;
 pub mod service;
@@ -149,6 +150,17 @@ enum Command {
         #[arg(long, requires = "name")]
         copy: bool,
         /// Print the cards in JSON (for tests).
+        #[arg(long, hide = true)]
+        json: bool,
+    },
+    /// List the parts of the library: the real parts a robot is built from
+    Parts {
+        /// Show this part: its specifications, how it connects, its sources
+        part: Option<String>,
+        /// Only the parts whose name, category or maker contain this text
+        #[arg(long, conflicts_with = "part")]
+        search: Option<String>,
+        /// Print the parts in JSON.
         #[arg(long, hide = true)]
         json: bool,
     },
@@ -414,6 +426,14 @@ fn execute(command: Command) -> Result<i32, CliError> {
             &catalog::CatalogOptions {
                 name: name.as_deref(),
                 copy,
+                json,
+            },
+        ),
+        Command::Parts { part, search, json } => parts::run(
+            Path::new("."),
+            &parts::PartsOptions {
+                id: part.as_deref(),
+                search: search.as_deref(),
                 json,
             },
         ),

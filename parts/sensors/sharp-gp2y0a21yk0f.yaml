@@ -1,0 +1,24 @@
+id: sharp-gp2y0a21yk0f
+name: Sharp GP2Y0A21YK0F infrared distance sensor
+category: [Sensors, Distance]
+kind: distance
+maker: Sharp
+summary: Measures 10 to 80 cm with infrared light; it gives an analog voltage, so it needs an analog input.
+price: { value: 12, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  datasheet: https://course.ccs.neu.edu/cs4610/s13/docs/gp2y0a21yk0f.pdf
+  shop: https://www.pololu.com/product/136
+specs:
+  range_min: { value: 0.1, unit: m, source: datasheet }
+  range_max: { value: 0.8, unit: m, source: datasheet }
+  field_of_view: { value: 10, unit: deg, estimated: true, note: a narrow beam }
+  rate: { value: 26, unit: Hz, estimated: true, note: "a new measure about every 38 ms" }
+  supply_voltage: { min: 4.5, max: 5.5, unit: V, source: shop }
+  current: { value: 0.03, unit: A, source: shop }
+  mass: { value: 0.0035, unit: kg, estimated: true }
+interface: { analog: 1 }
+shape:
+  - box: { size: [0.0135, 0.0445, 0.0135], at: [0, 0, 0.00675], color: black }
+  - cylinder: { radius: 0.004, height: 0.003, at: [0.0075, 0.0105, 0.00675], axis: x, color: dark }
+  - cylinder: { radius: 0.004, height: 0.003, at: [0.0075, -0.0105, 0.00675], axis: x, color: dark }

@@ -1,0 +1,25 @@
+id: hc-sr04
+name: HC-SR04 ultrasonic distance sensor
+category: [Sensors, Distance]
+kind: distance
+summary: Measures the distance to what is in front with ultrasound; its echo pin gives 5 V.
+price: { value: 3, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  datasheet: https://cdn.sparkfun.com/datasheets/Sensors/Proximity/HCSR04.pdf
+  manual: https://www-users.cs.york.ac.uk/~mjf/roach/Datasheets/HCSR04_Manual.pdf
+specs:
+  range_min: { value: 0.02, unit: m, source: datasheet }
+  range_max: { value: 4.0, unit: m, source: datasheet }
+  field_of_view: { value: 15, unit: deg, source: datasheet }
+  accuracy: { value: 0.003, unit: m, source: manual }
+  rate: { value: 16, unit: Hz, estimated: true, note: "the datasheet asks for over 60 ms between two measures" }
+  supply_voltage: { value: 5, unit: V, source: datasheet, note: "first versions need 4.8 to 5 V" }
+  current: { value: 0.015, unit: A, source: datasheet }
+  logic_level: { value: 5, unit: V, source: datasheet }
+  mass: { value: 0.0085, unit: kg, estimated: true }
+interface: { gpio: 2 }
+shape:
+  - box: { size: [0.0016, 0.045, 0.02], at: [0, 0, 0.01], color: blue }
+  - cylinder: { radius: 0.008, height: 0.012, at: [0.0068, 0.013, 0.01], axis: x, color: silver }
+  - cylinder: { radius: 0.008, height: 0.012, at: [0.0068, -0.013, 0.01], axis: x, color: silver }

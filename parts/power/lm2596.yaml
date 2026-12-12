@@ -1,0 +1,22 @@
+id: lm2596
+name: LM2596 step-down converter (board)
+category: [Power, Converters]
+kind: regulator
+maker: Texas Instruments
+summary: Lowers the battery's voltage to 5 V for a computer board; set its output with the screw before connecting anything.
+price: { value: 3, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  product: https://www.ti.com/product/LM2596
+  datasheet: https://www.ti.com/lit/ds/symlink/lm2596.pdf
+specs:
+  supply_voltage: { min: 4.5, max: 40, unit: V, source: product, note: "the input must stay about 1.5 V above the output" }
+  output_voltage: { min: 1.23, max: 37, unit: V, source: datasheet, note: "adjustable version; set to 5 V for a Raspberry Pi" }
+  output_current: { value: 3, unit: A, source: product, note: the boards get hot above 2 A }
+  efficiency: { value: 80, unit: "%", estimated: true }
+  mass: { value: 0.012, unit: kg, estimated: true }
+shape:
+  - box: { size: [0.043, 0.021, 0.0016], at: [0, 0, 0.0008], color: blue }
+  - cylinder: { radius: 0.0065, height: 0.007, at: [0.006, 0, 0.0051], color: dark }
+  - box: { size: [0.0095, 0.0045, 0.01], at: [-0.013, 0.006, 0.0066], color: blue }
+  - box: { size: [0.01, 0.009, 0.0045], at: [-0.007, -0.004, 0.0038], color: black }

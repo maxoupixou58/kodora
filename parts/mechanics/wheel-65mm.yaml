@@ -1,0 +1,16 @@
+id: wheel-65mm
+name: 65 mm rubber wheel
+category: [Mechanics, Wheels]
+kind: wheel
+summary: The usual wheel of TT motors; its diameter sets how fast the robot goes.
+price: { value: 2, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  shop: https://core-electronics.com.au/d65mm-rubber-wheel-pair-red-without-shaft.html
+specs:
+  diameter: { value: 0.065, unit: m, source: shop }
+  width: { value: 0.026, unit: m, source: shop }
+  mass: { value: 0.032, unit: kg, estimated: true }
+shape:
+  - cylinder: { radius: 0.0325, height: 0.026, axis: y, color: black }
+  - cylinder: { radius: 0.019, height: 0.0265, axis: y, color: yellow }

@@ -1,0 +1,20 @@
+id: qtr-8a
+name: Pololu QTR-8A line sensor array
+category: [Sensors, Ground and contact]
+kind: line
+maker: Pololu
+summary: Eight infrared sensors in a row that see a dark line on a light floor; eight analog outputs.
+price: { value: 12, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  product: https://www.pololu.com/product/960
+  guide: https://www.pololu.com/docs/0J12/all
+specs:
+  supply_voltage: { min: 3.3, max: 5, unit: V, source: product }
+  current: { value: 0.1, unit: A, source: guide }
+  sensors: { value: 8, unit: "1", source: product }
+  sensing_distance: { value: 0.006, unit: m, source: guide, note: 3 mm is best }
+  mass: { value: 0.0031, unit: kg, source: guide }
+interface: { analog: 8 }
+shape:
+  - box: { size: [0.0127, 0.0749, 0.0032], at: [0, 0, 0.0016], color: blue }

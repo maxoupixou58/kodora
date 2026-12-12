@@ -397,6 +397,7 @@ block discovery), use the address that `kd run --network` prints:
 | `kd service list \| call` | See and call the services |
 | `kd param list \| get \| set` | See and change the parameters while the robot runs |
 | `kd catalog [<node>]` | The ready-made nodes, used in `robot.yaml` with `use:`; `--copy` puts one's code into the project |
+| `kd parts [<part>]` | The real parts a robot is built from (boards, sensors, motors…), with their values and sources; `--search` finds one |
 | `kd view` | Open the window of a running robot |
 | `kd robots` | The robots of the local network (started with `--network`) |
 

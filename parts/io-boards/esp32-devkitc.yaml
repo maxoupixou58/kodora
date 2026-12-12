@@ -1,0 +1,24 @@
+id: esp32-devkitc
+name: ESP32-DevKitC
+category: [I/O boards, ESP32]
+kind: microcontroller
+maker: Espressif
+summary: A 3.3 V microcontroller board with Wi-Fi, many pins and PWM outputs.
+price: { value: 10, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  guide: https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32/hw-reference/esp32/get-started-devkitc.html
+  datasheet: https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf
+specs:
+  supply_voltage: { value: 5, unit: V, source: guide, note: by its micro-USB connector or its 5V pin }
+  current: { value: 0.08, unit: A, estimated: true, note: without Wi-Fi }
+  current_peak: { value: 0.5, unit: A, estimated: true, note: when Wi-Fi sends }
+  logic_level: { value: 3.3, unit: V, source: datasheet, note: its pins do not take 5 V }
+  pin_current: { value: 0.02, unit: A, estimated: true }
+  mass: { value: 0.01, unit: kg, estimated: true }
+interface: { usb: 1 }
+ports: { uart: 2, i2c: 2, gpio: 25, pwm: 16, analog: 15 }
+shape:
+  - box: { size: [0.0544, 0.0279, 0.0016], at: [0, 0, 0.0008], color: black }
+  - box: { size: [0.025, 0.018, 0.003], at: [0.012, 0, 0.0031], color: silver }
+  - box: { size: [0.008, 0.008, 0.003], at: [-0.025, 0, 0.0031], color: silver }

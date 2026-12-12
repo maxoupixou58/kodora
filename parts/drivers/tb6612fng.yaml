@@ -1,0 +1,22 @@
+id: tb6612fng
+name: TB6612FNG dual motor driver (breakout)
+category: [Drivers, Motor drivers]
+kind: driver
+maker: Toshiba
+summary: A small, efficient driver for two motors up to 1.2 A each; it loses little voltage.
+price: { value: 6, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  datasheet: https://toshiba.semicon-storage.com/info/docget.jsp?did=10660
+  carrier: https://www.pololu.com/product/713
+specs:
+  supply_voltage: { min: 2.5, max: 13.5, unit: V, source: datasheet, note: "for the motors; Pololu recommends 4.5 V and more" }
+  output_current: { value: 1.2, unit: A, source: datasheet, note: "per motor; 3.2 A peaks" }
+  on_resistance: { value: 0.5, unit: ohm, source: datasheet, note: "upper and lower transistors together, at 5 V and more" }
+  channels: { value: 2, unit: "1", source: datasheet }
+  logic_level: { min: 2.7, max: 5.5, unit: V, source: datasheet }
+  mass: { value: 0.002, unit: kg, estimated: true }
+interface: { gpio: 5, pwm: 2 }
+shape:
+  - box: { size: [0.0203, 0.0152, 0.0016], at: [0, 0, 0.0008], color: red }
+  - box: { size: [0.0065, 0.005, 0.0012], at: [0, 0, 0.0022], color: black }

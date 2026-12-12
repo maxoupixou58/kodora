@@ -1,0 +1,24 @@
+id: sg90
+name: SG90 micro servo
+category: [Servos]
+kind: servo
+maker: TowerPro
+summary: A light 9 g servo to turn a sensor or move a small gripper.
+price: { value: 3, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  datasheet: https://tams.informatik.uni-hamburg.de/lehre/2023ss/vorlesung/es/doc/sg90.pdf
+specs:
+  supply_voltage: { value: 4.8, unit: V, source: datasheet, note: "many sellers say 4.8 to 6 V" }
+  current: { value: 0.1, unit: A, estimated: true, note: moving without load }
+  current_peak: { value: 0.65, unit: A, estimated: true, note: blocked }
+  stall_torque: { value: 1.8, unit: kg·cm, source: datasheet, note: at 4.8 V }
+  speed: { value: 0.1, unit: s/60°, source: datasheet, note: at 4.8 V }
+  travel: { value: 180, unit: deg, estimated: true }
+  logic_level: { min: 3.3, max: 5, unit: V, estimated: true }
+  mass: { value: 0.009, unit: kg, source: datasheet }
+interface: { pwm: 1 }
+shape:
+  - box: { size: [0.023, 0.0122, 0.0225], at: [0, 0, 0.01125], color: blue }
+  - box: { size: [0.032, 0.0122, 0.0025], at: [0, 0, 0.0165], color: blue }
+  - cylinder: { radius: 0.0024, height: 0.004, at: [0.0055, 0, 0.0245], color: white }

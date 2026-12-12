@@ -1,0 +1,22 @@
+id: mpu-6050
+name: MPU-6050 IMU (GY-521 board)
+category: [Sensors, Motion]
+kind: imu
+maker: TDK InvenSense
+summary: Measures turns and accelerations on 3 axes, on I²C; the chip is no longer made but still sold everywhere.
+price: { value: 4, unit: EUR, estimated: true, note: "GY-521 board, indicative" }
+checked: false
+sources:
+  product: https://invensense.tdk.com/products/motion-tracking/6-axis/mpu-6050/
+  guide: https://learn.adafruit.com/mpu6050-6-dof-accelerometer-and-gyro
+specs:
+  supply_voltage: { min: 3.3, max: 5, unit: V, estimated: true, note: "the GY-521 board has a regulator; the chip itself takes 2.375 to 3.46 V" }
+  current: { value: 0.004, unit: A, estimated: true }
+  gyro_range: { value: 2000, unit: deg/s, source: product, note: "±250, ±500, ±1000 or ±2000 °/s" }
+  accel_range: { value: 16, unit: g, source: product, note: "±2, ±4, ±8 or ±16 g" }
+  logic_level: { value: 3.3, unit: V, estimated: true }
+  mass: { value: 0.002, unit: kg, estimated: true }
+interface: { i2c: [0x68, 0x69] }
+shape:
+  - box: { size: [0.021, 0.016, 0.0016], at: [0, 0, 0.0008], color: blue }
+  - box: { size: [0.004, 0.004, 0.001], at: [0.002, 0, 0.0021], color: black }

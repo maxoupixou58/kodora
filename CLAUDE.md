@@ -30,6 +30,11 @@ crates/kodora-core   Rust library: schema.rs (message types, fingerprint),
 crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      and PNG worlds), sim.rs (kinematics, collisions,
                      odometry), lidar.rs, geometry.rs, rng.rs
+crates/kodora-parts  The parts library, pure library (no network): part.rs
+                     (a part: kind, specifications with unit and source,
+                     ports, shape; its rules), library.rs (built-in parts
+                     and a project's own), build.rs (builds `parts/` into
+                     the program)
 crates/kodora-project Robot projects, shared by the CLI and the window:
                      config.rs (robot.yaml), new.rs (+ templates/), edit.rs
                      (changes to robot.yaml that keep its comments),
@@ -64,8 +69,8 @@ crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
                      (`kd app`), view.rs (`kd view`), live.rs (finding the
                      running robot, `--robot`), control.rs (`kd stop`,
                      `kd restart`), nodes.rs, topic.rs, service.rs,
-                     param.rs, robots.rs, catalog.rs (the `kd` commands of
-                     the same names), diagnose.rs, doctor.rs
+                     param.rs, robots.rs, catalog.rs, parts.rs (the `kd`
+                     commands of the same names), diagnose.rs, doctor.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
 python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py:
@@ -77,6 +82,8 @@ tests/python         pytest: API tests, and end to end `kd new`, `kd run`, the
                      network
 docs/tutorial.md     Step-by-step tutorial; its outputs come from real runs:
                      update it when a command, an output or the API changes
+parts/               The parts library: one YAML file per real part, every
+                     value with its unit and source (see parts/README.md)
 installer/           Windows installer (Inno Setup, kodora.iss), built and
                      tried by the CI (wheels.yml); see installer/README.md
 ```
@@ -95,8 +102,8 @@ Key decisions:
 - Errors carry stable codes: KD01xx schema, KD02xx codec, KD03xx names and
   connection, KD04xx type checks, KD05xx robot.yaml, KD06xx `kd new`,
   KD07xx `kd run` and `kd view`, KD08xx simulator and worlds, KD09xx
-  services and parameters, KD10xx network, KD11xx diagnosis warnings. Never
-  reuse a code for a different error.
+  services and parameters, KD10xx network, KD11xx diagnosis warnings,
+  KD12xx parts and assembly. Never reuse a code for a different error.
 - Standard messages are defined twice, identically: in Rust (msgs.rs, the
   simulator publishes them) and in Python (msgs.py). A test checks that their
   fingerprints are equal.
@@ -152,6 +159,14 @@ Key decisions:
   `run:`. Before the robot runs, the graph comes from robot.yaml, the
   cards, the scripts read by Python's `ast` without running them
   (`plan.rs`, `scan.py`) and the simulator's fixed description.
+- Parts (v0.5): one YAML file per real part in `parts/`, built into the
+  program (`kodora-parts/build.rs` writes the list of `include_str!`).
+  Every value has a unit (one fixed unit per specification, `SPECS`) and a
+  source, or is marked `estimated`; `checked: false` until a person has
+  compared the values with the datasheet, and the tools say so. A test
+  checks every file. A project's own `parts/` folder adds parts or replaces
+  the library's (same `id`). Shapes are our own coloured blocks, never a
+  maker's 3D model.
 - The Graph tab is a node editor, used like Blender's but with a look of
   its own: a space zoomed and moved by hand (`canvas.rs`, not
   `egui::Scene`, whose text blurs), nodes as cards that fold (outputs on

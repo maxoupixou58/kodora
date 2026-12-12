@@ -1,0 +1,24 @@
+id: l298n
+name: L298N dual motor driver (board)
+category: [Drivers, Motor drivers]
+kind: driver
+maker: STMicroelectronics
+summary: The classic red board that drives two motors; it loses about 2 V, so the motors get less than the battery gives.
+price: { value: 4, unit: EUR, estimated: true, note: indicative }
+checked: false
+sources:
+  datasheet: https://www.st.com/resource/en/datasheet/l298.pdf
+  board: https://cdn.shopify.com/s/files/1/1509/1638/files/L298N_Motor_Driver_datasheet.pdf
+specs:
+  supply_voltage: { min: 5, max: 35, unit: V, source: board, note: for the motors }
+  output_current: { value: 2, unit: A, source: board, note: per motor }
+  voltage_drop: { value: 1.8, unit: V, source: datasheet, note: "typical at 1 A; about 3 V and more at 2 A" }
+  channels: { value: 2, unit: "1", source: board }
+  logic_level: { min: 3.3, max: 5, unit: V, source: datasheet, note: "its inputs read 2.3 V and more as high" }
+  mass: { value: 0.026, unit: kg, estimated: true }
+interface: { gpio: 4, pwm: 2 }
+shape:
+  - box: { size: [0.043, 0.043, 0.0016], at: [0, 0, 0.0008], color: red }
+  - box: { size: [0.023, 0.016, 0.025], at: [-0.01, 0, 0.0141], color: black }
+  - box: { size: [0.008, 0.015, 0.01], at: [0.017, 0.012, 0.0066], color: blue }
+  - box: { size: [0.008, 0.015, 0.01], at: [0.017, -0.012, 0.0066], color: blue }
