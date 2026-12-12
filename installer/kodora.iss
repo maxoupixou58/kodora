@@ -11,7 +11,7 @@
 ; stops before installing anything.
 ;
 ; Built by the CI (.github/workflows/wheels.yml), see installer/README.md:
-;   iscc /DAppVersion=0.0.1 /DWheel=kodora-0.0.1-cp311-abi3-win_amd64.whl kodora.iss
+;   iscc /DAppVersion=0.4.0 /DWheel=kodora-0.4.0-cp311-abi3-win_amd64.whl kodora.iss
 ; with build\uv.exe and build\<the wheel> next to this file.
 
 #ifndef AppVersion

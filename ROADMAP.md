@@ -103,7 +103,8 @@ explicit message, and the debug window shows the whole running system.
 ## v0.4 — "Kodora without a terminal" (the interface)
 
 **Status: done** (tested on a Windows PC, installed with the installer that
-the CI builds), not released yet: no tag, nothing on PyPI.
+the CI builds): version 0.4.0, tagged `v0.4.0`. Not on PyPI yet and no
+public release.
 
 Today a student types commands and edits `robot.yaml`, worlds and Python
 files in a separate editor. v0.4 removes the terminal from that path.

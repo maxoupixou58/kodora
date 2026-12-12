@@ -10,18 +10,18 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/maxoupixou58/kodora"
 
 [workspace.dependencies]
-kodora-core = { path = "crates/kodora-core", version = "0.0.1" }
-kodora-cli = { path = "crates/kodora-cli", version = "0.0.1" }
-kodora-sim = { path = "crates/kodora-sim", version = "0.0.1" }
-kodora-project = { path = "crates/kodora-project", version = "0.0.1" }
-kodora-view = { path = "crates/kodora-view", version = "0.0.1" }
+kodora-core = { path = "crates/kodora-core", version = "0.4.0" }
+kodora-cli = { path = "crates/kodora-cli", version = "0.4.0" }
+kodora-sim = { path = "crates/kodora-sim", version = "0.4.0" }
+kodora-project = { path = "crates/kodora-project", version = "0.4.0" }
+kodora-view = { path = "crates/kodora-view", version = "0.4.0" }
 clap = { version = "4.6", features = ["derive"] }
 thiserror = "2.0"
 serde = { version = "1", features = ["derive"] }

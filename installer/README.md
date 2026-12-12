@@ -55,7 +55,7 @@ To build it by hand on Windows, with Inno Setup installed:
 2. In `installer\`, run:
 
    ```powershell
-   & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.0.1 /DWheel=kodora-0.0.1-cp311-abi3-win_amd64.whl kodora.iss
+   & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.4.0 /DWheel=kodora-0.4.0-cp311-abi3-win_amd64.whl kodora.iss
    ```
 
 The installer is written to `installer\build\kodora-setup.exe`.
