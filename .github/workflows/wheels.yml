@@ -213,6 +213,23 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: installer-windows-x64
+      - name: When uv fails, the installer says why and installs nothing
+        timeout-minutes: 15
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Kodora"
+          # A file where uv makes its folder of tools: uv stops with an error.
+          New-Item -ItemType Directory -Force $app | Out-Null
+          New-Item -ItemType File "$app\tools" | Out-Null
+          $log = "$env:RUNNER_TEMP\failed-install.log"
+          $setup = Start-Process .\kodora-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"" -Wait -PassThru
+          Get-Content $log -Tail 20
+          if ($setup.ExitCode -eq 0) { throw "the installer succeeded although uv failed" }
+          if (-not (Select-String -Path $log -Pattern 'Kodora could not be installed: uv stopped' -Quiet)) { throw "the log does not say why" }
+          foreach ($file in 'unins000.exe', 'bin\kodora-app.exe') {
+            if (Test-Path "$app\$file") { throw "$file was installed" }
+          }
+          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Kodora.lnk") { throw "a Start menu shortcut was made" }
+          Remove-Item -Recurse -Force $app
       - name: Install silently (no administrator rights needed)
         timeout-minutes: 15
         run: |
@@ -220,6 +237,15 @@ jobs:
           $setup = Start-Process .\kodora-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"" -Wait -PassThru
           Get-Content $log -Tail 30
           if ($setup.ExitCode -ne 0) { throw "the installer stopped with code $($setup.ExitCode)" }
+          # uv must not run under RedirectionGuard (see kodora.iss).
+          if (Select-String -Path $log -CaseSensitive -Pattern 'Enabled in enforcing mode', 'RedirectionGuard: Mode changed' -Quiet) { throw "RedirectionGuard is on" }
+      - name: Install again over it (an update)
+        timeout-minutes: 15
+        run: |
+          $log = "$env:RUNNER_TEMP\update.log"
+          $setup = Start-Process .\kodora-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"" -Wait -PassThru
+          Get-Content $log -Tail 30
+          if ($setup.ExitCode -ne 0) { throw "the update stopped with code $($setup.ExitCode)" }
       - name: Check what was installed
         run: |
           $app = "$env:LOCALAPPDATA\Programs\Kodora"

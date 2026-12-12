@@ -160,13 +160,14 @@ Key decisions:
   inside longer ones) with the topic's name, and a dot where the wires of
   a topic part or meet. It changes robot.yaml
   (`kodora-view/src/graph_edit.rs`): "+ Node" (a ready-made node, or a
-  new `nodes/<name>.py`), remove a node, parameters, and wires. A wire renames a topic of a node (`topics:`):
-  the input follows the output, unless the input's node publishes that
-  topic itself (then the output follows the input); the simulator is
-  never renamed. Wires apply at the next start or restart; until then the
-  graph shows robot.yaml ("changed" mode), with the rates of the topics
-  that already run. A parameter changed while the robot runs is set in
-  the node at once and saved in robot.yaml, without asking to restart.
+  new `nodes/<name>.py`), remove a node, parameters, and wires. A wire
+  renames a topic of a node (`topics:`): the input follows the output,
+  unless the input's node publishes that topic itself (then the output
+  follows the input); the simulator is never renamed. Wires apply at the
+  next start or restart; until then the graph shows robot.yaml ("changed"
+  mode), with the rates of the topics that already run. A parameter
+  changed while the robot runs is set in the node at once and saved in
+  robot.yaml, without asking to restart.
 - When `kd run` starts a node, the name of robot.yaml wins over the one in
   the code (`KODORA_NODE_NAME`): the same code can run as two nodes.
 - A project's environment uses the Python where Kodora is installed:
@@ -177,8 +178,11 @@ Key decisions:
   administrator rights: it bundles a pinned uv and the Kodora wheel, runs
   `uv tool install` with every uv folder (tools, Python) inside its own
   folder, adds `bin\` to the user's PATH and a Start menu shortcut to
-  `kodora-app`. Projects find the wheel through `direct_url.json` (PEP 610)
-  until Kodora is on PyPI.
+  `kodora-app`. uv runs before Setup copies its files (`ssInstall`): if it
+  fails, Setup shows why and stops with nothing installed. Inno Setup's
+  RedirectionGuard is off: uv inherits it and could not use the junction
+  it makes for Python (error 448). Projects find the wheel through
+  `direct_url.json` (PEP 610) until Kodora is on PyPI.
 - Tools (CLI commands, the window) connect as hidden nodes: names starting
   with `_` (`_run`, `_view`, `_kd_<command>_<pid>`) are left out of lists
   unless `--all`.
