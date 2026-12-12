@@ -7,22 +7,26 @@
 //! Problems found by the diagnosis are listed above the graph, and their
 //! nodes outlined.
 //!
-//! In a project, the graph can be changed (see [`crate::graph_edit`]):
-//! "+ Node" adds a ready-made node or a new Python node, dragging a pin to
-//! another draws a wire, and dragging a wire off an input removes it.
-//! The parameters are changed in the cards: while the robot runs, at
-//! once, and they are saved in robot.yaml too. The other changes apply
-//! when the robot starts or restarts: until then, the graph shows
-//! robot.yaml.
+//! In a project, the graph can be changed (see [`crate::graph_edit`]), with
+//! the keys of Blender's node editor: Shift+A (or a right click in the
+//! background, or "+ Node") adds a ready-made node or a new Python node
+//! under the mouse, dragging a pin to another draws a wire, dragging a
+//! wire off an input removes it, X removes the nodes (or the wire)
+//! selected, H folds them, and Ctrl+Z undoes. A click selects a node,
+//! Shift+click several, and dragging one moves them all; where they are
+//! is kept in the project (`.kodora/graph.json`). The parameters are
+//! changed in the cards: while the robot runs, at once, and they are
+//! saved in robot.yaml too. The other changes apply when the robot starts
+//! or restarts: until then, the graph shows robot.yaml.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, Key, PointerButton, Pos2, Rect, RichText, Sense, Stroke, TextEdit, Vec2,
-    pos2, vec2,
+    self, Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, RichText,
+    Sense, Stroke, TextEdit, Vec2, pos2, vec2,
 };
 use kodora_core::Node;
 use kodora_core::diagnose::Warning;
@@ -33,7 +37,7 @@ use kodora_project::edit::Change;
 use serde_json::Value as Json;
 
 use crate::canvas::{self, Camera};
-use crate::graph_edit::{self, Port, ProjectGraph};
+use crate::graph_edit::{self, Arrangement, LiveParam, Port, ProjectGraph};
 use crate::layout;
 use crate::node_card::{self, Card, FieldLook, Param, PortRow, Range, Socket, Spot};
 use crate::panel::{self, Job, NodePanel, PanelAction};
@@ -53,6 +57,13 @@ const SEND_EVERY: Duration = Duration::from_millis(100);
 const PENDING: Duration = Duration::from_secs(3);
 /// Wires with messages are drawn again this often, to move their dots.
 const ANIMATE_EVERY: Duration = Duration::from_millis(33);
+/// The keys that undo and redo a change. egui ignores a Shift that the
+/// shortcut does not name: redo is looked for first.
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: [KeyboardShortcut; 2] = [
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z),
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Y),
+];
 
 /// What the user asked for by clicking in the graph.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +138,23 @@ struct DrawnWire {
     hover: String,
 }
 
+/// The Add menu (Shift+A), open where the mouse was.
+struct Adding {
+    /// Its top left corner, on the screen.
+    at: Pos2,
+    /// Where the new node goes, in the graph.
+    place: Pos2,
+    search: String,
+    /// The search field was given the keyboard.
+    focused: bool,
+}
+
+/// What the Add menu adds.
+enum Added {
+    ReadyMade(String),
+    Python(String),
+}
+
 /// The wires of the graph, and what is drawn on them.
 #[derive(Default)]
 struct Wires {
@@ -146,8 +174,21 @@ pub struct GraphTab {
     /// The top left corner of each node, in the graph.
     places: BTreeMap<String, Pos2>,
     folded: BTreeSet<String>,
-    /// The node selected: its details are in the side panel.
+    /// The nodes selected (a click, Shift+click for more): dragging one
+    /// moves them all; X removes them, H folds them.
+    selected: BTreeSet<String>,
+    /// The node selected last: its details are in the side panel.
     active: Option<String>,
+    /// The wire selected with a click: X removes it.
+    selected_wire: Option<(Port, Port)>,
+    /// The project whose arrangement was read from `.kodora/graph.json`.
+    arranged: Option<PathBuf>,
+    /// The user moved or folded nodes since the arrangement was saved.
+    rearranged: bool,
+    /// The Add menu, while it is open.
+    adding: Option<Adding>,
+    /// Undo (`false`) or redo (`true`) was clicked in the toolbar.
+    asked_undo: Option<bool>,
     /// The side panel (N) is open.
     sidebar: bool,
     panel: NodePanel,
@@ -174,6 +215,7 @@ pub struct GraphTab {
 impl GraphTab {
     /// Selects the node `name` and opens the side panel (`--node`).
     pub fn select(&mut self, name: &str) {
+        self.selected = BTreeSet::from([name.to_owned()]);
         self.active = Some(name.to_owned());
         self.sidebar = true;
     }
@@ -188,6 +230,11 @@ impl GraphTab {
         mut edit: Option<&mut ProjectGraph>,
     ) -> Option<GraphAction> {
         let mut action = None;
+        let root = edit
+            .as_deref()
+            .and_then(ProjectGraph::root)
+            .map(Path::to_path_buf);
+        self.keep_arrangement(ui, root.as_deref());
         let active = self
             .active
             .as_ref()
@@ -243,15 +290,48 @@ impl GraphTab {
         if clicked.is_some() {
             action = clicked;
         }
-        if let Some(edit) = edit {
-            let ctx = ui.ctx().clone();
-            if self.library
-                && let Some(file) = self.library(&ctx, edit)
-            {
-                action = Some(GraphAction::OpenFile(file));
+        match edit {
+            Some(edit) => {
+                let ctx = ui.ctx().clone();
+                if self.library
+                    && let Some(file) = self.library(&ctx, edit)
+                {
+                    action = Some(GraphAction::OpenFile(file));
+                }
+                if let Some(file) = self.add_menu(&ctx, edit) {
+                    action = Some(GraphAction::OpenFile(file));
+                }
             }
+            None => self.adding = None,
         }
         action
+    }
+
+    /// Reads where the nodes of a project were left, the first time it is
+    /// shown, and saves where they are once the user moved or folded some
+    /// and released the mouse. The graph works without: a file that
+    /// cannot be written is left.
+    fn keep_arrangement(&mut self, ui: &egui::Ui, root: Option<&Path>) {
+        let Some(root) = root else {
+            return;
+        };
+        if self.arranged.as_deref() != Some(root) {
+            let arrangement = Arrangement::load(root);
+            self.places = arrangement.places;
+            self.folded = arrangement.folded;
+            self.framed = false;
+            self.rearranged = false;
+            self.arranged = Some(root.to_path_buf());
+            return;
+        }
+        if self.rearranged && !ui.input(|input| input.pointer.any_down()) {
+            self.rearranged = false;
+            let arrangement = Arrangement {
+                places: self.places.clone(),
+                folded: self.folded.clone(),
+            };
+            let _ = arrangement.save(root);
+        }
     }
 
     /// "+ Node", the view, what the graph shows, and what the last change
@@ -272,6 +352,21 @@ impl GraphTab {
                 if add.clicked() {
                     self.library = true;
                 }
+                let (can_undo, can_redo) = edit.can_undo();
+                if ui
+                    .add_enabled(can_undo, egui::Button::new("Undo"))
+                    .on_hover_text("undo the last change of robot.yaml made here (Ctrl+Z)")
+                    .clicked()
+                {
+                    self.asked_undo = Some(false);
+                }
+                if ui
+                    .add_enabled(can_redo, egui::Button::new("Redo"))
+                    .on_hover_text("make the change undone again (Ctrl+Shift+Z)")
+                    .clicked()
+                {
+                    self.asked_undo = Some(true);
+                }
             }
             if ui
                 .button("⌂ View all")
@@ -287,6 +382,7 @@ impl GraphTab {
             {
                 self.places.clear();
                 self.framed = false;
+                self.rearranged = true;
             }
             let details = ui
                 .selectable_label(self.sidebar, "Details (N)")
@@ -444,6 +540,129 @@ impl GraphTab {
         opened
     }
 
+    /// The Add menu (Shift+A), while it is open: a search, the ready-made
+    /// nodes that match it, and a new Python node of the name typed. Enter
+    /// adds the first; Escape or a click elsewhere closes it. Returns the
+    /// file of a new Python node, to open it.
+    fn add_menu(&mut self, ctx: &egui::Context, edit: &mut ProjectGraph) -> Option<PathBuf> {
+        let adding = self.adding.as_mut()?;
+        let first_frame = !adding.focused;
+        let mut chosen = None;
+        let mut close = false;
+        let menu = egui::Area::new(egui::Id::unique("kodora_add_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(adding.at)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_width(300.0);
+                    ui.label(RichText::new("Add a node").strong());
+                    let search = ui.add(
+                        TextEdit::singleline(&mut adding.search)
+                            .hint_text("search, or the name of a new node")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if first_frame {
+                        search.request_focus();
+                        adding.focused = true;
+                    }
+                    let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                    close |= ui.input(|input| input.key_pressed(Key::Escape));
+                    let typed = adding.search.trim().to_owned();
+                    let query = typed.to_lowercase();
+                    let cards: Vec<&catalog::Card> = catalog::cards()
+                        .iter()
+                        .filter(|card| {
+                            [&card.name, &card.title]
+                                .iter()
+                                .any(|text| text.to_lowercase().contains(&query))
+                        })
+                        .collect();
+                    ui.add_space(2.0);
+                    for (index, card) in cards.iter().enumerate() {
+                        // Enter adds the first: it is lit.
+                        let first = index == 0 && !query.is_empty();
+                        let entry = egui::Button::new(&card.title)
+                            .right_text(RichText::new(format!("use: {}", card.name)).weak())
+                            .selected(first)
+                            .frame_when_inactive(first)
+                            .min_size(vec2(ui.available_width(), 0.0));
+                        let clicked = ui.add(entry).on_hover_text(&card.summary).clicked();
+                        if clicked || (enter && first) {
+                            chosen = Some(Added::ReadyMade(card.name.clone()));
+                        }
+                    }
+                    if cards.is_empty() {
+                        ui.colored_label(MUTED, "no ready-made node matches");
+                    }
+                    ui.separator();
+                    let valid = kodora_core::names::check_node_name(&typed);
+                    let label = if typed.is_empty() {
+                        "New Python node: type its name above".to_owned()
+                    } else {
+                        format!("New Python node `{typed}`")
+                    };
+                    let first = cards.is_empty() && valid.is_ok();
+                    let entry = egui::Button::new(label)
+                        .selected(first)
+                        .frame_when_inactive(first)
+                        .min_size(vec2(ui.available_width(), 0.0));
+                    let response = ui.add_enabled(valid.is_ok(), entry);
+                    let response = match &valid {
+                        Ok(()) => response.on_hover_text(format!(
+                            "creates nodes/{typed}.py and opens it in the Code tab"
+                        )),
+                        Err(err) if !typed.is_empty() => {
+                            response.on_disabled_hover_text(err.to_string())
+                        }
+                        Err(_) => response,
+                    };
+                    let enter_here = enter && cards.is_empty();
+                    if valid.is_ok() && (response.clicked() || enter_here) {
+                        chosen = Some(Added::Python(typed.clone()));
+                    }
+                    // Enter with nothing to add: the search goes on.
+                    if search.lost_focus() && enter && chosen.is_none() {
+                        search.request_focus();
+                    }
+                });
+            });
+        let place = adding.place;
+        if !first_frame && menu.response.clicked_elsewhere() {
+            close = true;
+        }
+        let mut opened = None;
+        match chosen {
+            Some(Added::ReadyMade(card)) => {
+                if let Some(name) = edit.add_ready_made(&card) {
+                    self.placed_new(name, place);
+                }
+                close = true;
+            }
+            Some(Added::Python(name)) => {
+                if let Some(file) = edit.add_python_node(&name) {
+                    self.placed_new(name, place);
+                    opened = Some(file);
+                }
+                close = true;
+            }
+            None => {}
+        }
+        if close {
+            self.adding = None;
+        }
+        opened
+    }
+
+    /// The node `name`, just added, goes to `place`, selected.
+    fn placed_new(&mut self, name: String, place: Pos2) {
+        self.places.insert(name.clone(), place);
+        self.selected = BTreeSet::from([name.clone()]);
+        self.active = Some(name);
+        self.selected_wire = None;
+        self.rearranged = true;
+    }
+
     /// The space, the wires and the nodes.
     fn canvas(
         &mut self,
@@ -456,6 +675,25 @@ impl GraphTab {
         let background = ui.allocate_rect(area, Sense::click_and_drag());
         let painter = ui.painter_at(area);
         self.camera.paint_grid(&painter, area);
+        // The keys are the graph's when no text is typed, and no window is
+        // open over it.
+        let typing = ui.ctx().egui_wants_keyboard_input() || self.library || self.adding.is_some();
+        let undo = self.asked_undo.take().or_else(|| {
+            if typing {
+                // Ctrl+Z belongs to the text being typed.
+                return None;
+            }
+            ui.input_mut(|input| {
+                if REDO.iter().any(|keys| input.consume_shortcut(keys)) {
+                    Some(true)
+                } else {
+                    input.consume_shortcut(&UNDO).then_some(false)
+                }
+            })
+        });
+        if let (Some(redo), Some(edit)) = (undo, edit.as_deref_mut()) {
+            self.undo(ui.ctx(), redo, system, live, edit);
+        }
         if system.nodes.is_empty() {
             let empty = match system.showing {
                 Showing::Running => "No node is running yet.",
@@ -476,7 +714,15 @@ impl GraphTab {
         let mut cards = self.cards(&infos, system, edit.as_deref());
         self.place_new(&infos, &cards);
         let mut wires = self.wires_of(&mut cards, system);
-        let typing = ui.ctx().egui_wants_keyboard_input();
+        // A wire selected that no longer is.
+        if let Some((output, input)) = &self.selected_wire
+            && !wires
+                .list
+                .iter()
+                .any(|wire| &wire.output == output && &wire.input == input)
+        {
+            self.selected_wire = None;
+        }
         let home = !typing && ui.input(|input| input.key_pressed(Key::Home));
         if !self.framed || home {
             self.frame_all(area, &cards, &wires);
@@ -484,6 +730,49 @@ impl GraphTab {
         self.camera.navigate(ui, area, &background);
         if !typing && ui.input(|input| input.key_pressed(Key::N)) {
             self.sidebar = !self.sidebar;
+        }
+        let can_change = edit.as_deref().is_some_and(|edit| edit.robot().is_some());
+        if !typing {
+            let pressed = |key: Key, modifiers: Modifiers| {
+                ui.input(|input| input.key_pressed(key) && input.modifiers == modifiers)
+            };
+            if pressed(Key::H, Modifiers::NONE) {
+                self.fold_selection();
+            }
+            if let Some(edit) = edit.as_deref_mut()
+                && can_change
+                && (pressed(Key::X, Modifiers::NONE) || pressed(Key::Delete, Modifiers::NONE))
+            {
+                self.remove_selection(system.nodes, edit);
+            }
+            let pointer = ui.input(|input| input.pointer.latest_pos());
+            if let Some(at) = pointer.filter(|at| area.contains(*at))
+                && can_change
+                && pressed(Key::A, Modifiers::SHIFT)
+            {
+                self.open_add_menu(area, at);
+            }
+        }
+
+        // How to use the graph, written under the wires and the nodes.
+        let mut hint = vec![
+            "wheel: zoom · drag the background: move · Home: see all · click: select (Shift: \
+             more) · H: fold · N: details",
+        ];
+        if can_change {
+            hint.push(
+                "Shift+A or right click: add · drag a pin to another: connect · drag a field: \
+                 change it · X: remove · Ctrl+Z: undo",
+            );
+        }
+        for (line, text) in hint.iter().rev().enumerate() {
+            painter.text(
+                area.left_bottom() + vec2(8.0, -8.0 - 16.0 * line as f32),
+                Align2::LEFT_BOTTOM,
+                *text,
+                egui::FontId::proportional(12.0),
+                MUTED,
+            );
         }
 
         // The wires, under the nodes, with their dots and names.
@@ -508,8 +797,12 @@ impl GraphTab {
         let mut animated = false;
         for (index, wire) in wires.list.iter().enumerate() {
             let rate = system.watch.map(|watch| watch.rate(&wire.output.topic));
-            let hovered = Some(index) == hovered_wire;
-            animated |= paint_wire(&painter, &camera, wire, rate, hovered, time);
+            let selected = self
+                .selected_wire
+                .as_ref()
+                .is_some_and(|(output, input)| &wire.output == output && &wire.input == input);
+            let lit = Some(index) == hovered_wire || selected;
+            animated |= paint_wire(&painter, &camera, wire, rate, lit, time);
         }
         if animated {
             ui.ctx().request_repaint_after(ANIMATE_EVERY);
@@ -536,22 +829,38 @@ impl GraphTab {
         }
         self.wires = wires.list;
 
+        let shift = ui.input(|input| input.modifiers.shift);
         if let Some(index) = hovered_wire {
             let wire = &self.wires[index];
             let topic = wire.output.topic.clone();
-            let response = background.clone().on_hover_text_at_pointer(&wire.hover);
+            let mut hover = wire.hover.clone();
+            if can_change {
+                hover.push_str("\nclick: select it, then X: remove it");
+            }
+            let response = background.clone().on_hover_text_at_pointer(hover);
             if response.double_clicked() && system.watch.is_some() {
                 action = Some(GraphAction::OpenTopic(topic));
+            } else if response.clicked() {
+                self.selected_wire = Some((wire.output.clone(), wire.input.clone()));
+                self.selected.clear();
             }
         } else if background.double_clicked() {
             self.framed = false;
         }
-        if background.clicked() && hovered_wire.is_none() {
+        if background.clicked() && hovered_wire.is_none() && !shift {
             self.active = None;
+            self.selected.clear();
+            self.selected_wire = None;
+        }
+        if background.secondary_clicked()
+            && can_change
+            && let Some(at) = background.interact_pointer_pos()
+        {
+            self.open_add_menu(area, at);
         }
 
         // The nodes, each above the ones before.
-        let can_wire = edit.as_deref().is_some_and(|edit| edit.robot().is_some());
+        let mut dragged = None;
         let mut drawn = BTreeMap::new();
         let mut sockets = BTreeMap::new();
         let mut fields = BTreeMap::new();
@@ -572,19 +881,20 @@ impl GraphTab {
             if pointer.is_some_and(|at| header.contains(at)) {
                 response.clone().on_hover_text(&card.hover);
             }
-            let mut moved = Vec2::ZERO;
             if response.dragged_by(PointerButton::Primary) {
-                moved = response.drag_delta() / camera.zoom;
+                dragged = Some((card.name.clone(), response.drag_delta() / camera.zoom));
             } else if response.dragged_by(PointerButton::Middle) {
                 self.camera.offset += response.drag_delta();
             }
-            if response.clicked() || response.drag_started_by(PointerButton::Primary) {
-                self.active = Some(card.name.clone());
+            if response.drag_started_by(PointerButton::Primary) {
+                self.pick(&card.name, shift, false);
+            } else if response.clicked() {
+                self.pick(&card.name, shift, true);
             }
             if response.double_clicked() {
                 self.sidebar = true;
             }
-            let selected = self.active.as_ref() == Some(&card.name);
+            let selected = self.selected.contains(&card.name);
             card.paint(&painter, spot, folded, selected);
 
             let fold = ui.interact(
@@ -592,12 +902,13 @@ impl GraphTab {
                 id.with("fold"),
                 Sense::click(),
             );
-            if fold.on_hover_text("fold or unfold").clicked() {
+            if fold.on_hover_text("fold or unfold (H)").clicked() {
                 if folded {
                     self.folded.remove(&card.name);
                 } else {
                     self.folded.insert(card.name.clone());
                 }
+                self.rearranged = true;
             }
             if !folded {
                 if let Some(opened) = port_labels(ui, card, spot, system.watch.is_some()) {
@@ -616,16 +927,27 @@ impl GraphTab {
                 for (index, port) in ports.iter().enumerate() {
                     let center = spot.point(card.socket(folded, output, index));
                     sockets.insert((card.name.clone(), output, port.topic.clone()), center);
-                    if can_wire {
+                    if can_change {
                         self.socket(ui, &card.name, port, output, center);
                     }
                 }
             }
-            if moved != Vec2::ZERO
-                && let Some(place) = self.places.get_mut(&card.name)
-            {
-                *place += moved;
+        }
+        // Dragging a node moves the nodes selected with it.
+        if let Some((name, moved)) = dragged
+            && moved != Vec2::ZERO
+        {
+            let moving: Vec<String> = if self.selected.contains(&name) {
+                self.selected.iter().cloned().collect()
+            } else {
+                vec![name]
+            };
+            for name in moving {
+                if let Some(place) = self.places.get_mut(&name) {
+                    *place += moved;
+                }
             }
+            self.rearranged = true;
         }
         self.cards = drawn;
         self.sockets = sockets;
@@ -636,20 +958,139 @@ impl GraphTab {
             None => self.wiring = None,
         }
 
-        let hint = if can_wire {
-            "wheel: zoom · drag the background: move · Home: see all · drag a pin to another: \
-             connect · drag a field: change it · N: details"
-        } else {
-            "wheel: zoom · drag the background: move · Home: see all · N: details"
-        };
-        painter.text(
-            area.left_bottom() + vec2(8.0, -8.0),
-            Align2::LEFT_BOTTOM,
-            hint,
-            egui::FontId::proportional(12.0),
-            MUTED,
-        );
         action
+    }
+
+    /// A click on the node `name` (`clicked`), or the start of its drag.
+    /// Shift adds it to the selection, or takes it out on a click.
+    fn pick(&mut self, name: &str, shift: bool, clicked: bool) {
+        self.selected_wire = None;
+        if shift && clicked && self.selected.contains(name) {
+            self.selected.remove(name);
+            if self.active.as_deref() == Some(name) {
+                self.active = self.selected.iter().next_back().cloned();
+            }
+            return;
+        }
+        if !shift && (clicked || !self.selected.contains(name)) {
+            self.selected.clear();
+        }
+        self.selected.insert(name.to_owned());
+        self.active = Some(name.to_owned());
+    }
+
+    /// Folds the nodes selected, or unfolds them when they all are (H).
+    fn fold_selection(&mut self) {
+        let fold = self.selected.iter().any(|name| !self.folded.contains(name));
+        for name in &self.selected {
+            if fold {
+                self.folded.insert(name.clone());
+            } else {
+                self.folded.remove(name);
+            }
+        }
+        self.rearranged |= !self.selected.is_empty();
+    }
+
+    /// Removes the wire selected, or else the nodes selected, from
+    /// robot.yaml (X), as one change to undo.
+    fn remove_selection(&mut self, nodes: &[NodeInfo], edit: &mut ProjectGraph) {
+        let Some(robot) = edit.robot().cloned() else {
+            return;
+        };
+        if let Some((output, input)) = self.selected_wire.take() {
+            match graph_edit::disconnect(&robot, nodes, &output, &input) {
+                Ok((change, done)) => edit.apply(&change, done),
+                Err(why) => edit.message = Some(Err(why)),
+            }
+            return;
+        }
+        let (removed, kept): (Vec<String>, Vec<String>) = self
+            .selected
+            .iter()
+            .cloned()
+            .partition(|name| edit.config(name).is_some());
+        let mark = edit.undo_mark();
+        for name in &removed {
+            let change = Change::RemoveNode { name: name.clone() };
+            edit.apply(&change, String::new());
+            if matches!(edit.message, Some(Err(_))) {
+                // Its error stays; the nodes removed before are one change.
+                edit.join_since(mark);
+                return;
+            }
+        }
+        edit.join_since(mark);
+        let mut said = Vec::new();
+        match removed.as_slice() {
+            [] => {}
+            [one] => said.push(format!("removed `{one}` (its file stays) · Ctrl+Z: undo")),
+            more => said.push(format!(
+                "removed {} (their files stay) · Ctrl+Z: undo",
+                graph_edit::names(more)
+            )),
+        }
+        for name in &kept {
+            said.push(if name == kodora_project::plan::SIMULATOR {
+                "the simulator stays: it is the `simulator:` part of robot.yaml".to_owned()
+            } else {
+                format!("`{name}` stays: robot.yaml does not run it")
+            });
+        }
+        if said.is_empty() {
+            return;
+        }
+        let text = said.join("; ");
+        edit.message = Some(if removed.is_empty() {
+            Err(text)
+        } else {
+            Ok(text)
+        });
+        for name in &removed {
+            self.selected.remove(name);
+            if self.active.as_ref() == Some(name) {
+                self.active = None;
+            }
+        }
+    }
+
+    /// Opens the Add menu at `at`, a point of `area` on the screen.
+    fn open_add_menu(&mut self, area: Rect, at: Pos2) {
+        // The mouse on the header of the new node.
+        let place = self.camera.to_graph(area, at) - vec2(node_card::WIDTH / 2.0, 13.0);
+        self.adding = Some(Adding {
+            at,
+            place,
+            search: String::new(),
+            focused: false,
+        });
+    }
+
+    /// Undoes (or redoes, `redo`) the last change of robot.yaml; the
+    /// running node gets the value of a parameter back.
+    fn undo(
+        &mut self,
+        ctx: &egui::Context,
+        redo: bool,
+        system: &System<'_>,
+        live: Option<&Arc<Node>>,
+        edit: &mut ProjectGraph,
+    ) {
+        let live = live.filter(|_| system.showing == Showing::Running);
+        let set = if redo {
+            edit.redo(live.is_some())
+        } else {
+            edit.undo(live.is_some())
+        };
+        // The values just set are no longer the ones to show.
+        self.pending.clear();
+        let (Some((node, param, value)), Some(running)) = (set, live) else {
+            return;
+        };
+        if let Some(info) = system.nodes.iter().find(|info| info.name == node) {
+            self.job = Some(panel::set_param(ctx, running, info, &param, value.clone()));
+            self.pending.insert((node, param), (value, Instant::now()));
+        }
     }
 
     /// The cards of `infos`, with the values being changed.
@@ -923,6 +1364,7 @@ impl GraphTab {
             .map(|about| format!("{}\n", about.about))
             .unwrap_or_default();
         let mut new = None;
+        let mut before = param.value.clone();
         let choices = about.map(|about| about.choices.as_slice()).unwrap_or(&[]);
         let hovered = response.hovered() || response.dragged();
         let look = match &param.value {
@@ -963,7 +1405,12 @@ impl GraphTab {
             Json::Number(number) => {
                 let value = number.as_f64().unwrap_or_default();
                 let range = Range::of(about, &param.value);
-                new = self.drag_number(ui, &response, info, &param.name, (value, &range), live);
+                if let Some((start, value)) =
+                    self.drag_number(ui, &response, info, &param.name, (value, &range), live)
+                {
+                    before = start;
+                    new = Some(value);
+                }
                 hover.push_str("drag: change it (Shift: finer) · click: type it");
                 let unit = about.and_then(|about| about.unit.as_deref());
                 let look = FieldLook {
@@ -1024,7 +1471,15 @@ impl GraphTab {
             });
         }
         if let Some(new) = new {
-            self.commit(ui.ctx(), info, &param.name, new, live, edit.as_deref_mut());
+            let values = (before, new);
+            self.commit(
+                ui.ctx(),
+                info,
+                &param.name,
+                values,
+                live,
+                edit.as_deref_mut(),
+            );
         }
         if reset && let Some(edit) = edit {
             self.reset(ui.ctx(), info, param, live, edit);
@@ -1032,8 +1487,8 @@ impl GraphTab {
     }
 
     /// Dragging a number field, which shows `value` in `range`. Returns
-    /// the value to keep when the drag ends; meanwhile, the running node
-    /// gets it a few times a second.
+    /// the values before and after when the drag ends; meanwhile, the
+    /// running node gets the value a few times a second.
     fn drag_number(
         &mut self,
         ui: &egui::Ui,
@@ -1042,7 +1497,7 @@ impl GraphTab {
         param: &str,
         (value, range): (f64, &Range),
         live: Option<&Arc<Node>>,
-    ) -> Option<Json> {
+    ) -> Option<(Json, Json)> {
         if response.drag_started_by(PointerButton::Primary) {
             // egui sees a drag once the pointer has moved a little: that
             // counts too. (This frame's move is added below.)
@@ -1067,7 +1522,11 @@ impl GraphTab {
             .filter(|drag| drag.node == info.name && drag.param == param)?;
         if response.drag_stopped() {
             let drag = self.dragging.take()?;
-            return (drag.now != drag.start).then(|| number_json(drag.now, &current));
+            let values = (
+                number_json(drag.start, &current),
+                number_json(drag.now, &current),
+            );
+            return (drag.now != drag.start).then_some(values);
         }
         if !response.dragged() {
             return None;
@@ -1136,17 +1595,18 @@ impl GraphTab {
             return;
         }
         let new = panel::parse_value(&typed, &param.value);
-        self.commit(ui.ctx(), info, &param.name, new, live, edit);
+        let values = (param.value.clone(), new);
+        self.commit(ui.ctx(), info, &param.name, values, live, edit);
     }
 
-    /// Keeps the value `new` of `param`: set in the running node (`live`)
-    /// and saved in robot.yaml.
+    /// Keeps the value `new` of `param`, which was `before`: set in the
+    /// running node (`live`) and saved in robot.yaml.
     fn commit(
         &mut self,
         ctx: &egui::Context,
         info: &NodeInfo,
         param: &str,
-        new: Json,
+        (before, new): (Json, Json),
         live: Option<&Arc<Node>>,
         edit: Option<&mut ProjectGraph>,
     ) {
@@ -1163,11 +1623,17 @@ impl GraphTab {
         let change = Change::SetParam {
             node: node.clone(),
             param: param.to_owned(),
-            value: new,
+            value: new.clone(),
         };
         if live.is_some() {
             let done = format!("{node}.{param} = {shown}, saved in robot.yaml");
-            edit.apply_live(&change, done);
+            let live = LiveParam {
+                node: node.clone(),
+                param: param.to_owned(),
+                before,
+                after: new,
+            };
+            edit.apply_live(&change, done, live);
         } else {
             let done = format!("{node}.{param} = {shown} in robot.yaml");
             edit.apply(&change, done);
@@ -1193,9 +1659,16 @@ impl GraphTab {
         match (live, default) {
             (Some(running), Some(default)) => {
                 let default = serde_json::to_value(default).unwrap_or(Json::Null);
-                self.job = Some(panel::set_param(ctx, running, info, &param.name, default));
+                let set = panel::set_param(ctx, running, info, &param.name, default.clone());
+                self.job = Some(set);
                 let done = format!("{node}.{} back to the value of its code", param.name);
-                edit.apply_live(&change, done);
+                let live = LiveParam {
+                    node: node.clone(),
+                    param: param.name.clone(),
+                    before: param.value.clone(),
+                    after: default,
+                };
+                edit.apply_live(&change, done, live);
             }
             _ => {
                 let done = format!(
@@ -1322,6 +1795,8 @@ impl GraphTab {
         let Some(robot) = edit.robot().cloned() else {
             return;
         };
+        // Taken off and dropped elsewhere: two changes, undone together.
+        let mark = edit.undo_mark();
         let result = match (&wiring, target) {
             (Wiring::FromOutput(output), Some(input)) => {
                 Some(graph_edit::connect(&robot, nodes, output, &input))
@@ -1346,6 +1821,7 @@ impl GraphTab {
             Some(Err(why)) => edit.message = Some(Err(why)),
             None => {}
         }
+        edit.join_since(mark);
     }
 }
 
@@ -1504,7 +1980,7 @@ fn paint_wire(
     camera: &Camera,
     wire: &DrawnWire,
     rate: Option<Rate>,
-    hovered: bool,
+    lit: bool,
     time: f64,
 ) -> bool {
     let mut color = wire.color;
@@ -1514,7 +1990,7 @@ fn paint_wire(
         // The robot runs, but nothing goes through: a pale wire.
         color = color.gamma_multiply(0.35);
     }
-    if hovered {
+    if lit {
         width += 1.5;
         color = color.lerp_to_gamma(Color32::WHITE, 0.3);
     }
@@ -1575,12 +2051,26 @@ mod tests {
         (tmp, edit)
     }
 
+    /// Reads robot.yaml again, as it is now.
+    fn reread(tmp: &tempfile::TempDir, edit: &mut ProjectGraph) {
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while edit.planned().is_none_or(|planned| planned.yaml != yaml) {
+            assert!(Instant::now() < deadline, "robot.yaml never read again");
+            edit.refresh(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// The Graph tab in a window without screen.
     struct Window {
         ctx: egui::Context,
         time: f64,
         tab: GraphTab,
         nodes: Vec<NodeInfo>,
+        /// The keys held: Shift, Ctrl…
+        modifiers: Modifiers,
     }
 
     impl Window {
@@ -1592,6 +2082,7 @@ mod tests {
                 time: 0.0,
                 tab: GraphTab::default(),
                 nodes,
+                modifiers: Modifiers::NONE,
             };
             window.frame(edit, Vec::new());
             window.frame(edit, Vec::new());
@@ -1601,6 +2092,8 @@ mod tests {
         /// One frame of the window, with these events.
         fn frame(&mut self, edit: &mut ProjectGraph, events: Vec<egui::Event>) {
             self.time += 0.05;
+            let mut events = events;
+            events.insert(0, egui::Event::ModifiersChanged(self.modifiers));
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
                 time: Some(self.time),
@@ -1631,6 +2124,33 @@ mod tests {
             }
         }
 
+        /// Presses `key` with `modifiers` held.
+        fn key(&mut self, edit: &mut ProjectGraph, key: Key, modifiers: Modifiers) {
+            self.modifiers = modifiers;
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            self.frame(edit, vec![event(true)]);
+            self.frame(edit, vec![event(false)]);
+            self.modifiers = Modifiers::NONE;
+            self.frame(edit, Vec::new());
+        }
+
+        /// Types `text`.
+        fn type_text(&mut self, edit: &mut ProjectGraph, text: &str) {
+            self.frame(edit, vec![egui::Event::Text(text.to_owned())]);
+        }
+
+        /// The middle of the header of the node `name`, on the screen.
+        fn header(&self, name: &str) -> Pos2 {
+            let card = self.tab.cards[name];
+            pos2(card.center().x, card.min.y + 13.0 * self.tab.camera.zoom)
+        }
+
         /// Drags with the left button from `from` to `to`.
         fn drag(&mut self, edit: &mut ProjectGraph, from: Pos2, to: Pos2) {
             self.frame(edit, vec![egui::Event::PointerMoved(from)]);
@@ -1649,6 +2169,13 @@ mod tests {
             self.frame(edit, vec![Self::button(at, true)]);
             self.frame(edit, vec![Self::button(at, false)]);
             self.frame(edit, Vec::new());
+        }
+
+        /// Clicks at `at` with Shift held.
+        fn shift_click(&mut self, edit: &mut ProjectGraph, at: Pos2) {
+            self.modifiers = Modifiers::SHIFT;
+            self.click(edit, at);
+            self.modifiers = Modifiers::NONE;
         }
     }
 
@@ -1754,5 +2281,205 @@ mod tests {
         );
         let field = ("safety".to_owned(), "stop_distance".to_owned());
         assert!(!window.tab.fields.contains_key(&field));
+    }
+
+    #[test]
+    fn x_removes_the_selected_node_and_ctrl_z_puts_it_back() {
+        let (tmp, mut edit) = project();
+        let original = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        let mut window = Window::new(&mut edit);
+        let safety = window.header("safety");
+        window.click(&mut edit, safety);
+        assert_eq!(window.tab.selected, BTreeSet::from(["safety".to_owned()]));
+        window.key(&mut edit, Key::X, Modifiers::NONE);
+
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert!(!yaml.contains("safety"), "{yaml}");
+        assert_eq!(
+            edit.message,
+            Some(Ok(
+                "removed `safety` (its file stays) · Ctrl+Z: undo".to_owned()
+            ))
+        );
+        assert!(window.tab.selected.is_empty());
+
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert_eq!(yaml, original);
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND.plus(Modifiers::SHIFT));
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert!(!yaml.contains("safety"), "redone: {yaml}");
+    }
+
+    #[test]
+    fn shift_click_selects_several_nodes_that_move_and_fold_together() {
+        let (_tmp, mut edit) = project();
+        let mut window = Window::new(&mut edit);
+        let (brain, safety) = (window.header("brain"), window.header("safety"));
+        window.click(&mut edit, brain);
+        window.shift_click(&mut edit, safety);
+        let both = BTreeSet::from(["brain".to_owned(), "safety".to_owned()]);
+        assert_eq!(window.tab.selected, both);
+        assert_eq!(window.tab.active.as_deref(), Some("safety"));
+
+        // Dragging one moves both.
+        let before = window.tab.places.clone();
+        window.drag(&mut edit, brain, brain + vec2(60.0, 30.0));
+        let zoom = window.tab.camera.zoom;
+        for name in ["brain", "safety"] {
+            let moved = window.tab.places[name] - before[name];
+            assert!(
+                (moved - vec2(60.0, 30.0) / zoom).length() < 0.5,
+                "{name}: {moved:?}"
+            );
+        }
+        assert_eq!(window.tab.selected, both);
+
+        // H folds them, then unfolds them.
+        window.key(&mut edit, Key::H, Modifiers::NONE);
+        assert_eq!(window.tab.folded, both);
+        window.key(&mut edit, Key::H, Modifiers::NONE);
+        assert!(window.tab.folded.is_empty());
+
+        // Shift+click on a node selected takes it out; a click in the
+        // background takes them all out.
+        let safety = window.header("safety");
+        window.shift_click(&mut edit, safety);
+        assert_eq!(window.tab.selected, BTreeSet::from(["brain".to_owned()]));
+        window.click(&mut edit, pos2(640.0, 760.0));
+        assert!(window.tab.selected.is_empty());
+        assert_eq!(window.tab.active, None);
+    }
+
+    #[test]
+    fn shift_a_adds_a_node_under_the_mouse() {
+        let (tmp, mut edit) = project();
+        let mut window = Window::new(&mut edit);
+        let at = pos2(640.0, 700.0);
+        window.frame(&mut edit, vec![egui::Event::PointerMoved(at)]);
+        window.key(&mut edit, Key::A, Modifiers::SHIFT);
+        assert!(window.tab.adding.is_some(), "the Add menu is open");
+        window.type_text(&mut edit, "safety");
+        window.key(&mut edit, Key::Enter, Modifiers::NONE);
+
+        assert!(window.tab.adding.is_none(), "the Add menu is closed");
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert!(
+            yaml.contains("safety_stop:\n    use: safety_stop"),
+            "{yaml}"
+        );
+        // Its header is under the mouse.
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let place = window.tab.places["safety_stop"];
+        let header = place + vec2(node_card::WIDTH / 2.0, 13.0);
+        let pointer = window.tab.camera.to_graph(area, at);
+        assert!(header.distance(pointer) < 40.0, "{header:?} {pointer:?}");
+        assert_eq!(window.tab.active.as_deref(), Some("safety_stop"));
+
+        // A right click in the background opens it too; a name that no
+        // ready-made node has makes a new Python node; Escape closes it.
+        window.frame(&mut edit, vec![egui::Event::PointerMoved(at)]);
+        let right = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(&mut edit, vec![right(true)]);
+        window.frame(&mut edit, vec![right(false)]);
+        window.frame(&mut edit, Vec::new());
+        assert!(window.tab.adding.is_some(), "the Add menu is open again");
+        window.key(&mut edit, Key::Escape, Modifiers::NONE);
+        assert!(window.tab.adding.is_none());
+        // A click elsewhere closes it too, and Enter without a search adds
+        // nothing.
+        window.key(&mut edit, Key::A, Modifiers::SHIFT);
+        window.key(&mut edit, Key::Enter, Modifiers::NONE);
+        assert!(window.tab.adding.is_some(), "nothing chosen");
+        window.click(&mut edit, pos2(100.0, 760.0));
+        assert!(window.tab.adding.is_none(), "closed by a click elsewhere");
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert_eq!(yaml.matches("use: avoid").count(), 1, "{yaml}");
+
+        window.key(&mut edit, Key::A, Modifiers::SHIFT);
+        window.type_text(&mut edit, "pilot");
+        window.key(&mut edit, Key::Enter, Modifiers::NONE);
+        assert!(tmp.path().join("nodes").join("pilot.py").is_file());
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert!(yaml.contains("pilot:\n    run: nodes/pilot.py"), "{yaml}");
+    }
+
+    #[test]
+    fn a_parameter_dragged_is_undone_with_ctrl_z() {
+        let (tmp, mut edit) = project();
+        let original = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        let mut window = Window::new(&mut edit);
+        let field = window.tab.fields[&("brain".to_owned(), "speed".to_owned())];
+        let from = field.center();
+        window.drag(&mut edit, from, from + vec2(field.width() / 10.0, 0.0));
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert!(yaml.contains("speed: 0.4"), "{yaml}");
+
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert_eq!(yaml, original);
+        assert_eq!(
+            edit.message,
+            Some(Ok("undone: setting brain.speed to 0.4".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_wire_clicked_is_selected_and_x_removes_it() {
+        let (tmp, mut edit) = project();
+        let mut window = Window::new(&mut edit);
+        let from = socket(&window.tab, "brain", true, "/cmd_vel");
+        let to = socket(&window.tab, "safety", false, "/cmd_vel/in");
+        window.drag(&mut edit, from, to);
+        reread(&tmp, &mut edit);
+        let wired = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+
+        let mut window = Window::new(&mut edit);
+        let wire = window.tab.wires[0].clone();
+        assert_eq!(wire.input, Port::new("safety", "/cmd_vel/in"));
+        // Just after the output: away from the nodes and the topic's name.
+        let on_it = part(&wire.path, 24.0, 25.0)[0];
+        window.click(&mut edit, on_it);
+        assert_eq!(
+            window.tab.selected_wire,
+            Some((wire.output.clone(), wire.input.clone()))
+        );
+        window.key(&mut edit, Key::Delete, Modifiers::NONE);
+        assert_eq!(
+            edit.message,
+            Some(Ok(
+                "`safety` now listens to /safety/cmd_vel/in, and no longer hears `brain`: \
+                 restart to apply"
+                    .to_owned()
+            ))
+        );
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert_eq!(yaml, wired);
+    }
+
+    #[test]
+    fn where_the_nodes_were_left_is_kept() {
+        let (tmp, mut edit) = project();
+        let mut window = Window::new(&mut edit);
+        let brain = window.header("brain");
+        window.drag(&mut edit, brain, brain + vec2(-80.0, 120.0));
+        let safety = window.tab.cards["safety"].min + vec2(14.0, 13.0) * window.tab.camera.zoom;
+        window.click(&mut edit, safety);
+        assert!(window.tab.folded.contains("safety"));
+        assert!(tmp.path().join(".kodora").join("graph.json").is_file());
+
+        // The project opened again: the nodes are where they were.
+        let again = Window::new(&mut edit);
+        for name in ["brain", "safety"] {
+            let (before, now) = (window.tab.places[name], again.tab.places[name]);
+            assert!(before.distance(now) < 1.0, "{name}: {before:?} → {now:?}");
+        }
+        assert_eq!(again.tab.folded, window.tab.folded);
     }
 }

@@ -53,10 +53,10 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      value_line.rs (a message in one line) +
                      layout.rs + panel.rs (side panel: services, code) +
                      graph_edit.rs (robot.yaml's graph, changed with the
-                     mouse), code_tab.rs + code_files.rs
-                     + highlight.rs (the editor: files, saving, editing
-                     keys, colors), topics_tab.rs + watch.rs (rates),
-                     logs_tab.rs
+                     mouse, undo, .kodora/graph.json), code_tab.rs +
+                     code_files.rs + highlight.rs (the editor: files,
+                     saving, editing keys, colors), topics_tab.rs +
+                     watch.rs (rates), logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
                      sim_node.rs (simulator thread of `kd run`), app.rs
                      (`kd app`), view.rs (`kd view`), live.rs (finding the
@@ -167,7 +167,14 @@ Key decisions:
   next start or restart; until then the graph shows robot.yaml ("changed"
   mode), with the rates of the topics that already run. A parameter
   changed while the robot runs is set in the node at once and saved in
-  robot.yaml, without asking to restart.
+  robot.yaml, without asking to restart. Blender's keys: Shift+A (or a
+  right click) opens the Add menu under the mouse, a click selects
+  (Shift+click: several, dragged together), X removes the nodes or the
+  wire selected, H folds. Every change of robot.yaml made from the graph
+  can be undone (Ctrl+Z, Ctrl+Shift+Z): a stack of robot.yaml's texts,
+  refused once the file changed elsewhere; undoing a live parameter sets
+  the old value in the node. Where the nodes are and which are folded is
+  kept in `.kodora/graph.json` once the user moves or folds one.
 - When `kd run` starts a node, the name of robot.yaml wins over the one in
   the code (`KODORA_NODE_NAME`): the same code can run as two nodes.
 - A project's environment uses the Python where Kodora is installed:

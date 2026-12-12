@@ -347,7 +347,8 @@ count: 7
 
 The same works in the window: in the Graph tab, drag the `exclamations`
 field of `shouter`, or click it, type a value and press Enter. The window
-also saves the value in `robot.yaml`.
+also saves the value in `robot.yaml`, and Ctrl+Z puts the old value back,
+in the node and in the file.
 
 Kodora checks the value and the name:
 

@@ -8,22 +8,30 @@
 //! written to `robot.yaml` ([`kodora_project::edit`]): it applies when the
 //! robot starts or restarts. A parameter changed while the robot runs
 //! applies at once, and is saved too ([`ProjectGraph::apply_live`]).
+//! Every change can be undone and redone ([`ProjectGraph::undo`]).
+//!
+//! Where the user put the nodes, and which are folded, is kept in
+//! `.kodora/graph.json` ([`Arrangement`]).
 //!
 //! A wire is a topic that a node publishes and another listens to: it
 //! renames a topic of one of them (`topics:` in robot.yaml). See
 //! [`connect`] and [`disconnect`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use eframe::egui::{Pos2, pos2};
 use kodora_core::graph::NodeInfo;
 use kodora_core::names::{check_node_name, normalize_topic};
+use kodora_project::Error;
 use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
 use kodora_project::edit::{self, Change, Source};
 use kodora_project::plan::{self, Plan};
+use serde_json::Value as Json;
 
 use crate::project::{FileState, Snapshot, file_state, snapshot};
 
@@ -32,6 +40,12 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// A message type the code computes (see [`kodora_project::plan`]).
 const UNKNOWN: &str = "?";
+
+/// How many changes can be undone.
+const UNDO_STEPS: usize = 100;
+
+/// Where the positions of the nodes are kept, in the project.
+const ARRANGEMENT: [&str; 2] = [".kodora", "graph.json"];
 
 /// `robot.yaml` and the graph it describes, as last read.
 pub struct Planned {
@@ -61,7 +75,38 @@ pub struct ProjectGraph {
     /// robot.yaml saved with values the running robot already has: how
     /// the file was before and after (see [`Self::apply_live`]).
     live_saves: Vec<(Option<FileState>, Option<FileState>)>,
+    /// The changes that can be undone, the last one at the end.
+    undo: Vec<Step>,
+    /// The changes undone, that can be made again.
+    redo: Vec<Step>,
 }
+
+/// A change made from the graph, to undo or redo it.
+#[derive(Debug, Clone)]
+struct Step {
+    /// robot.yaml before and after the change.
+    before: String,
+    after: String,
+    /// What the change does, as in "undone: adding the node `brain`".
+    what: String,
+    /// A file the change created, which undoing leaves.
+    file: Option<String>,
+    /// The parameter it set in the running robot.
+    live: Option<LiveParam>,
+}
+
+/// A parameter of the running robot changed with robot.yaml: undoing the
+/// change sets `before` in the node again, redoing it sets `after`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveParam {
+    pub node: String,
+    pub param: String,
+    pub before: Json,
+    pub after: Json,
+}
+
+/// A value to set in a running node: (node, parameter, value).
+pub type SetLive = (String, String, Json);
 
 impl ProjectGraph {
     /// Follows the project in `root` (`None`: a robot of the network, which
@@ -168,34 +213,179 @@ impl ProjectGraph {
         self.checked_at = None;
     }
 
+    /// The path of robot.yaml, if the graph can be changed.
+    fn robot_yaml(&self) -> Option<PathBuf> {
+        Some(self.root.as_ref()?.join(FILE_NAME))
+    }
+
     /// Makes `change` to robot.yaml; `done` says what it did.
     pub fn apply(&mut self, change: &Change, done: String) {
-        let Some(root) = &self.root else {
+        self.change(change, done, None, None);
+    }
+
+    /// Makes `change`, a value the running robot already has (`live`), to
+    /// robot.yaml: it does not count as a change to apply by restarting.
+    pub fn apply_live(&mut self, change: &Change, done: String, live: LiveParam) {
+        self.change(change, done, None, Some(live));
+    }
+
+    /// Makes `change` to robot.yaml, which can then be undone. `file`: a
+    /// file created with it.
+    fn change(
+        &mut self,
+        change: &Change,
+        done: String,
+        file: Option<String>,
+        live: Option<LiveParam>,
+    ) {
+        let Some(path) = self.robot_yaml() else {
             return;
         };
-        self.message = Some(
-            edit::apply_to_file(&root.join(FILE_NAME), change)
-                .map(|()| done)
-                .map_err(|err| err.to_string()),
-        );
+        let changed = std::fs::read_to_string(&path)
+            .map_err(|err| {
+                Error::new("KD0501", format!("cannot read {}: {err}", path.display())).to_string()
+            })
+            .and_then(|before| {
+                let after = edit::apply(&before, change).map_err(|err| err.to_string())?;
+                self.write(&path, &before, &after, live.is_some())?;
+                Ok((before, after))
+            });
+        match changed {
+            Ok((before, after)) => {
+                self.message = Some(Ok(done));
+                self.remember(Step {
+                    before,
+                    after,
+                    what: what(change),
+                    file,
+                    live,
+                });
+            }
+            Err(why) => self.message = Some(Err(why)),
+        }
         self.reread();
     }
 
-    /// Makes `change`, a value the running robot already has, to
-    /// robot.yaml: it does not count as a change to apply by restarting.
-    pub fn apply_live(&mut self, change: &Change, done: String) {
-        let Some(path) = self.root.as_ref().map(|root| root.join(FILE_NAME)) else {
+    /// Writes `after` to robot.yaml, which is now `before`. `live`: the
+    /// running robot already has what changes (see [`Self::apply_live`]).
+    fn write(&mut self, path: &Path, before: &str, after: &str, live: bool) -> Result<(), String> {
+        let before_state = file_state(path);
+        std::fs::write(path, after).map_err(|err| {
+            Error::new("KD0604", format!("cannot write {}: {err}", path.display())).to_string()
+        })?;
+        if live {
+            if self.running_yaml.as_deref() == Some(before) {
+                self.running_yaml = Some(after.to_owned());
+            }
+            self.live_saves.push((before_state, file_state(path)));
+        }
+        Ok(())
+    }
+
+    /// Keeps `step` to undo it; the changes undone can no longer be made
+    /// again.
+    fn remember(&mut self, step: Step) {
+        if step.before == step.after {
+            return;
+        }
+        self.undo.push(step);
+        if self.undo.len() > UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// How many changes can be undone: give it to [`Self::join_since`].
+    pub fn undo_mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Makes the changes since `mark` one: they are undone together.
+    pub fn join_since(&mut self, mark: usize) {
+        if self.undo.len() <= mark + 1 {
+            return;
+        }
+        let joined: Vec<Step> = self.undo.drain(mark..).collect();
+        let (Some(first), Some(last)) = (joined.first(), joined.last()) else {
             return;
         };
-        let before = std::fs::read_to_string(&path).ok();
-        let before_state = file_state(&path);
-        self.apply(change, done);
-        if matches!(self.message, Some(Ok(_))) {
-            if before.is_some() && before == self.running_yaml {
-                self.running_yaml = std::fs::read_to_string(&path).ok();
-            }
-            self.live_saves.push((before_state, file_state(&path)));
+        let whats: Vec<&str> = joined.iter().map(|step| step.what.as_str()).collect();
+        let step = Step {
+            before: first.before.clone(),
+            after: last.after.clone(),
+            what: whats.join(" and "),
+            file: joined.iter().find_map(|step| step.file.clone()),
+            live: None,
+        };
+        self.undo.push(step);
+    }
+
+    /// Whether a change can be undone, or redone.
+    pub fn can_undo(&self) -> (bool, bool) {
+        (!self.undo.is_empty(), !self.redo.is_empty())
+    }
+
+    /// Undoes the last change made from the graph (Ctrl+Z). `running`: the
+    /// robot runs. Returns the value to set in a running node, when the
+    /// change set a parameter there.
+    pub fn undo(&mut self, running: bool) -> Option<SetLive> {
+        self.travel(false, running)
+    }
+
+    /// Makes the last change undone again (Ctrl+Shift+Z).
+    pub fn redo(&mut self, running: bool) -> Option<SetLive> {
+        self.travel(true, running)
+    }
+
+    /// Undoes (or redoes, `forward`) a change, unless robot.yaml changed
+    /// elsewhere since: then no change can be undone any more.
+    fn travel(&mut self, forward: bool, running: bool) -> Option<SetLive> {
+        let path = self.robot_yaml()?;
+        let step = if forward {
+            self.redo.pop()?
+        } else {
+            self.undo.pop()?
+        };
+        let (from, to) = if forward {
+            (&step.before, &step.after)
+        } else {
+            (&step.after, &step.before)
+        };
+        let now = std::fs::read_to_string(&path).unwrap_or_default();
+        if now != *from {
+            self.undo.clear();
+            self.redo.clear();
+            self.message = Some(Err(format!(
+                "robot.yaml was changed outside the graph: `{}` and the changes before it \
+                 can no longer be undone here",
+                step.what
+            )));
+            return None;
         }
+        let live = step.live.clone().filter(|_| running);
+        if let Err(why) = self.write(&path, from, to, live.is_some()) {
+            self.message = Some(Err(why));
+            return None;
+        }
+        self.reread();
+        let mut done = format!(
+            "{}: {}",
+            if forward { "redone" } else { "undone" },
+            step.what
+        );
+        if let Some(file) = step.file.as_ref().filter(|_| !forward) {
+            done.push_str(&format!(" ({file} stays)"));
+        }
+        self.message = Some(Ok(done));
+        if forward {
+            self.undo.push(step);
+        } else {
+            self.redo.push(step);
+        }
+        live.map(|live| {
+            let value = if forward { live.after } else { live.before };
+            (live.node, live.param, value)
+        })
     }
 
     /// The saves of [`Self::apply_live`] since the last call.
@@ -203,18 +393,16 @@ impl ProjectGraph {
         std::mem::take(&mut self.live_saves)
     }
 
-    /// Adds the ready-made node `card` to robot.yaml.
-    pub fn add_ready_made(&mut self, card: &str) {
-        let Some(robot) = self.robot() else {
-            return;
-        };
-        let name = unique_name(robot, card);
+    /// Adds the ready-made node `card` to robot.yaml. Returns its name.
+    pub fn add_ready_made(&mut self, card: &str) -> Option<String> {
+        let name = unique_name(self.robot()?, card);
         let change = Change::AddNode {
             name: name.clone(),
             source: Source::Use(card.to_owned()),
             params: serde_json::Map::new(),
         };
         self.apply(&change, format!("added the node `{name}` (use: {card})"));
+        matches!(self.message, Some(Ok(_))).then_some(name)
     }
 
     /// Creates `nodes/<name>.py` and adds it to robot.yaml. Returns the
@@ -231,10 +419,8 @@ impl ProjectGraph {
                     source: Source::Run(file.clone()),
                     params: serde_json::Map::new(),
                 };
-                self.apply(
-                    &change,
-                    format!("created {file} and added the node `{name}`"),
-                );
+                let done = format!("created {file} and added the node `{name}`");
+                self.change(&change, done, Some(file.clone()), None);
                 matches!(self.message, Some(Ok(_))).then(|| root.join(file))
             }
             Err(err) => {
@@ -248,6 +434,8 @@ impl ProjectGraph {
     /// makes `node` run the copy. Returns the file, to open it.
     pub fn copy_into_project(&mut self, node: &str, card: &str) -> Option<PathBuf> {
         let root = self.root.clone()?;
+        let path = root.join(FILE_NAME);
+        let before = std::fs::read_to_string(&path).ok();
         let copied = kodora_project::catalog::copy_into_project(&root, card, &[node.to_owned()]);
         self.reread();
         match copied {
@@ -255,6 +443,15 @@ impl ProjectGraph {
                 self.message = Some(Ok(format!(
                     "copied `{card}` to {file}: `{node}` now runs it, change it as you like"
                 )));
+                if let (Some(before), Ok(after)) = (before, std::fs::read_to_string(&path)) {
+                    self.remember(Step {
+                        before,
+                        after,
+                        what: format!("copying `{card}` into the project"),
+                        file: Some(file.clone()),
+                        live: None,
+                    });
+                }
                 Some(root.join(file))
             }
             Err(err) => {
@@ -280,6 +477,88 @@ fn read(root: &Path, python: Option<&Path>) -> Planned {
         Err(_) => Plan::default(),
     };
     Planned { yaml, robot, plan }
+}
+
+/// What `change` does, to say it was undone or redone.
+pub fn what(change: &Change) -> String {
+    match change {
+        Change::AddNode { name, .. } => format!("adding the node `{name}`"),
+        Change::RemoveNode { name } => format!("removing the node `{name}`"),
+        Change::SetSource { node, .. } => format!("changing the code of `{node}`"),
+        Change::SetParam { node, param, value } => {
+            let value = serde_json::to_string(value).unwrap_or_default();
+            format!("setting {node}.{param} to {value}")
+        }
+        Change::RemoveParam { node, param } => {
+            format!("putting {node}.{param} back to the value of its code")
+        }
+        Change::SetTopic { node, topic, to } => {
+            format!("making `{node}` use /{to} for {topic}")
+        }
+        Change::RemoveTopic { node, topic } => format!("making `{node}` use {topic} again"),
+    }
+}
+
+/// Where the user put the nodes in the Graph tab, and which are folded:
+/// kept in the project's `.kodora/graph.json`, which git ignores.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Arrangement {
+    /// The top left corner of each node, in the graph.
+    pub places: BTreeMap<String, Pos2>,
+    pub folded: BTreeSet<String>,
+}
+
+impl Arrangement {
+    /// The arrangement of the project `root`: empty when it has none, or
+    /// when its file cannot be read.
+    pub fn load(root: &Path) -> Self {
+        let path = ARRANGEMENT
+            .iter()
+            .fold(root.to_path_buf(), |p, part| p.join(part));
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let json: Json = serde_json::from_str(&text).unwrap_or(Json::Null);
+        let places = json["places"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, at)| {
+                let x = at.get(0)?.as_f64()? as f32;
+                let y = at.get(1)?.as_f64()? as f32;
+                (x.is_finite() && y.is_finite()).then(|| (name.clone(), pos2(x, y)))
+            })
+            .collect();
+        let folded = json["folded"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| Some(name.as_str()?.to_owned()))
+            .collect();
+        Self { places, folded }
+    }
+
+    /// Writes the arrangement in the project `root`.
+    pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        let places: serde_json::Map<String, Json> = self
+            .places
+            .iter()
+            .map(|(name, at)| {
+                // Whole points: the file stays short and readable.
+                let at = [at.x.round(), at.y.round()];
+                (name.clone(), Json::from(at.to_vec()))
+            })
+            .collect();
+        let json = serde_json::json!({ "places": places, "folded": self.folded });
+        let text = serde_json::to_string_pretty(&json).map_err(std::io::Error::other)?;
+        let path = ARRANGEMENT
+            .iter()
+            .fold(root.to_path_buf(), |p, part| p.join(part));
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(path, text + "\n")
+    }
 }
 
 /// One end of a wire: a topic that a node publishes (an output, on the
@@ -497,7 +776,7 @@ fn users(nodes: &[NodeInfo], topic: &str, output: bool, except: &[&str]) -> Vec<
 }
 
 /// `` `a` ``, `` `a` and `b` ``, `` `a`, `b` and `c` ``.
-fn names(nodes: &[String]) -> String {
+pub fn names(nodes: &[String]) -> String {
     let quoted: Vec<String> = nodes.iter().map(|node| format!("`{node}`")).collect();
     match quoted.as_slice() {
         [] => String::new(),
@@ -942,6 +1221,192 @@ mod tests {
         assert!(err("my-node").contains("my-node"));
     }
 
+    /// A [`ProjectGraph`] of the rover, and robot.yaml as it is.
+    fn rover_graph() -> (tempfile::TempDir, ProjectGraph, String) {
+        let (tmp, _robot, _nodes) = rover();
+        let mut graph = ProjectGraph::default();
+        graph.set_project(Some(tmp.path().to_path_buf()), None);
+        let yaml = std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        (tmp, graph, yaml)
+    }
+
+    fn speed(value: f64) -> Change {
+        Change::SetParam {
+            node: "avoid".into(),
+            param: "speed".into(),
+            value: Json::from(value),
+        }
+    }
+
+    #[test]
+    fn changes_are_undone_and_redone() {
+        let (tmp, mut graph, original) = rover_graph();
+        let read = || std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap();
+        assert_eq!(graph.can_undo(), (false, false));
+        assert_eq!(graph.undo(false), None, "nothing to undo");
+
+        graph.apply(&speed(0.4), "avoid.speed = 0.4".into());
+        let changed = read();
+        assert!(changed.contains("speed: 0.4"), "{changed}");
+        assert_eq!(graph.can_undo(), (true, false));
+
+        assert_eq!(graph.undo(false), None);
+        assert_eq!(read(), original);
+        assert_eq!(
+            graph.message,
+            Some(Ok("undone: setting avoid.speed to 0.4".into()))
+        );
+        assert_eq!(graph.can_undo(), (false, true));
+
+        graph.redo(false);
+        assert_eq!(read(), changed);
+        assert_eq!(
+            graph.message,
+            Some(Ok("redone: setting avoid.speed to 0.4".into()))
+        );
+
+        // A new change: what was undone can no longer be made again.
+        graph.undo(false);
+        graph.apply(&speed(0.2), "avoid.speed = 0.2".into());
+        assert_eq!(graph.can_undo(), (true, false));
+
+        // A change that fails is not kept.
+        let missing = Change::RemoveNode {
+            name: "nobody".into(),
+        };
+        graph.apply(&missing, String::new());
+        assert!(matches!(graph.message, Some(Err(_))));
+        graph.undo(false);
+        assert_eq!(read(), original);
+    }
+
+    #[test]
+    fn undo_is_refused_once_robot_yaml_changed_elsewhere() {
+        let (tmp, mut graph, _original) = rover_graph();
+        graph.apply(&speed(0.4), String::new());
+        let path = tmp.path().join(FILE_NAME);
+        let elsewhere = std::fs::read_to_string(&path).unwrap() + "# a comment\n";
+        std::fs::write(&path, &elsewhere).unwrap();
+        assert_eq!(graph.undo(false), None);
+        assert_eq!(
+            graph.message,
+            Some(Err(
+                "robot.yaml was changed outside the graph: `setting avoid.speed to 0.4` \
+                      and the changes before it can no longer be undone here"
+                    .into()
+            ))
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), elsewhere);
+        assert_eq!(graph.can_undo(), (false, false));
+    }
+
+    #[test]
+    fn changes_joined_are_undone_together() {
+        let (tmp, mut graph, original) = rover_graph();
+        let mark = graph.undo_mark();
+        graph.apply(&speed(0.4), String::new());
+        graph.apply(&rename("avoid", "scan", "lidar"), String::new());
+        graph.join_since(mark);
+        graph.undo(false);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap(),
+            original
+        );
+        assert_eq!(
+            graph.message,
+            Some(Ok(
+                "undone: setting avoid.speed to 0.4 and making `avoid` use /lidar \
+                     for scan"
+                    .into()
+            ))
+        );
+    }
+
+    #[test]
+    fn undoing_a_parameter_of_the_running_robot_gives_its_value_back() {
+        let (_tmp, mut graph, _original) = rover_graph();
+        graph.robot_started();
+        let live = LiveParam {
+            node: "avoid".into(),
+            param: "speed".into(),
+            before: Json::from(0.3),
+            after: Json::from(0.4),
+        };
+        graph.apply_live(&speed(0.4), String::new(), live);
+        assert_eq!(graph.take_live_saves().len(), 1);
+
+        // The robot still runs: the node gets its value back, and robot.yaml
+        // is saved as the robot already is.
+        let back = Some(("avoid".into(), "speed".into(), Json::from(0.3)));
+        assert_eq!(graph.undo(true), back);
+        assert_eq!(graph.take_live_saves().len(), 1);
+        let again = Some(("avoid".into(), "speed".into(), Json::from(0.4)));
+        assert_eq!(graph.redo(true), again);
+
+        // Stopped: robot.yaml only.
+        assert_eq!(graph.undo(false), None);
+        assert!(graph.take_live_saves().len() == 1, "the redo, not the undo");
+    }
+
+    #[test]
+    fn a_new_python_node_undone_leaves_its_file() {
+        let (tmp, mut graph, original) = rover_graph();
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while graph.robot().is_none() {
+            assert!(Instant::now() < deadline, "robot.yaml never read");
+            graph.refresh(&ctx);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let file = graph.add_python_node("brain").unwrap();
+        graph.undo(false);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(FILE_NAME)).unwrap(),
+            original
+        );
+        assert!(file.is_file());
+        assert_eq!(
+            graph.message,
+            Some(Ok(
+                "undone: adding the node `brain` (nodes/brain.py stays)".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_arrangement_is_kept_in_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(Arrangement::load(tmp.path()), Arrangement::default());
+        let arrangement = Arrangement {
+            places: BTreeMap::from([
+                ("avoid".to_owned(), pos2(10.0, -20.0)),
+                ("sim".to_owned(), pos2(300.4, 40.6)),
+            ]),
+            folded: BTreeSet::from(["sim".to_owned()]),
+        };
+        arrangement.save(tmp.path()).unwrap();
+        let file = tmp.path().join(".kodora").join("graph.json");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"folded\""), "{text}");
+        let read = Arrangement::load(tmp.path());
+        assert_eq!(read.folded, arrangement.folded);
+        assert_eq!(read.places["avoid"], pos2(10.0, -20.0));
+        assert_eq!(read.places["sim"], pos2(300.0, 41.0), "whole points");
+
+        // A file that cannot be read: no arrangement, the graph places the
+        // nodes itself.
+        std::fs::write(&file, "{ not json").unwrap();
+        assert_eq!(Arrangement::load(tmp.path()), Arrangement::default());
+        std::fs::write(
+            &file,
+            r#"{"places": {"a": [1], "b": [1, 2]}, "folded": [3]}"#,
+        )
+        .unwrap();
+        let read = Arrangement::load(tmp.path());
+        assert_eq!(read.places.len(), 1);
+        assert!(read.folded.is_empty());
+    }
+
     #[test]
     fn the_graph_follows_robot_yaml() {
         let (tmp, _robot, _nodes) = rover();
@@ -966,7 +1431,10 @@ mod tests {
         graph.robot_started();
         assert!(!graph.changed_since_start());
 
-        graph.add_ready_made("safety_stop");
+        assert_eq!(
+            graph.add_ready_made("safety_stop"),
+            Some("safety_stop".into())
+        );
         assert_eq!(
             graph.message,
             Some(Ok(

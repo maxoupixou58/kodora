@@ -137,8 +137,10 @@ it.
   `robot.yaml`) and inputs (left), with each topic's rate and latest value;
   a wire is a topic, drawn as in a control block diagram: at right angles,
   around the nodes, feedback loops below them with the topic's name. Then
-  Blender's tools: the Add menu (Shift+A), delete (X), fold (H), box
-  select, the knife, undo (Ctrl+Z), positions kept per project.
+  Blender's tools: the Add menu (Shift+A or a right click, with a search),
+  select several nodes (Shift+click) and move them together, delete a node
+  or a wire (X), fold (H), undo and redo (Ctrl+Z, Ctrl+Shift+Z), positions
+  kept per project (`.kodora/graph.json`).
 
 Moved out: the world editor to v0.5, where it is built in 3D with the robot
 builder; ROS 2 to v0.6; block programming (Blockly) to "Later".
@@ -303,6 +305,9 @@ robot made of the same parts.
   from v0.5; the node editor itself is in v0.4). The blocks live in the same
   node editor as the graph: a node written in blocks opens (Tab) to
   show its blocks, with the same zoom, wires and fields.
+- More of Blender's node editor tools in the graph: box select
+  (Shift+drag), the knife that cuts wires (Ctrl+right drag), frames that
+  group nodes.
 - More robots in the builder: mecanum and omni wheels, arms.
 - Electrical problems visible in the simulation (a battery that runs down, a
   board that resets), beyond the v0.5 warnings.

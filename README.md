@@ -281,6 +281,9 @@ running system, in tabs, even without a simulator:
   block diagram, so feedback loops stay readable. Drag a node's parameter
   to change it while the robot runs; select a node and press N to call its
   services (such as `/sim/reset`, which puts the robot back at its start).
+  In a project, the keys of Blender's node editor change the robot:
+  Shift+A adds a node under the mouse, dragging a pin to another wires
+  them, X removes what is selected, H folds it, and Ctrl+Z undoes.
 - **Topics**: the type and rate of each topic; click one to see its latest
   message, updated live.
 - **Logs**: the output of every node, filtered by node, by text, or to show
