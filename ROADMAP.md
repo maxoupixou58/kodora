@@ -102,9 +102,8 @@ explicit message, and the debug window shows the whole running system.
 
 ## v0.4 — "Kodora without a terminal" (the interface)
 
-**Status: in progress**: the foundations and the app (home screen, project
-window, Start/Stop/Restart) are built; the installer, the Code tab, the
-ready-made nodes with the editable graph, and the docs remain.
+**Status: done** (tested on a Windows PC, installed with the installer that
+the CI builds), not released yet: no tag, nothing on PyPI.
 
 Today a student types commands and edits `robot.yaml`, worlds and Python
 files in a separate editor. v0.4 removes the terminal from that path.
@@ -129,7 +128,8 @@ it.
 - Editable graph: add a ready-made node or a new Python node, delete one,
   wire an output to an input (written as a `topics:` rename in
   `robot.yaml`), save parameters to `robot.yaml`. The graph is shown while the
-  robot is stopped (`kd scan` reads a Python node's topics).
+  robot is stopped: Python's `ast` reads a node's topics, parameters and
+  services without running it.
 - The graph as a node editor, used like Blender's, with a look of its own:
   a 2D space that zooms and moves with the mouse or a touchpad; nodes are
   cards that unfold to show their outputs (right), parameters (fields

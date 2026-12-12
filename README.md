@@ -5,10 +5,10 @@ obstacles in a few minutes, on Windows and Linux. Create, run and debug your
 robot in the Kodora app; write its nodes in Python. No ROS install, no build
 step, no workspace to source.
 
-> **Status: pre-alpha (v0.4 in progress).** The Windows installer, the app,
-> Python nodes, publish/subscribe, the 2D simulator and the debugging tools
-> work. Coming in v0.4: a code editor in the app and ready-made nodes. Then
-> v0.5: build your robot from real parts in a 3D view. See the
+> **Status: pre-alpha.** What v0.4 planned works: the Windows installer,
+> the app with its code editor and its node editor, Python nodes,
+> ready-made nodes, the 2D simulator and the debugging tools. Next, v0.5:
+> build your robot from real parts in a 3D view. See the
 > [roadmap](ROADMAP.md) and the [vision](VISION.md).
 
 ## Install
@@ -119,9 +119,28 @@ Click **↻ Restart**: the robot starts again with your change, faster
   edit its files with another editor, such as [VS Code](https://code.visualstudio.com/).
   The Code tab reads them again, and asks first if it has unsaved changes.
 
+### Add a ready-made node
+
+Kodora comes with ready-made nodes: avoid obstacles, follow a wall, go to a
+point, patrol, wander, and a safety stop that stops the robot before it
+hits something. In the **Graph** tab:
+
+1. Press **Shift+A** (or right-click the background): the Add menu opens
+   under the mouse. Type `safety` and press Enter: `safety_stop` appears.
+2. Draw a wire from the `/cmd_vel` output of `avoid` (on the right of its
+   card) to the `/cmd_vel/in` input of `safety_stop`: `avoid` now sends its
+   commands through `safety_stop`.
+3. Click **↻ Restart**.
+
+![The Graph tab: the cards of the simulator, avoid and safety_stop, wired by their topics, with each topic's rate and latest value, and the parameters of the nodes as fields](docs/images/tutorial-safety.png)
+
+Drag a parameter's field to change it while the robot runs: the node takes
+the new value at once, and it is saved in `robot.yaml`. Ctrl+Z undoes any
+change made in the graph.
+
 Then follow the **[tutorial](docs/tutorial.md)**, step by step: your own
 nodes, parameters and services, what to do when nodes do not talk to each
-other, the simulated robot, and several computers.
+other, the simulated robot and its ready-made nodes, and several computers.
 
 ### Prefer the terminal?
 
@@ -162,6 +181,11 @@ nodes:
       speed: 0.3            # m/s
       safe_distance: 0.5    # m
 ```
+
+A node runs your script (`run: nodes/avoid.py`) or a ready-made node
+(`use: wall_follower`; `kd catalog` lists them). `topics:` renames a topic
+of a node without touching its code (`cmd_vel: cmd_vel/in`): that is what a
+wire drawn in the Graph tab writes.
 
 The example node reads the lidar and drives the robot:
 
@@ -372,6 +396,7 @@ block discovery), use the address that `kd run --network` prints:
 | `kd topic list \| echo \| hz \| pub` | See, measure and send the messages of a topic |
 | `kd service list \| call` | See and call the services |
 | `kd param list \| get \| set` | See and change the parameters while the robot runs |
+| `kd catalog [<node>]` | The ready-made nodes, used in `robot.yaml` with `use:`; `--copy` puts one's code into the project |
 | `kd view` | Open the window of a running robot |
 | `kd robots` | The robots of the local network (started with `--network`) |
 

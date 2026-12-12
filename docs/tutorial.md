@@ -4,12 +4,13 @@ This tutorial goes from an empty folder to a simulated robot that you
 understand, change and debug. It takes about an hour. You will:
 
 1. create a project and run it, in the Kodora app;
-2. look inside the running robot, from the app and from a terminal;
+2. look inside the running robot;
 3. write your own node;
 4. give it parameters that change while the robot runs;
 5. give it services;
 6. find out why nodes do not talk to each other;
-7. drive a simulated mobile robot and make it smarter;
+7. drive a simulated mobile robot, add a ready-made node to it, and make it
+   smarter;
 8. look at a robot from another computer.
 
 Every output below comes from a real run. Ports, counts, positions and
@@ -17,16 +18,15 @@ addresses will differ on your computer.
 
 ## Before you start
 
-You need:
+You only need **Kodora installed**: see [Install](../README.md#install).
+Everything happens in the Kodora app, which has its own code editor.
 
-- **Kodora installed**: see [Install](../README.md#install).
-- **A text editor** for the Python files, for example
-  [VS Code](https://code.visualstudio.com/).
-- **A terminal**, for the parts *From a terminal*: the commands show what
-  the app shows, and more. Open it in the project folder: in the File
-  Explorer, open the folder, right-click an empty area, then **Open in
-  Terminal** (on Windows 10: Shift + right-click, **Open PowerShell window
-  here**). The commands are the same in PowerShell and in a Linux terminal.
+A **terminal** is optional: the parts *From a terminal* show the commands
+that do the same as the app, and more. To follow them, open a terminal in
+the project folder: in the File Explorer, open the folder, right-click an
+empty area, then **Open in Terminal** (on Windows 10: Shift + right-click,
+**Open PowerShell window here**). The commands are the same in PowerShell
+and in a Linux terminal.
 
 ## 1. Your first project
 
@@ -48,8 +48,8 @@ node that printed it.
 
 To stop, click **■ Stop**: every node stops. Closing the app does too.
 
-In a terminal, the same is `kd new my_robot`, `cd my_robot`, then `kd run`.
-It prints the same lines, and opens the same window:
+From a terminal, the same is `kd new my_robot`, `cd my_robot`, then
+`kd run`. It prints the same lines, and opens the same window:
 
 ```text
 kodora 0.0.1 · robot `my_robot` · 2 node(s) · router 127.0.0.1:43241
@@ -73,8 +73,10 @@ Stopping…
 
 ### What is in the project
 
-The project is a folder, in `Documents\Kodora`. Open it in your text editor
-(in VS Code: **File → Open Folder…**):
+The project is a folder, in `Documents\Kodora`. Its files are in the
+**Code** tab: click one to open it, change it, and press Ctrl+S to save it
+(saving checks the syntax). You may also open the folder in another editor,
+such as VS Code: the app sees the changes.
 
 ```text
 my_robot/
@@ -184,7 +186,8 @@ the topic's name.
 - **Graph**: the mouse wheel zooms, dragging the background moves the view,
   Home shows everything. Drag a node to move it; ▾ folds it. Drag a
   parameter's field to change it, or click it to type a value. Click a
-  topic's name to see its messages; press N for the node's services.
+  topic's name to see its messages; press N for the node's services. The
+  [cheat sheet](#9-cheat-sheet) lists the keys.
 - **Topics**: every topic with its type, rate, publishers and subscribers.
   Click one to see its latest message, updated live.
 - **Logs**: the output of every node. Filter by node, by text, or tick
@@ -243,7 +246,16 @@ error[KD0709]: no robot is running in C:\Users\you\my_robot
 Let's add a node `shouter`: it listens to `chatter` and repeats each message
 on the topic `shout`, in capitals.
 
-Create `nodes/shouter.py`:
+In the **Graph** tab, put the mouse where the node should go and press
+**Shift+A** (or right-click the background, or click **+ Node**): the Add
+menu opens. Type `shouter`. No ready-made node has that name, so the menu
+offers a **New Python node**:
+
+![The Add menu of the Graph tab: the search "shouter" and the entry New Python node `shouter`](images/tutorial-add.png)
+
+Press Enter. Kodora creates `nodes/shouter.py`, adds the node to
+`robot.yaml`, and opens the new file in the Code tab. It holds a small node
+that prints a line every second. Replace its code with:
 
 ```python
 """Listens to `chatter` and repeats it on `shout`, in capitals."""
@@ -264,18 +276,18 @@ def on_chatter(message: Chatter) -> None:
 node.spin()
 ```
 
-Add it at the end of `robot.yaml`:
+Press Ctrl+S to save it. `robot.yaml` now ends with the new node (without
+the app, create the file in any editor and add these lines yourself):
 
 ```yaml
   shouter:
     run: nodes/shouter.py
 ```
 
-Save the files. The robot reads `robot.yaml` and the nodes when it starts:
-the app says *Files changed since the robot started*. Click **↻ Restart**
-(in a terminal, Ctrl+C then `kd run` again). The Graph tab now shows
-`shouter`, wired to `talker` by `/chatter`, and publishing `/shout`. In
-the terminal:
+The robot reads `robot.yaml` and the nodes when it starts: the app says
+*Files changed since the robot started*. Click **↻ Restart** (in a
+terminal, Ctrl+C then `kd run` again). The Graph tab now shows `shouter`,
+wired to `talker` by `/chatter`, and publishing `/shout`. From a terminal:
 
 ```console
 > kd node list
@@ -319,8 +331,8 @@ def on_chatter(message: Chatter) -> None:
     pub.publish(Chatter(text=text, count=message.count))
 ```
 
-`node.param(name, default)` declares the parameter; the value in
-`robot.yaml` wins over the default:
+`node.param(name, default)` declares the parameter; a value in `robot.yaml`
+wins over the default. Give it one, in the Code tab:
 
 ```yaml
   shouter:
@@ -329,7 +341,14 @@ def on_chatter(message: Chatter) -> None:
       exclamations: 2
 ```
 
-Click **↻ Restart**, then change the parameter from the terminal:
+Save, then click **↻ Restart**. In the Graph tab, the card of `shouter` now
+has a field `exclamations`, set to 2. Drag it to the right to raise it, or
+click it, type `5` and press Enter: the node uses the new value at once,
+and the window saves it in `robot.yaml`. Ctrl+Z puts the old value back, in
+the node and in the file. A value that does not fit (`0.5`, or `many`) is
+refused with the error shown below, and nothing is saved.
+
+From a terminal, `kd param set` changes the parameter in the running node:
 
 ```console
 > kd topic echo shout --once
@@ -345,12 +364,9 @@ text: "HELLO!!!!!"
 count: 7
 ```
 
-The same works in the window: in the Graph tab, drag the `exclamations`
-field of `shouter`, or click it, type a value and press Enter. The window
-also saves the value in `robot.yaml`, and Ctrl+Z puts the old value back,
-in the node and in the file.
-
-Kodora checks the value and the name:
+Unlike the window, `kd param set` does not modify `robot.yaml`: at the next
+start, the node takes the value of `robot.yaml` again. Kodora checks the
+value and the name:
 
 ```console
 > kd param set shouter.exclamations 0.5
@@ -378,9 +394,6 @@ def exclamations_changed(value: int) -> None:
 [shouter ] parameter `exclamations` changed to 5
 [shouter ] now shouting with 5 exclamation mark(s)
 ```
-
-A change made while the robot runs is not saved: write the value you keep in
-`robot.yaml`.
 
 ## 5. Services
 
@@ -451,8 +464,9 @@ text: "HI!"
 count: 0
 ```
 
-From another node, use `node.call`. For example, `nodes/asker.py` (add it to
-`robot.yaml` like `shouter`):
+From another node, use `node.call`. For example, a node `asker` (add it like
+`shouter`: Shift+A in the Graph tab, `asker`, Enter), whose
+`nodes/asker.py` is:
 
 ```python
 from messages import Chatter
@@ -636,7 +650,8 @@ name it `rover`, click **Create the project**, then **▶ Start** (in a
 terminal: `kd new rover --template mobile-robot`, `cd rover`, `kd run`).
 
 The app shows the **Robot** tab: a robot with a lidar (the rays) drives in a
-room and turns away from obstacles.
+room and turns away from obstacles. The node `avoid` (`nodes/avoid.py`)
+drives it.
 
 - The arrow keys (or WASD, ZQSD) drive the robot: the keyboard takes over
   from the nodes while a key is pressed.
@@ -652,7 +667,7 @@ The simulator is a node, `sim`, that talks through topics like any other:
 | `odom`     | `Odometry`  | where the wheels say the robot is (it drifts, as on a real robot)  |
 | `sim/pose` | `Pose`      | where the robot really is (only in the simulator)                  |
 
-In a terminal, in the `rover` folder:
+From a terminal, in the `rover` folder:
 
 ```console
 > kd node list
@@ -691,10 +706,89 @@ orientation:
 
 (`orientation.z` is the heading, the *yaw*, in radians.)
 
+### Add a ready-made node
+
+Kodora comes with ready-made nodes: avoid obstacles, follow a wall, go to a
+point, patrol, wander, and a safety stop. The safety stop lets the speed
+commands through, but stops the robot when an obstacle is too close where
+it drives. Let's put it between `avoid` and the robot.
+
+In the **Graph** tab, press **Shift+A**, type `safety` and press Enter.
+`safety_stop` appears, with a warning: nobody publishes `/cmd_vel/in`,
+which it listens to. Draw a wire from the `/cmd_vel` output of `avoid` (on
+the right of its card) to the `/cmd_vel/in` input of `safety_stop`. A wire
+is a topic, so Kodora renames one: as `safety_stop` publishes `/cmd_vel`
+itself, `avoid` moves to `/cmd_vel/in`, and the app says so:
+
+```text
+✔ `avoid` now publishes on /cmd_vel/in (instead of /cmd_vel), and no longer reaches `sim`: restart to apply
+```
+
+`robot.yaml` now has:
+
+```yaml
+nodes:
+  avoid:
+    run: nodes/avoid.py
+    params:
+      speed: 0.3            # m/s
+      safe_distance: 0.5    # m
+    topics:
+      cmd_vel: cmd_vel/in
+  safety_stop:
+    use: safety_stop
+```
+
+`use: safety_stop` runs the ready-made node, and `topics:` renames a topic
+of a node without touching its code. Click **↻ Restart**.
+
+`avoid` turns away at 0.5 m, before the safety stop has to act. To see it
+act, click the `safe_distance` field of `avoid`, type `0.2` and press
+Enter: `avoid` now drives too close, and `safety_stop` stops it.
+
+![The Graph tab of the rover: avoid publishes on /cmd_vel/in, safety_stop listens to it and to /scan, and publishes /cmd_vel for the simulator](images/tutorial-safety.png)
+
+```text
+[avoid      ] parameter `safe_distance` changed to 0.2
+[safety_stop] stopped: obstacle at 0.34 m
+```
+
+The robot may still turn on the spot, which lets `avoid` get it away.
+Press Ctrl+Z to put `safe_distance` back to 0.5.
+
+To read or change the code of a ready-made node, select it and press N:
+**Copy into my project** writes its code into `nodes/` and makes the node
+run it (`run:` instead of `use:`). From a terminal, `kd catalog` lists the
+ready-made nodes, and `kd catalog NODE` tells more about one:
+
+```console
+> kd catalog safety_stop
+Safety stop (use: safety_stop)
+Lets speed commands through, but stops the robot when an obstacle is too close where it drives. Put it between a node and the robot.
+
+LISTENS TO  TYPE
+cmd_vel/in  Twist      the speed commands to check
+scan        LaserScan  the lidar
+
+PUBLISHES  TYPE
+cmd_vel    Twist  the speed commands, stopped near obstacles
+
+PARAMETER      DEFAULT  RANGE
+stop_distance  0.35 m   0.1 to 2  stops when an obstacle is closer
+
+Add it to robot.yaml:
+
+  nodes:
+    safety_stop:
+      use: safety_stop
+
+To change its code, copy it into your project: kd catalog safety_stop --copy
+```
+
 ### Make it smarter
 
-`nodes/avoid.py` always turns left when something is in front. Make it turn
-toward the side with more room:
+`nodes/avoid.py` always turns left when something is in front. In the Code
+tab, make it turn toward the side with more room:
 
 ```python
 @node.subscribe("scan")
@@ -717,7 +811,9 @@ something, the simulator says so in the logs:
 [sim  ] bump! the robot hit an obstacle at (2.69, 2.35)
 ```
 
-Try `kd param set avoid.safe_distance 0.3` and keep an eye on the Logs tab.
+Try smaller values of `safe_distance` and `stop_distance` in the Graph tab,
+and keep an eye on the Logs tab: who stops the robot first, `avoid`,
+`safety_stop` or a wall?
 
 ### Change the world
 
@@ -726,9 +822,10 @@ walls, then restart. In `robot.yaml`, `world: worlds/maze.yaml` loads a world
 drawn as an image (`worlds/maze.png`, dark pixels are obstacles): draw your
 own with any paint program.
 
-> **Ideas**: slow down when an obstacle gets close; follow a wall; compare
-> `odom` with `sim/pose` to see the drift of the wheels; write a node that
-> drives the robot back to its start.
+> **Ideas**: slow down when an obstacle gets close; replace `avoid` with the
+> ready-made `wall_follower` or `wander`; compare `odom` with `sim/pose` to
+> see the drift of the wheels; write a node that drives the robot back to
+> its start.
 
 ## 8. Several computers
 
@@ -782,9 +879,30 @@ so on.
 | **↻ Restart** | start it again with your changes to `robot.yaml` and the nodes |
 | **◀ Projects** | back to the home screen: new project, open a project, recent projects |
 | **Robot** | the simulated robot; drive it with the arrow keys (or WASD, ZQSD) |
-| **Graph** | the nodes and the topics between them; zoom with the wheel, drag a parameter to change it, N for a node's services |
+| **Graph** | the nodes and the topics between them: add, wire and set them up (keys below) |
+| **Code** | the files of the project; Ctrl+S saves and checks the syntax |
 | **Topics** | every topic with its type and rate; click one for its messages |
 | **Logs** | the output of the nodes, filtered by node, by text or by problems |
+
+### The Graph tab
+
+| Key or mouse | What it does |
+|---|---|
+| wheel, or pinch | zoom |
+| drag the background | move the view; Home shows everything |
+| Shift+A, or right-click | the Add menu, under the mouse: a ready-made node or a new Python node |
+| click, Shift+click | select a node, or several; drag them to move them |
+| drag from an output to an input | wire them: the input listens to the output's topic |
+| drag a wire off an input, or select it and press X | remove the wire |
+| X or Delete | remove the selected nodes (their files stay) |
+| H | fold or unfold the selected nodes |
+| drag a field, or click it | change a parameter (Shift: finer), or type its value |
+| right-click a field | put the parameter back to the value of its code |
+| N | the side panel: services, renamed topics, code |
+| Ctrl+Z, Ctrl+Shift+Z | undo, redo a change of `robot.yaml` |
+
+Wires apply at the next ↻ Restart. A parameter changed while the robot runs
+is set in the node at once and saved in `robot.yaml`.
 
 ### Python
 
@@ -820,6 +938,7 @@ so on.
 | `kd topic pub TOPIC "{...}"` | publish messages (10 per second, or `--once`) |
 | `kd param list` / `get NODE.PARAM` / `set NODE.PARAM VALUE` | see and change the parameters |
 | `kd service list` / `call NAME ["{...}"]` | see and call the services |
+| `kd catalog [NODE] [--copy]` | the ready-made nodes; `--copy` puts one's code into the project |
 | `kd view` | open the window of the robot |
 | `kd robots` | the robots of the local network |
 | `--robot NAME` or `--robot ADDRESS` | look at a robot of the network |
