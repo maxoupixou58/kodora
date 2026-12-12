@@ -30,7 +30,7 @@ use crate::error::CliError;
 use kodora_project::config::SimulatorConfig;
 
 /// Name of the simulator node.
-pub const NAME: &str = "sim";
+pub const NAME: &str = kodora_project::plan::SIMULATOR;
 
 /// Physics steps per second.
 const RATE_HZ: u32 = 50;
@@ -243,4 +243,47 @@ enum Which {
     Scan,
     Odom,
     Pose,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kodora_core::Router;
+    use kodora_core::graph::Graph;
+    use std::path::Path;
+
+    /// The window shows the simulator before it runs as it describes itself
+    /// when it runs.
+    #[test]
+    fn the_planned_simulator_is_the_real_one() {
+        let router = Router::start_on_free_port().unwrap();
+        let world = kodora_sim::World::parse("size: [4, 3]\n", Path::new("w.yaml"), Path::new("."));
+        let config = SimulatorConfig {
+            world_file: "w.yaml".to_owned(),
+            world: world.unwrap(),
+            noise: false,
+        };
+        let sim = SimNode::start(&config, router.endpoint(), String::new(), None).unwrap();
+        let viewer = Node::connect("_test", router.endpoint()).unwrap();
+        let graph = Graph::watch(&viewer).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let running = loop {
+            let found = graph.nodes().into_iter().find(|node| node.name == NAME);
+            if let Some(node) = found.filter(|node| !node.publishers.is_empty()) {
+                break node;
+            }
+            assert!(Instant::now() < deadline, "the simulator did not show up");
+            thread::sleep(Duration::from_millis(20));
+        };
+        sim.stop();
+        let planned = kodora_project::plan::simulator();
+        assert_eq!(running.program, planned.program);
+        let sorted = |mut topics: Vec<kodora_core::graph::TopicInfo>| {
+            topics.sort_by(|a, b| a.topic.cmp(&b.topic));
+            topics
+        };
+        assert_eq!(sorted(running.publishers), sorted(planned.publishers));
+        assert_eq!(sorted(running.subscribers), sorted(planned.subscribers));
+        assert_eq!(running.services, planned.services);
+    }
 }

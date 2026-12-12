@@ -1,0 +1,77 @@
+# The ready-made nodes of Kodora: `use: <name>` in robot.yaml.
+#
+# Each card says what the node listens to (inputs), what it publishes
+# (outputs), and its parameters. The window shows them in its library and
+# in the graph before the robot starts; a test checks that every node
+# matches its card. Types are the standard messages of `kodora.msgs`.
+
+avoid:
+  title: Avoid obstacles
+  summary: Drives straight ahead, and turns away from what the lidar sees.
+  inputs:
+    scan: { type: LaserScan, about: the lidar }
+  outputs:
+    cmd_vel: { type: Twist, about: speed commands }
+  params:
+    speed: { default: 0.3, unit: m/s, min: 0.0, max: 1.0, about: forward speed }
+    safe_distance: { default: 0.5, unit: m, min: 0.1, max: 3.0, about: turns when an obstacle is closer }
+    turn_speed: { default: 1.0, unit: rad/s, min: -3.0, max: 3.0, about: "turning speed (positive: to the left)" }
+
+wall_follower:
+  title: Follow a wall
+  summary: Follows a wall on one side of the robot, at a chosen distance.
+  inputs:
+    scan: { type: LaserScan, about: the lidar }
+  outputs:
+    cmd_vel: { type: Twist, about: speed commands }
+  params:
+    side: { default: right, choices: [left, right], about: the side of the wall }
+    distance: { default: 0.5, unit: m, min: 0.2, max: 2.0, about: distance kept from the wall }
+    speed: { default: 0.25, unit: m/s, min: 0.0, max: 1.0, about: forward speed }
+
+go_to:
+  title: Go to a point
+  summary: Drives to a point of the world (x, y) with the odometry, then stops. Does not avoid obstacles.
+  inputs:
+    odom: { type: Odometry, about: where the robot thinks it is }
+  outputs:
+    cmd_vel: { type: Twist, about: speed commands }
+  params:
+    x: { default: 3.0, unit: m, about: the point to reach }
+    y: { default: 4.0, unit: m, about: the point to reach }
+    speed: { default: 0.3, unit: m/s, min: 0.0, max: 1.0, about: top speed }
+    tolerance: { default: 0.1, unit: m, min: 0.02, max: 1.0, about: close enough to stop }
+
+patrol:
+  title: Patrol
+  summary: Visits a list of points of the world, one after the other, in a loop. Does not avoid obstacles.
+  inputs:
+    odom: { type: Odometry, about: where the robot thinks it is }
+  outputs:
+    cmd_vel: { type: Twist, about: speed commands }
+  params:
+    points: { default: [[1.8, 1.2], [5.0, 1.2], [4.6, 3.0], [3.4, 3.8], [2.0, 3.2]], unit: m, about: "the points to visit, as [x, y]" }
+    speed: { default: 0.3, unit: m/s, min: 0.0, max: 1.0, about: top speed }
+    tolerance: { default: 0.15, unit: m, min: 0.02, max: 1.0, about: close enough to go to the next point }
+
+wander:
+  title: Wander
+  summary: Explores at random, and turns a random way in front of obstacles.
+  inputs:
+    scan: { type: LaserScan, about: the lidar }
+  outputs:
+    cmd_vel: { type: Twist, about: speed commands }
+  params:
+    speed: { default: 0.3, unit: m/s, min: 0.0, max: 1.0, about: forward speed }
+    safe_distance: { default: 0.5, unit: m, min: 0.1, max: 3.0, about: turns when an obstacle is closer }
+
+safety_stop:
+  title: Safety stop
+  summary: Lets speed commands through, but stops the robot when an obstacle is too close where it drives. Put it between a node and the robot.
+  inputs:
+    cmd_vel/in: { type: Twist, about: the speed commands to check }
+    scan: { type: LaserScan, about: the lidar }
+  outputs:
+    cmd_vel: { type: Twist, about: "the speed commands, stopped near obstacles" }
+  params:
+    stop_distance: { default: 0.35, unit: m, min: 0.1, max: 2.0, about: stops when an obstacle is closer }

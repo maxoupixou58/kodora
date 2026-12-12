@@ -1,0 +1,6 @@
+---
+source: crates/kodora-project/src/config.rs
+expression: "parse_error(\"name: rover\\nnodes:\\n  brain:\\n    use: avoyd\\n\", &[])"
+---
+error[KD0510]: node `brain`: Kodora has no ready-made node `avoyd`
+  fix: did you mean `use: avoid`?

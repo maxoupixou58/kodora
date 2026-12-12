@@ -2,17 +2,5 @@
 source: crates/kodora-project/src/config.rs
 expression: "parse_error(\"name: hello\\nnodes:\\n  talker:\\n    params: {}\\n\", &[])"
 ---
-error[KD0502]: robot.yaml is not valid: line 4 column 5: missing field `run`
- --> robot.yaml:4:5
-  |
-2 | nodes:
-3 |   talker:
-4 |     params: {}
-  |     ^ missing field `run`
-  fix: compare with this example:
-
-    name: my_robot
-    nodes:
-      talker:
-        run: nodes/talker.py
-        params: { rate_hz: 2 }
+error[KD0509]: node `talker` says neither what to run (`run:`) nor what to use (`use:`)
+  fix: add `run: nodes/talker.py` to run a script of your project, or `use:` and the name of a ready-made node (`kd catalog` lists them)

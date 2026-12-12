@@ -1,0 +1,6 @@
+---
+source: crates/kodora-project/src/config.rs
+expression: "parse_error(\"name: rover\\nnodes:\\n  brain:\\n    run: nodes/brain.py\\n    use: avoid\\n\",\n&[\"nodes/brain.py\"])"
+---
+error[KD0509]: node `brain` has both `run:` and `use:`
+  fix: keep one of them: `run:` runs a script of your project, `use:` a ready-made node of Kodora

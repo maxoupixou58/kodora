@@ -340,7 +340,7 @@ fn start_nodes(
     for config in &robot.nodes {
         let prefix = prefixes.next(&config.name);
         let child = spawn_node(python, &robot.root, config, endpoint)?;
-        let text = format!("started ({})", config.run);
+        let text = format!("started ({})", config.program.label());
         anstream::println!("{prefix}{text}");
         publish(log, &config.name, &text, Level::Info);
         nodes.push(RunningNode::new(config.name.clone(), prefix, child, log));
@@ -679,11 +679,11 @@ fn spawn_node(
     let mut command = Command::new(python);
     command
         .arg("-u")
-        .arg(&config.script)
+        .args(config.program.python_args())
         .current_dir(root)
         .env(kodora_core::ENDPOINT_ENV, endpoint)
         .env("KODORA_NODE_NAME", &config.name)
-        .env("KODORA_NODE_PROGRAM", &config.run)
+        .env("KODORA_NODE_PROGRAM", config.program.label())
         .env("KODORA_PARAMS", config.params_json())
         .env("KODORA_TOPICS", config.topics_json())
         // Show output immediately, and in UTF-8 even on Windows consoles.

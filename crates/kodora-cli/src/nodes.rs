@@ -7,8 +7,9 @@ use crate::error::CliError;
 use crate::live::{self, Target};
 
 /// Prints the nodes of the robot that `target` names.
-/// `all` also shows the hidden tool nodes (`_…`).
-pub fn list(target: &Target, all: bool) -> Result<i32, CliError> {
+/// `all` also shows the hidden tool nodes (`_…`); `json` prints their
+/// descriptions in JSON instead of a table.
+pub fn list(target: &Target, all: bool, json: bool) -> Result<i32, CliError> {
     let node = live::connect("node", target)?;
     let graph = Graph::watch(&node)?;
     let nodes: Vec<NodeInfo> = graph
@@ -16,6 +17,14 @@ pub fn list(target: &Target, all: bool) -> Result<i32, CliError> {
         .into_iter()
         .filter(|node| all || !node.is_hidden())
         .collect();
+    if json {
+        // Descriptions are plain data: turning them into JSON cannot fail.
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&nodes).unwrap_or_default()
+        );
+        return Ok(0);
+    }
     if nodes.is_empty() {
         println!("No node is running.");
         return Ok(0);

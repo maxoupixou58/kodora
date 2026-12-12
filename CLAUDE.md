@@ -39,7 +39,9 @@ crates/kodora-project Robot projects, shared by the CLI and the window:
                      that end with their parent, no console window),
                      python.rs (the Python where Kodora is installed),
                      check.rs (syntax of a project's files, for the Code
-                     tab), error.rs (errors with a code and a fix)
+                     tab), catalog.rs (the ready-made nodes, `use:`),
+                     plan.rs + scan.py (the graph before the robot runs),
+                     error.rs (errors with a code and a fix)
 crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      screenshots), home.rs (new project, open, recent ones),
                      project.rs (Start/Stop/Restart bar, changed files),
@@ -55,13 +57,14 @@ crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
                      (`kd app`), view.rs (`kd view`), live.rs (finding the
                      running robot, `--robot`), control.rs (`kd stop`,
                      `kd restart`), nodes.rs, topic.rs, service.rs,
-                     param.rs, robots.rs (the `kd` commands of the same
-                     names), diagnose.rs, doctor.rs
+                     param.rs, robots.rs, catalog.rs (the `kd` commands of
+                     the same names), diagnose.rs, doctor.rs
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
 python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py:
                      topics, timers, services, parameters), standard messages
-                     (msgs.py), exceptions (_errors.py)
+                     (msgs.py), exceptions (_errors.py), nodes/ (the
+                     ready-made nodes and their cards, catalog.yaml)
 tests/python         pytest: API tests, and end to end `kd new`, `kd run`, the
                      commands, the window and the app (screenshots), and the
                      network
@@ -132,6 +135,16 @@ Key decisions:
   and ↻ Restart save the files first; leaving with unsaved changes asks.
   Files keep their line endings (CRLF) and byte order mark. Colors come
   from small hand-written scanners (no dependency).
+- Ready-made nodes: `use: avoid` in robot.yaml runs `python -m
+  kodora.nodes.avoid` (exclusive with `run:`). Their cards
+  (`python/kodora/nodes/catalog.yaml`: topics, parameters with default,
+  unit and range) and their code are built into the program
+  (`include_str!`); a test checks that each running node describes itself
+  as its card says. `kd catalog NAME --copy` (and the window's "Copy into
+  my project") writes the code into `nodes/` and switches the node to
+  `run:`. Before the robot runs, the graph comes from robot.yaml, the
+  cards, the scripts read by Python's `ast` without running them
+  (`plan.rs`, `scan.py`) and the simulator's fixed description.
 - A project's environment uses the Python where Kodora is installed:
   `kd run` gives `KODORA_PYTHON` to `uv sync --python`. The project then
   takes the same Kodora wheel (a 32-bit Python first in the PATH would

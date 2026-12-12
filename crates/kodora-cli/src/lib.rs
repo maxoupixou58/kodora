@@ -4,6 +4,7 @@
 //! `kodora` binary and from the Python package (`kodora` / `kd` scripts).
 
 pub mod app;
+pub mod catalog;
 pub mod control;
 pub mod diagnose;
 pub mod doctor;
@@ -139,6 +140,18 @@ enum Command {
     },
     /// List the robots of the local network (started with `kd run --network`)
     Robots,
+    /// List the ready-made nodes of Kodora (`use: NODE` in robot.yaml)
+    Catalog {
+        /// Show this node: what it does, its topics and parameters
+        name: Option<String>,
+        /// Copy the node's code into the project of the current folder, to
+        /// change it; its nodes in robot.yaml then run the copy
+        #[arg(long, requires = "name")]
+        copy: bool,
+        /// Print the cards in JSON (for tests).
+        #[arg(long, hide = true)]
+        json: bool,
+    },
     /// See the nodes of the running robot
     Node {
         #[command(subcommand)]
@@ -254,6 +267,9 @@ enum NodeCommand {
         /// Also show the tools' hidden nodes (names starting with `_`)
         #[arg(long)]
         all: bool,
+        /// Print the nodes' descriptions in JSON (for tests).
+        #[arg(long, hide = true)]
+        json: bool,
     },
 }
 
@@ -393,8 +409,16 @@ fn execute(command: Command) -> Result<i32, CliError> {
         Command::Stop { robot } => control::stop(&robot.target()),
         Command::Restart { robot } => control::restart(&robot.target()),
         Command::Robots => robots::list(),
+        Command::Catalog { name, copy, json } => catalog::run(
+            Path::new("."),
+            &catalog::CatalogOptions {
+                name: name.as_deref(),
+                copy,
+                json,
+            },
+        ),
         Command::Node { command, robot } => match command {
-            NodeCommand::List { all } => nodes::list(&robot.target(), all),
+            NodeCommand::List { all, json } => nodes::list(&robot.target(), all, json),
         },
         Command::Topic { command, robot } => topic_command(command, &robot.target()),
         Command::Param { command, robot } => {

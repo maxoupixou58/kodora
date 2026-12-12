@@ -7,14 +7,17 @@
 //! network: true           # optional: visible from the local network
 //! nodes:
 //!   talker:
-//!     run: nodes/talker.py
+//!     run: nodes/talker.py  # a script of the project
 //!     params: { rate_hz: 2 }
 //!   listener:
 //!     run: nodes/listener.py
 //!     topics:             # optional: use other topics than the code says
 //!       chatter: robot1/chatter
+//!   avoid:
+//!     use: avoid          # a ready-made node of Kodora (`kd catalog`)
 //! ```
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
@@ -56,15 +59,49 @@ pub struct SimulatorConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeConfig {
     pub name: String,
-    /// Script path as written in `robot.yaml` (relative to the project).
-    pub run: String,
-    /// Absolute path of the script.
-    pub script: PathBuf,
+    /// What the node runs: `run:` or `use:`.
+    pub program: Program,
     /// Parameters, as a JSON object.
     pub params: serde_json::Map<String, serde_json::Value>,
     /// Renamed topics (`topics:`): name in the code → name used, as
     /// written in `robot.yaml`.
     pub topics: IndexMap<String, String>,
+}
+
+/// What a node runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Program {
+    /// `run: nodes/avoid.py`: a Python script of the project.
+    Script {
+        /// The path as written in `robot.yaml` (relative to the project).
+        run: String,
+        /// The absolute path of the script.
+        path: PathBuf,
+    },
+    /// `use: avoid`: a ready-made node of Kodora (see [`crate::catalog`]).
+    ReadyMade(String),
+}
+
+impl Program {
+    /// The program as `robot.yaml` names it: `nodes/avoid.py` or
+    /// `use: avoid`. Shown in messages and in the node's description.
+    pub fn label(&self) -> String {
+        match self {
+            Program::Script { run, .. } => run.clone(),
+            Program::ReadyMade(name) => format!("use: {name}"),
+        }
+    }
+
+    /// What follows `python -u` to run it: the script, or
+    /// `-m kodora.nodes.<name>`.
+    pub fn python_args(&self) -> Vec<OsString> {
+        match self {
+            Program::Script { path, .. } => vec![path.clone().into_os_string()],
+            Program::ReadyMade(name) => {
+                vec!["-m".into(), crate::catalog::module(name).into()]
+            }
+        }
+    }
 }
 
 impl NodeConfig {
@@ -106,7 +143,9 @@ fn enabled() -> bool {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawNode {
-    run: String,
+    run: Option<String>,
+    #[serde(rename = "use")]
+    uses: Option<String>,
     #[serde(default)]
     params: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
@@ -191,28 +230,10 @@ impl Robot {
                     })?;
                 }
             }
-            if !node.run.ends_with(".py") {
-                return Err(Error::new(
-                    "KD0506",
-                    format!("node `{name}`: `run: {}` is not a Python file", node.run),
-                )
-                .with_fix("for now, nodes are Python scripts (`.py`)"));
-            }
-            let script = root.join(&node.run);
-            if !script.is_file() {
-                return Err(Error::new(
-                    "KD0504",
-                    format!("node `{name}`: file `{}` not found", node.run),
-                )
-                .with_fix(format!(
-                    "check the `run:` path in {FILE_NAME}; it is relative to the folder \
-                     that contains {FILE_NAME}"
-                )));
-            }
+            let program = program(&name, node.run, node.uses, root)?;
             nodes.push(NodeConfig {
                 name,
-                run: node.run,
-                script,
+                program,
                 params: node.params,
                 topics: node.topics,
             });
@@ -232,6 +253,58 @@ impl Robot {
             simulator,
             network: raw.network,
         })
+    }
+}
+
+/// What the node `name` runs, from its `run:` and `use:` (exactly one of
+/// them), checked.
+fn program(
+    name: &str,
+    run: Option<String>,
+    uses: Option<String>,
+    root: &Path,
+) -> Result<Program, Error> {
+    match (run, uses) {
+        (Some(_), Some(_)) => Err(Error::new(
+            "KD0509",
+            format!("node `{name}` has both `run:` and `use:`"),
+        )
+        .with_fix(
+            "keep one of them: `run:` runs a script of your project, \
+             `use:` a ready-made node of Kodora",
+        )),
+        (None, None) => Err(Error::new(
+            "KD0509",
+            format!("node `{name}` says neither what to run (`run:`) nor what to use (`use:`)"),
+        )
+        .with_fix(format!(
+            "add `run: nodes/{name}.py` to run a script of your project, \
+             or `use:` and the name of a ready-made node (`kd catalog` lists them)"
+        ))),
+        (None, Some(uses)) => match crate::catalog::card(&uses) {
+            Some(_) => Ok(Program::ReadyMade(uses)),
+            None => Err(crate::catalog::unknown(name, &uses)),
+        },
+        (Some(run), None) => {
+            if !run.ends_with(".py") {
+                return Err(Error::new(
+                    "KD0506",
+                    format!("node `{name}`: `run: {run}` is not a Python file"),
+                )
+                .with_fix("for now, nodes are Python scripts (`.py`)"));
+            }
+            let path = root.join(&run);
+            if !path.is_file() {
+                return Err(
+                    Error::new("KD0504", format!("node `{name}`: file `{run}` not found"))
+                        .with_fix(format!(
+                            "check the `run:` path in {FILE_NAME}; it is relative to the folder \
+                     that contains {FILE_NAME}"
+                        )),
+                );
+            }
+            Ok(Program::Script { run, path })
+        }
     }
 }
 
@@ -285,7 +358,14 @@ nodes:
             r#"{"gains":[1.0,0.5],"label":"fast","rate_hz":2}"#
         );
         assert_eq!(robot.nodes[1].params_json(), "{}");
-        assert_eq!(robot.nodes[0].script, dir.path().join("nodes/talker.py"));
+        assert_eq!(
+            robot.nodes[0].program,
+            Program::Script {
+                run: "nodes/talker.py".to_owned(),
+                path: dir.path().join("nodes/talker.py")
+            }
+        );
+        assert_eq!(robot.nodes[0].program.label(), "nodes/talker.py");
         assert!(!robot.network, "only visible from this computer by default");
     }
 
@@ -310,6 +390,36 @@ nodes:
         .unwrap_err();
         assert_eq!(err.code, "KD0511");
         assert!(err.to_string().contains("`cmd vel`"), "{err}");
+    }
+
+    #[test]
+    fn ready_made_nodes_are_used_by_name() {
+        let robot = Robot::parse(
+            "name: rover\nnodes:\n  brain:\n    use: avoid\n    params: { speed: 0.2 }\n",
+            project(&[]).path(),
+        )
+        .unwrap();
+        let program = &robot.nodes[0].program;
+        assert_eq!(*program, Program::ReadyMade("avoid".to_owned()));
+        assert_eq!(program.label(), "use: avoid");
+        assert_eq!(program.python_args(), ["-m", "kodora.nodes.avoid"]);
+        assert_eq!(robot.nodes[0].params_json(), r#"{"speed":0.2}"#);
+    }
+
+    #[test]
+    fn unknown_ready_made_node() {
+        insta::assert_snapshot!(parse_error(
+            "name: rover\nnodes:\n  brain:\n    use: avoyd\n",
+            &[]
+        ));
+    }
+
+    #[test]
+    fn run_and_use_together() {
+        insta::assert_snapshot!(parse_error(
+            "name: rover\nnodes:\n  brain:\n    run: nodes/brain.py\n    use: avoid\n",
+            &["nodes/brain.py"]
+        ));
     }
 
     #[test]

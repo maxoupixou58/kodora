@@ -1014,6 +1014,9 @@ nodes:
             let before = std::fs::read_to_string(&path).unwrap();
             let robot = crate::config::Robot::load(&path).unwrap();
             let first = robot.nodes[0].name.clone();
+            let crate::config::Program::Script { run, .. } = &robot.nodes[0].program else {
+                panic!("the templates run scripts of the project");
+            };
             for change in [
                 set_param(&first, "extra", json!(1.5)),
                 Change::SetTopic {
@@ -1023,7 +1026,7 @@ nodes:
                 },
                 Change::AddNode {
                     name: "copy".into(),
-                    source: Source::Run(robot.nodes[0].run.clone()),
+                    source: Source::Run(run.clone()),
                     params: Map::new(),
                 },
             ] {
