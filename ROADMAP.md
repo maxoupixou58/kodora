@@ -153,6 +153,14 @@ changes a node's code, starts the robot and debugs it.
 
 ## v0.5 — "Build your robot" (parts library and 3D builder)
 
+**Status: in progress.** The prototype of the 3D view is built: the Robot
+tab shows the simulated world and robot in 3D (blocks with flat shading,
+an orbit camera, the block under the pointer named), drawn with egui's
+painter and no new dependency. Its cost is small: under 100 faces for the
+template worlds once the cells of a map image are joined into
+rectangles, a fraction of a millisecond per frame. Next: the detailed plan
+of the milestone.
+
 **Goal**: a student builds their robot from real parts with industry
 references, in a simplified 3D digital twin made of coloured blocks, then
 codes it. **Choosing the hardware gives the software**: each part brings its

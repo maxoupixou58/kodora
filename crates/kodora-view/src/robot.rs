@@ -1,15 +1,19 @@
-//! The Robot tab: the simulated world, the robot and what its lidar sees.
+//! The Robot tab: the simulated world, the robot and what its lidar sees,
+//! from above (2D) or in 3D: the prototype of the robot builder's view
+//! ([`crate::scene3d`]). The simulation stays 2D: in 3D, the obstacles
+//! get a height, and the lidar sees in a plane.
 
 use eframe::egui::{
-    self, Color32, ColorImage, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle,
-    TextureOptions, Vec2,
+    self, Color32, ColorImage, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
+    TextureHandle, TextureOptions, Vec2,
 };
 use kodora_core::msgs::{LaserScan, Pose};
-use kodora_sim::geometry::Point;
+use kodora_sim::geometry::{Point, Segment};
 use kodora_sim::{Grid, SimInfo, World};
 use std::time::Duration;
 
 use crate::link::Latest;
+use crate::scene3d::{self, Block, Camera, Cost, Scene, Solid, Vec3};
 use crate::style::{GOOD, MUTED};
 use crate::transform::View;
 
@@ -23,8 +27,16 @@ const LIDAR_RAY: Color32 = Color32::from_rgba_premultiplied(60, 20, 20, 40);
 const ODOMETRY: Color32 = Color32::from_rgb(255, 170, 60);
 const TRAIL: Color32 = Color32::from_rgba_premultiplied(32, 78, 128, 128);
 
+const WHEEL: Color32 = Color32::from_rgb(52, 55, 62);
+const LIDAR_BODY: Color32 = Color32::from_rgb(70, 40, 44);
+
 /// Without data for this long, the robot is shown as disconnected.
 const STALE_AFTER: Duration = Duration::from_secs(1);
+
+/// In 3D, the height of the walls and obstacles, in meters (the simulator
+/// is 2D: they have none), and the thickness of the walls.
+const OBSTACLE_HEIGHT: f32 = 0.3;
+const WALL_THICKNESS: f32 = 0.05;
 
 #[derive(Default)]
 pub struct RobotTab {
@@ -33,16 +45,92 @@ pub struct RobotTab {
     moved_by_user: bool,
     last_screen: Option<Rect>,
     map: Option<TextureHandle>,
+    /// Shown in 3D, rather than from above.
+    three_d: bool,
+    /// The 3D camera, once the 3D view was shown.
+    camera: Option<Camera>,
+    /// The blocks of the world, made again only when the world changes (a
+    /// map image makes many of them).
+    blocks: Option<(World, Vec<Block>)>,
+    /// What the last 3D frame cost.
+    cost: Option<Cost>,
 }
 
 impl RobotTab {
     /// Shows the world of `sim`, and the robot as `latest` says. `running`:
     /// the robot runs (else, the world of robot.yaml is shown).
     pub fn show(&mut self, ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest, running: bool) {
-        egui::Panel::top("robot_status").show(ui, |ui| status_bar(ui, latest, running));
+        let three_d = self.three_d;
+        egui::Panel::top("robot_status").show(ui, |ui| status_bar(ui, latest, running, three_d));
         // Below the world, so that it never hides any of it.
         egui::Panel::bottom("robot_legend").show(ui, |ui| self.footer(ui));
-        egui::CentralPanel::no_frame().show(ui, |ui| self.scene(ui, sim, latest));
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            if self.three_d {
+                self.scene_3d(ui, sim, latest);
+            } else {
+                self.scene(ui, sim, latest);
+            }
+        });
+    }
+
+    /// The world and the robot in 3D. A drag turns around the scene, a
+    /// right or middle drag (or Shift and a drag) moves along the floor,
+    /// the wheel zooms, a double-click shows everything again.
+    fn scene_3d(&mut self, ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest) {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let screen = response.rect;
+        let world = &sim.world;
+        let fit = || Camera::fit(world.width as f32, world.height as f32);
+        let camera = self.camera.get_or_insert_with(fit);
+        if response.double_clicked() {
+            *camera = fit();
+        }
+        let shift = ui.input(|input| input.modifiers.shift);
+        let delta = response.drag_delta();
+        if response.dragged_by(PointerButton::Secondary)
+            || response.dragged_by(PointerButton::Middle)
+            || (shift && response.dragged_by(PointerButton::Primary))
+        {
+            camera.pan(delta, screen);
+        } else if response.dragged_by(PointerButton::Primary) {
+            camera.orbit(delta);
+        }
+        if response.hovered() {
+            let (zoom, scroll) =
+                ui.input(|input| (input.zoom_delta(), input.smooth_scroll_delta().y));
+            camera.zoom(zoom * (scroll / 200.0).exp());
+        }
+        let camera = *camera;
+
+        if self.blocks.as_ref().is_none_or(|(built, _)| built != world) {
+            self.blocks = Some((world.clone(), world_blocks(world)));
+        }
+        let mut scene = Scene {
+            floor: Some((world.width as f32, world.height as f32, FLOOR)),
+            blocks: self
+                .blocks
+                .as_ref()
+                .map(|(_, blocks)| blocks.clone())
+                .unwrap_or_default(),
+            ..Scene::default()
+        };
+        robot_3d(&mut scene, sim, latest);
+
+        painter.rect_filled(screen, 0.0, BACKGROUND);
+        let pointed = response
+            .hover_pos()
+            .and_then(|at| scene3d::pick(&camera, &scene, screen, at));
+        self.cost = Some(scene3d::paint(&painter, &camera, &scene, pointed));
+        painter.text(
+            screen.left_bottom() + Vec2::new(8.0, -8.0),
+            egui::Align2::LEFT_BOTTOM,
+            "drag: turn · right drag or Shift+drag: move · wheel: zoom · double-click: see all",
+            egui::FontId::proportional(11.0),
+            MUTED,
+        );
+        if let Some(index) = pointed {
+            response.on_hover_text_at_pointer(&scene.blocks[index].name);
+        }
     }
 
     fn scene(&mut self, ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest) {
@@ -124,12 +212,23 @@ impl RobotTab {
         }
     }
 
-    /// The scale bar and the legend.
-    fn footer(&self, ui: &mut egui::Ui) {
+    /// 2D or 3D, the scale bar (in 3D, what a frame costs), and the
+    /// legend.
+    fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.three_d, false, "2D")
+                .on_hover_text("the world seen from above");
+            ui.selectable_value(&mut self.three_d, true, "3D")
+                .on_hover_text("the world in 3D: a prototype of the robot builder (v0.5)");
+            ui.separator();
             // The view of the previous frame: the next frame follows at once
             // when it changes.
-            if let Some(view) = &self.view {
+            if self.three_d {
+                if let Some(cost) = &self.cost {
+                    let ms = cost.time.as_secs_f64() * 1000.0;
+                    ui.colored_label(MUTED, format!("{} faces · {ms:.1} ms", cost.faces));
+                }
+            } else if let Some(view) = &self.view {
                 scale_bar(ui, view);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -148,7 +247,7 @@ impl RobotTab {
     }
 }
 
-fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool) {
+fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool, three_d: bool) {
     ui.horizontal(|ui| {
         let connected = latest
             .last_message
@@ -177,11 +276,17 @@ fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool) {
             ));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let view = "zoom: wheel   move: drag   reset: double-click";
-            if running {
-                ui.colored_label(MUTED, format!("drive: arrows / WASD / ZQSD   {view}"));
+            // In 3D, the keys of the view are written in it: they would
+            // not fit here.
+            let view = if three_d {
+                ""
             } else {
-                ui.colored_label(MUTED, view);
+                "   zoom: wheel   move: drag   reset: double-click"
+            };
+            if running {
+                ui.colored_label(MUTED, format!("drive: arrows / WASD / ZQSD{view}"));
+            } else {
+                ui.colored_label(MUTED, view.trim_start());
             }
         });
     });
@@ -242,6 +347,248 @@ fn draw_scan(painter: &Painter, view: &View, pose: &Pose, scan: &LaserScan) {
     }
 }
 
+/// The obstacles of `world` as blocks: walls, boxes and cylinders of the
+/// same height, and the cells of a map image joined into rows.
+fn world_blocks(world: &World) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    for segment in world.border().iter().chain(&world.walls) {
+        blocks.push(wall(segment));
+    }
+    for rect in &world.boxes {
+        blocks.push(Block {
+            solid: Solid::Cuboid {
+                base: on_floor(rect.center),
+                size: Vec3::new(rect.width as f32, rect.height as f32, OBSTACLE_HEIGHT),
+                yaw: rect.angle as f32,
+            },
+            color: OBSTACLE,
+            name: format!("box, {:.2} × {:.2} m", rect.width, rect.height),
+        });
+    }
+    for cylinder in &world.cylinders {
+        blocks.push(Block {
+            solid: Solid::Cylinder {
+                base: on_floor(cylinder.center),
+                radius: cylinder.radius as f32,
+                height: OBSTACLE_HEIGHT,
+            },
+            color: OBSTACLE,
+            name: format!("cylinder, radius {:.2} m", cylinder.radius),
+        });
+    }
+    if let Some(grid) = &world.grid {
+        let cell = grid.resolution() as f32;
+        for area in grid_areas(grid) {
+            let x = (area.column as f32 + area.columns as f32 / 2.0) * cell;
+            let y = (area.row as f32 + area.rows as f32 / 2.0) * cell;
+            blocks.push(Block {
+                solid: Solid::Cuboid {
+                    base: Vec3::new(x, y, 0.0),
+                    size: Vec3::new(
+                        area.columns as f32 * cell,
+                        area.rows as f32 * cell,
+                        OBSTACLE_HEIGHT,
+                    ),
+                    yaw: 0.0,
+                },
+                color: OBSTACLE,
+                name: "an obstacle of the map image".to_owned(),
+            });
+        }
+    }
+    blocks
+}
+
+/// A wall along `segment`, its ends covered so that walls meet.
+fn wall(segment: &Segment) -> Block {
+    let (a, b) = (segment.a, segment.b);
+    let length = (b - a).length() as f32;
+    Block {
+        solid: Solid::Cuboid {
+            base: on_floor((a + b) * 0.5),
+            size: Vec3::new(length + WALL_THICKNESS, WALL_THICKNESS, OBSTACLE_HEIGHT),
+            yaw: (b.y - a.y).atan2(b.x - a.x) as f32,
+        },
+        color: WALL,
+        name: format!("wall, {length:.2} m"),
+    }
+}
+
+/// A rectangle of cells of a grid: its bottom-left cell and its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Area {
+    column: usize,
+    row: usize,
+    columns: usize,
+    rows: usize,
+}
+
+/// The occupied cells of `grid` as few rectangles: the cells of a row are
+/// joined into runs, and a run joins the same run of the rows above it.
+fn grid_areas(grid: &Grid) -> Vec<Area> {
+    let occupied = |column: usize, row: usize| grid.is_occupied(column as i64, row as i64);
+    // The runs of each row: first column and number of columns.
+    let mut runs: Vec<Vec<(usize, usize)>> = Vec::with_capacity(grid.rows());
+    for row in 0..grid.rows() {
+        let mut row_runs = Vec::new();
+        let mut column = 0;
+        while column < grid.columns() {
+            if !occupied(column, row) {
+                column += 1;
+                continue;
+            }
+            let first = column;
+            while column < grid.columns() && occupied(column, row) {
+                column += 1;
+            }
+            row_runs.push((first, column - first));
+        }
+        runs.push(row_runs);
+    }
+    let mut areas = Vec::new();
+    for row in 0..runs.len() {
+        while let Some((column, columns)) = runs[row].pop() {
+            let mut rows = 1;
+            while let Some(above) = runs.get_mut(row + rows)
+                && let Some(index) = above.iter().position(|&run| run == (column, columns))
+            {
+                above.remove(index);
+                rows += 1;
+            }
+            areas.push(Area {
+                column,
+                row,
+                columns,
+                rows,
+            });
+        }
+    }
+    areas
+}
+
+fn on_floor(point: Point) -> Vec3 {
+    Vec3::new(point.x as f32, point.y as f32, 0.0)
+}
+
+/// The robot in 3D, where the simulator says it is (or at its start, in
+/// gray, when it does not run), what its lidar sees, where it went, and
+/// where its wheels say it is.
+fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
+    let radius = sim.robot_radius as f32;
+    let body_height = radius * 0.6;
+    let lidar = (radius * 0.35, radius * 0.3);
+    let lidar_center = body_height + 0.01 + lidar.1 / 2.0;
+
+    let floor = |p: Point| Vec3::new(p.x as f32, p.y as f32, 0.003);
+    for (a, b) in latest.trail.iter().zip(latest.trail.iter().skip(1)) {
+        scene
+            .floor_lines
+            .push((floor(*a), floor(*b), Stroke::new(1.5, TRAIL)));
+    }
+    if let Some(odometry) = &latest.odometry {
+        let center = Point::new(odometry.pose.position.x, odometry.pose.position.y);
+        let ring = |k: usize| {
+            let angle = k as f64 * std::f64::consts::TAU / 32.0;
+            floor(center + Point::from_angle(angle) * f64::from(radius))
+        };
+        for k in 0..32 {
+            scene
+                .floor_lines
+                .push((ring(k), ring(k + 1), Stroke::new(1.5, ODOMETRY)));
+        }
+    }
+
+    let world = &sim.world;
+    let (pose, color) = match &latest.pose {
+        Some(pose) => (*pose, ROBOT),
+        None => (
+            Pose::planar(world.start.x, world.start.y, world.start_yaw),
+            OBSTACLE,
+        ),
+    };
+    let center = Point::new(pose.position.x, pose.position.y);
+    let yaw = pose.yaw() as f32;
+    let (sin, cos) = yaw.sin_cos();
+    let at = |forward: f32, left: f32, z: f32| {
+        Vec3::new(
+            center.x as f32 + forward * cos - left * sin,
+            center.y as f32 + forward * sin + left * cos,
+            z,
+        )
+    };
+    let part = |solid, color, name: &str| Block {
+        solid,
+        color,
+        name: name.to_owned(),
+    };
+    let wheel = radius * 0.45;
+    for side in [1.0, -1.0] {
+        scene.blocks.push(part(
+            Solid::Cuboid {
+                base: at(0.0, side * (radius + 0.012), 0.0),
+                size: Vec3::new(wheel, 0.022, wheel),
+                yaw,
+            },
+            WHEEL,
+            "a wheel",
+        ));
+    }
+    scene.blocks.push(part(
+        Solid::Cylinder {
+            base: at(0.0, 0.0, 0.01),
+            radius,
+            height: body_height - 0.01,
+        },
+        color,
+        "the robot",
+    ));
+    // Shows where it heads.
+    scene.blocks.push(part(
+        Solid::Cuboid {
+            base: at(radius * 0.62, 0.0, body_height),
+            size: Vec3::new(radius * 0.5, radius * 0.22, 0.008),
+            yaw,
+        },
+        Color32::WHITE,
+        "the front of the robot",
+    ));
+    scene.blocks.push(part(
+        Solid::Cylinder {
+            base: at(0.0, 0.0, body_height + 0.01),
+            radius: lidar.0,
+            height: lidar.1,
+        },
+        LIDAR_BODY,
+        "the lidar",
+    ));
+    scene.blocks.push(part(
+        Solid::Cuboid {
+            base: at(0.0, 0.0, body_height),
+            size: Vec3::new(lidar.0, lidar.0, 0.01),
+            yaw,
+        },
+        LIDAR_BODY,
+        "the lidar",
+    ));
+
+    // What the lidar sees, in its plane.
+    if latest.pose.is_some()
+        && let Some((pose, scan)) = &latest.scan
+    {
+        let origin = Point::new(pose.position.x, pose.position.y);
+        let start = Vec3::new(origin.x as f32, origin.y as f32, lidar_center);
+        for (index, range) in scan.ranges.iter().enumerate() {
+            if !range.is_finite() {
+                continue;
+            }
+            let hit = origin + Point::from_angle(pose.yaw() + scan.angle(index)) * *range;
+            let hit = Vec3::new(hit.x as f32, hit.y as f32, lidar_center);
+            scene.lines.push((start, hit, Stroke::new(1.0, LIDAR_RAY)));
+            scene.dots.push((hit, 2.5, LIDAR));
+        }
+    }
+}
+
 /// A bar of a round length (0.1 m, 0.2 m, 0.5 m, 1 m...), at least 60
 /// pixels long, and its length.
 fn scale_bar(ui: &mut egui::Ui, view: &View) {
@@ -275,4 +622,88 @@ fn map_image(grid: &Grid) -> ColorImage {
         }
     }
     ColorImage::new([columns, rows], pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_image_becomes_few_blocks() {
+        let rows = [
+            "#.....", // top row
+            "#.##..", "#.##..", "#...##",
+        ];
+        let rows: Vec<Vec<bool>> = rows
+            .iter()
+            .map(|row| row.chars().map(|c| c == '#').collect())
+            .collect();
+        let grid = Grid::from_rows(&rows, 0.5);
+        let mut areas = grid_areas(&grid);
+        areas.sort_by_key(|area| (area.row, area.column));
+        let area = |column, row, columns, rows| Area {
+            column,
+            row,
+            columns,
+            rows,
+        };
+        // Rows count from the bottom: the left wall is one block, the
+        // square another, the bottom right run a third.
+        assert_eq!(
+            areas,
+            [area(0, 0, 1, 4), area(4, 0, 2, 1), area(2, 1, 2, 2)]
+        );
+    }
+
+    #[test]
+    fn the_world_and_the_robot_become_blocks() {
+        let world = World::parse(
+            "size: [8, 6]\nboxes: [{ center: [3, 2], size: [1, 0.5], angle: 0.5 }]\n\
+             cylinders: [{ center: [5, 4], radius: 0.4 }]\nwalls: [[[2, 6], [2, 5]]]\n",
+            std::path::Path::new("room.yaml"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let blocks = world_blocks(&world);
+        let names: Vec<&str> = blocks.iter().map(|block| block.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "wall, 8.00 m",
+                "wall, 6.00 m",
+                "wall, 8.00 m",
+                "wall, 6.00 m",
+                "wall, 1.00 m",
+                "box, 1.00 × 0.50 m",
+                "cylinder, radius 0.40 m"
+            ]
+        );
+        let Solid::Cuboid { base, size, yaw } = blocks[5].solid else {
+            panic!("{:?}", blocks[5]);
+        };
+        assert_eq!(
+            (base, size, yaw),
+            (
+                Vec3::new(3.0, 2.0, 0.0),
+                Vec3::new(1.0, 0.5, OBSTACLE_HEIGHT),
+                0.5
+            )
+        );
+
+        // Not running: the robot waits at the start, in gray, and its lidar
+        // shows nothing.
+        let sim = SimInfo {
+            world,
+            robot_radius: 0.15,
+        };
+        let mut scene = Scene::default();
+        robot_3d(&mut scene, &sim, &Latest::default());
+        let robot = scene
+            .blocks
+            .iter()
+            .find(|block| block.name == "the robot")
+            .unwrap();
+        assert_eq!(robot.color, OBSTACLE);
+        assert!(scene.lines.is_empty() && scene.dots.is_empty());
+    }
 }

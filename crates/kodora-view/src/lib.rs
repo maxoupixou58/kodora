@@ -38,6 +38,7 @@ mod panel;
 mod project;
 mod robot;
 mod runner;
+mod scene3d;
 mod style;
 mod teleop;
 mod topics_tab;

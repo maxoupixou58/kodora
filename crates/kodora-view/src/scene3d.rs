@@ -1,0 +1,759 @@
+//! A small 3D renderer for scenes of coloured blocks, drawn with egui's
+//! painter: the first step of the robot builder (ROADMAP v0.5), a prototype
+//! that the Robot tab uses to show the simulated world and robot.
+//!
+//! Boxes and upright cylinders become flat faces, lit by a fixed light
+//! (flat shading). The faces that turn their back to the camera are
+//! dropped, and the others are drawn from the farthest to the nearest (the
+//! painter's algorithm), each as a polygon with a thin darker edge. There
+//! is no depth buffer: blocks that cut through each other may be drawn in
+//! the wrong order, which blocks standing on a floor rarely do. No game
+//! engine and no GPU code: [`paint`] measures what a frame costs.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+use std::ops::{Add, Mul, Neg, Sub};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
+
+/// Faces around a cylinder.
+const SEGMENTS: usize = 24;
+/// Nothing closer to the camera than this is drawn, in meters.
+const NEAR: f32 = 0.01;
+/// Vertical field of view of the camera, in radians (about 46°).
+const FOV: f32 = 0.8;
+/// The camera stays above the floor, and never looks straight down (its
+/// axes would be undefined).
+const MIN_PITCH: f32 = 0.05;
+const MAX_PITCH: f32 = 1.55;
+/// Where the light comes from: above, a little from the south-east.
+const LIGHT: Vec3 = Vec3::new(0.3, -0.5, 0.8);
+/// Width of the edges of the faces, in points.
+const EDGE: f32 = 0.8;
+
+/// A point or a direction, in meters: x and y on the floor, as in the
+/// simulator, and z up.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const UP: Self = Self::new(0.0, 0.0, 1.0);
+
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    /// The direction square to both, of length |a| |b| sin(angle).
+    pub fn cross(self, other: Self) -> Self {
+        Self::new(
+            self.y * other.z - self.z * other.y,
+            self.z * other.x - self.x * other.z,
+            self.x * other.y - self.y * other.x,
+        )
+    }
+
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    /// The same direction, of length 1 (or zero, if it was).
+    pub fn normalized(self) -> Self {
+        let length = self.length();
+        if length > 0.0 {
+            self * (1.0 / length)
+        } else {
+            self
+        }
+    }
+
+    /// The same, on the floor (z = 0) and of length 1.
+    fn flat(self) -> Self {
+        Self::new(self.x, self.y, 0.0).normalized()
+    }
+}
+
+// The usual operators, so that the math reads as on paper: `a + b * 2.0`.
+impl Add for Vec3 {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
+    }
+}
+
+impl Sub for Vec3 {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self::new(self.x - other.x, self.y - other.y, self.z - other.z)
+    }
+}
+
+impl Mul<f32> for Vec3 {
+    type Output = Self;
+    fn mul(self, factor: f32) -> Self {
+        Self::new(self.x * factor, self.y * factor, self.z * factor)
+    }
+}
+
+impl Neg for Vec3 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        self * -1.0
+    }
+}
+
+/// A camera that turns around the point it looks at, as in Blender's 3D
+/// view (an orbit camera).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    /// The point looked at.
+    pub target: Vec3,
+    /// Where the camera is, seen from the target: around the vertical, in
+    /// radians from +x. -π/2 puts it south of the target, so that x goes
+    /// right on the screen, as in the 2D view.
+    pub yaw: f32,
+    /// How high the camera is above the horizon, in radians.
+    pub pitch: f32,
+    /// From the target, in meters.
+    pub distance: f32,
+}
+
+impl Camera {
+    /// A camera that shows the whole floor of `width` × `height` meters,
+    /// from the south and above it.
+    pub fn fit(width: f32, height: f32) -> Self {
+        let size = width.max(height).max(0.5);
+        Self {
+            target: Vec3::new(width / 2.0, height / 2.0, 0.0),
+            yaw: -FRAC_PI_2,
+            pitch: 0.9,
+            distance: size * 0.7 / (FOV / 2.0).tan(),
+        }
+    }
+
+    /// Where the camera is.
+    pub fn eye(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        let toward = Vec3::new(cos_pitch * cos_yaw, cos_pitch * sin_yaw, sin_pitch);
+        self.target + toward * self.distance
+    }
+
+    /// Where `point` is on `screen`, and how far in front of the camera;
+    /// nothing when it is behind.
+    #[cfg(test)]
+    pub fn project(&self, point: Vec3, screen: Rect) -> Option<(Pos2, f32)> {
+        Lens::new(self, screen).project(point)
+    }
+
+    /// Turns around the target, after a drag of `delta` points: right
+    /// turns the scene as a turntable, down shows it more from above.
+    pub fn orbit(&mut self, delta: Vec2) {
+        self.yaw -= delta.x * 0.01;
+        self.pitch = (self.pitch + delta.y * 0.01).clamp(MIN_PITCH, MAX_PITCH);
+    }
+
+    /// Moves along the floor, after a drag of `delta` points on `screen`:
+    /// the floor follows the pointer.
+    pub fn pan(&mut self, delta: Vec2, screen: Rect) {
+        let lens = Lens::new(self, screen);
+        let meters = self.distance / lens.focal;
+        // Up and down the screen covers more floor when it is seen from
+        // the side.
+        let along = meters / self.pitch.sin().max(0.2);
+        self.target = self.target - lens.right.flat() * (delta.x * meters)
+            + lens.forward.flat() * (delta.y * along);
+    }
+
+    /// Comes closer by `factor` (more than 1), or goes away (less than 1).
+    pub fn zoom(&mut self, factor: f32) {
+        self.distance = (self.distance / factor).clamp(0.2, 200.0);
+    }
+}
+
+/// The camera, ready to put points on a screen.
+struct Lens {
+    eye: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    center: Pos2,
+    /// Screen points per meter, one meter in front of the camera.
+    focal: f32,
+}
+
+impl Lens {
+    fn new(camera: &Camera, screen: Rect) -> Self {
+        let eye = camera.eye();
+        let forward = (camera.target - eye).normalized();
+        let right = forward.cross(Vec3::UP).normalized();
+        let up = right.cross(forward);
+        Self {
+            eye,
+            right,
+            up,
+            forward,
+            center: screen.center(),
+            focal: screen.height() / 2.0 / (FOV / 2.0).tan(),
+        }
+    }
+
+    /// How far in front of the camera `point` is.
+    fn depth(&self, point: Vec3) -> f32 {
+        (point - self.eye).dot(self.forward)
+    }
+
+    /// `point` on the screen, and its depth; nothing too close or behind.
+    fn project(&self, point: Vec3) -> Option<(Pos2, f32)> {
+        let depth = self.depth(point);
+        (depth >= NEAR).then(|| (self.on_screen(point, depth), depth))
+    }
+
+    fn on_screen(&self, point: Vec3, depth: f32) -> Pos2 {
+        let seen = point - self.eye;
+        pos2(
+            self.center.x + seen.dot(self.right) / depth * self.focal,
+            self.center.y - seen.dot(self.up) / depth * self.focal,
+        )
+    }
+
+    /// The polygon `corners` on the screen, cut where it passes behind the
+    /// camera, and its mean depth; nothing when it is all behind.
+    fn polygon(&self, corners: &[Vec3]) -> Option<(Vec<Pos2>, f32)> {
+        let depths: Vec<f32> = corners.iter().map(|&corner| self.depth(corner)).collect();
+        let mean = depths.iter().sum::<f32>() / depths.len().max(1) as f32;
+        if depths.iter().all(|&depth| depth >= NEAR) {
+            let points = corners
+                .iter()
+                .zip(&depths)
+                .map(|(&corner, &depth)| self.on_screen(corner, depth))
+                .collect();
+            return Some((points, mean));
+        }
+        // Keeps the part in front of the near plane (one step of the
+        // Sutherland–Hodgman algorithm); a convex polygon stays convex.
+        let mut points = Vec::with_capacity(corners.len() + 1);
+        for index in 0..corners.len() {
+            let next = (index + 1) % corners.len();
+            let (a, b) = (corners[index], corners[next]);
+            let (depth_a, depth_b) = (depths[index], depths[next]);
+            if depth_a >= NEAR {
+                points.push(self.on_screen(a, depth_a));
+            }
+            if (depth_a >= NEAR) != (depth_b >= NEAR) {
+                let t = (NEAR - depth_a) / (depth_b - depth_a);
+                points.push(self.on_screen(a + (b - a) * t, NEAR));
+            }
+        }
+        (points.len() >= 3).then_some((points, mean.max(NEAR)))
+    }
+
+    /// The segment from `a` to `b` on the screen, cut where it passes
+    /// behind the camera, and the depth of its middle.
+    fn segment(&self, a: Vec3, b: Vec3) -> Option<([Pos2; 2], f32)> {
+        let (depth_a, depth_b) = (self.depth(a), self.depth(b));
+        if depth_a < NEAR && depth_b < NEAR {
+            return None;
+        }
+        let cut = |from: Vec3, depth_from: f32, to: Vec3, depth_to: f32| {
+            if depth_from >= NEAR {
+                (from, depth_from)
+            } else {
+                let t = (NEAR - depth_from) / (depth_to - depth_from);
+                (from + (to - from) * t, NEAR)
+            }
+        };
+        let (a, depth_a) = cut(a, depth_a, b, depth_b);
+        let (b, depth_b) = cut(b, depth_b, a, depth_a);
+        let points = [self.on_screen(a, depth_a), self.on_screen(b, depth_b)];
+        Some((points, (depth_a + depth_b) / 2.0))
+    }
+
+    /// The direction from the camera through `at`, a point of the screen.
+    fn ray(&self, at: Pos2) -> Vec3 {
+        let x = (at.x - self.center.x) / self.focal;
+        let y = (self.center.y - at.y) / self.focal;
+        (self.forward + self.right * x + self.up * y).normalized()
+    }
+}
+
+/// The shape of a block. Blocks stand on their base: a part is placed by
+/// the center of its bottom face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Solid {
+    /// A box: the center of its base, its size along its own axes, and its
+    /// heading around the vertical, in radians.
+    Cuboid { base: Vec3, size: Vec3, yaw: f32 },
+    /// An upright cylinder: the center of its base, its radius and height.
+    Cylinder {
+        base: Vec3,
+        radius: f32,
+        height: f32,
+    },
+}
+
+impl Solid {
+    /// Calls `face` with the corners of each face, counterclockwise seen
+    /// from outside, and whether it is part of a round surface (its edges
+    /// are not drawn).
+    fn faces(&self, mut face: impl FnMut(&[Vec3], bool)) {
+        match *self {
+            Solid::Cuboid { base, size, yaw } => {
+                let (sin, cos) = yaw.sin_cos();
+                // Corner `i`: bit 1 is +x, bit 2 is +y, bit 4 is the top.
+                let corners: [Vec3; 8] = std::array::from_fn(|i| {
+                    let x = if i & 1 == 0 { -0.5 } else { 0.5 } * size.x;
+                    let y = if i & 2 == 0 { -0.5 } else { 0.5 } * size.y;
+                    let z = if i & 4 == 0 { 0.0 } else { size.z };
+                    base + Vec3::new(x * cos - y * sin, x * sin + y * cos, z)
+                });
+                // Bottom, top, -y, +y, -x, +x.
+                let sides = [
+                    [0, 2, 3, 1],
+                    [4, 5, 7, 6],
+                    [0, 1, 5, 4],
+                    [2, 6, 7, 3],
+                    [0, 4, 6, 2],
+                    [1, 3, 7, 5],
+                ];
+                for side in sides {
+                    face(&side.map(|i| corners[i]), false);
+                }
+            }
+            Solid::Cylinder {
+                base,
+                radius,
+                height,
+            } => {
+                let ring = |k: usize, z: f32| {
+                    let angle = k as f32 * TAU / SEGMENTS as f32;
+                    base + Vec3::new(radius * angle.cos(), radius * angle.sin(), z)
+                };
+                for k in 0..SEGMENTS {
+                    let side = [
+                        ring(k, 0.0),
+                        ring(k + 1, 0.0),
+                        ring(k + 1, height),
+                        ring(k, height),
+                    ];
+                    face(&side, true);
+                }
+                let top: [Vec3; SEGMENTS] = std::array::from_fn(|k| ring(k, height));
+                face(&top, false);
+                let bottom: [Vec3; SEGMENTS] = std::array::from_fn(|k| ring(SEGMENTS - k, 0.0));
+                face(&bottom, false);
+            }
+        }
+    }
+
+    /// How far the ray from `origin` in the direction `dir` (of length 1)
+    /// goes before it meets the solid, if it does.
+    fn hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        match *self {
+            Solid::Cuboid { base, size, yaw } => {
+                // In the box's own frame: centered, its sides along the axes.
+                let (sin, cos) = (-yaw).sin_cos();
+                let turn = |v: Vec3| Vec3::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos, v.z);
+                let center = base + Vec3::UP * (size.z / 2.0);
+                let (from, dir) = (turn(origin - center), turn(dir));
+                let half = size * 0.5;
+                // The slabs between the faces of each axis: the ray is in
+                // the box where it is in all three.
+                let (mut enter, mut leave) = (0.0_f32, f32::INFINITY);
+                for (from, dir, half) in [
+                    (from.x, dir.x, half.x),
+                    (from.y, dir.y, half.y),
+                    (from.z, dir.z, half.z),
+                ] {
+                    if dir.abs() < 1e-9 {
+                        if from.abs() > half {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let (t1, t2) = ((-half - from) / dir, (half - from) / dir);
+                    enter = enter.max(t1.min(t2));
+                    leave = leave.min(t1.max(t2));
+                }
+                (enter <= leave).then_some(enter)
+            }
+            Solid::Cylinder {
+                base,
+                radius,
+                height,
+            } => {
+                let from = origin - base;
+                let mut nearest: Option<f32> = None;
+                let mut keep = |t: f32| {
+                    if t >= 0.0 && nearest.is_none_or(|best| t < best) {
+                        nearest = Some(t);
+                    }
+                };
+                // The side: where (from + t dir), seen from above, is at
+                // `radius` from the axis.
+                let a = dir.x * dir.x + dir.y * dir.y;
+                let b = 2.0 * (from.x * dir.x + from.y * dir.y);
+                let c = from.x * from.x + from.y * from.y - radius * radius;
+                let discriminant = b * b - 4.0 * a * c;
+                if a > 1e-9 && discriminant >= 0.0 {
+                    for t in [
+                        (-b - discriminant.sqrt()) / (2.0 * a),
+                        (-b + discriminant.sqrt()) / (2.0 * a),
+                    ] {
+                        if (0.0..=height).contains(&(from.z + t * dir.z)) {
+                            keep(t);
+                        }
+                    }
+                }
+                // The top and the bottom.
+                if dir.z.abs() > 1e-9 {
+                    for z in [0.0, height] {
+                        let t = (z - from.z) / dir.z;
+                        let at = from + dir * t;
+                        if at.x * at.x + at.y * at.y <= radius * radius {
+                            keep(t);
+                        }
+                    }
+                }
+                nearest
+            }
+        }
+    }
+}
+
+/// A block of a scene: a solid of one colour, and what it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub solid: Solid,
+    pub color: Color32,
+    /// Shown when the pointer is on it.
+    pub name: String,
+}
+
+/// What a scene shows: a floor, blocks standing on it, lines and dots.
+#[derive(Debug, Clone, Default)]
+pub struct Scene {
+    /// The floor, from (0, 0) to this corner, with a line every meter.
+    pub floor: Option<(f32, f32, Color32)>,
+    /// Lines on the floor (where the robot went): drawn under the blocks.
+    pub floor_lines: Vec<(Vec3, Vec3, Stroke)>,
+    pub blocks: Vec<Block>,
+    /// Lines above the floor (the rays of a lidar).
+    pub lines: Vec<(Vec3, Vec3, Stroke)>,
+    /// Dots: where, their radius in points, their colour.
+    pub dots: Vec<(Vec3, f32, Color32)>,
+}
+
+/// What drawing a scene cost, measured by [`paint`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cost {
+    /// The faces drawn, once those turned away from the camera are dropped.
+    pub faces: usize,
+    /// The time spent in [`paint`] (egui then turns the shapes into
+    /// triangles for the graphics card, which is not counted).
+    pub time: Duration,
+}
+
+/// Draws `scene` as `camera` sees it, in the clip rectangle of `painter`.
+/// The block `lit` (the one under the pointer) is drawn lighter.
+pub fn paint(painter: &Painter, camera: &Camera, scene: &Scene, lit: Option<usize>) -> Cost {
+    let started = Instant::now();
+    let lens = Lens::new(camera, painter.clip_rect());
+    let (shapes, faces) = shapes(&lens, scene, lit);
+    painter.extend(shapes);
+    Cost {
+        faces,
+        time: started.elapsed(),
+    }
+}
+
+/// The shapes that draw `scene`, in their order, and the number of faces.
+fn shapes(lens: &Lens, scene: &Scene, lit: Option<usize>) -> (Vec<Shape>, usize) {
+    let mut under = Vec::new();
+    // The floor first: the camera stays above it, so it is behind all.
+    if let Some((width, height, color)) = scene.floor {
+        let corners = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(width, 0.0, 0.0),
+            Vec3::new(width, height, 0.0),
+            Vec3::new(0.0, height, 0.0),
+        ];
+        if let Some((points, _)) = lens.polygon(&corners) {
+            under.push(Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        let grid = Stroke::new(1.0, scale(color, 1.3));
+        let mut line = |a: Vec3, b: Vec3| {
+            if let Some((points, _)) = lens.segment(a, b) {
+                under.push(Shape::line_segment(points, grid));
+            }
+        };
+        for x in 1..width.ceil() as i32 {
+            line(
+                Vec3::new(x as f32, 0.0, 0.0),
+                Vec3::new(x as f32, height, 0.0),
+            );
+        }
+        for y in 1..height.ceil() as i32 {
+            line(
+                Vec3::new(0.0, y as f32, 0.0),
+                Vec3::new(width, y as f32, 0.0),
+            );
+        }
+    }
+    for &(a, b, stroke) in &scene.floor_lines {
+        if let Some((points, _)) = lens.segment(a, b) {
+            under.push(Shape::line_segment(points, stroke));
+        }
+    }
+
+    // Then the rest, from the farthest to the nearest.
+    let light = LIGHT.normalized();
+    let mut sorted: Vec<(f32, Shape)> = Vec::new();
+    let mut faces = 0;
+    for (index, block) in scene.blocks.iter().enumerate() {
+        block.solid.faces(|corners, round| {
+            let normal = (corners[1] - corners[0])
+                .cross(corners[2] - corners[0])
+                .normalized();
+            if normal.dot(lens.eye - corners[0]) <= 0.0 {
+                return; // turned away from the camera
+            }
+            let Some((points, depth)) = lens.polygon(corners) else {
+                return;
+            };
+            let fill = shade(block.color, normal.dot(light), lit == Some(index));
+            // The edges of a round surface take its colour: they only hide
+            // the seams between its faces.
+            let edge = Stroke::new(EDGE, if round { fill } else { scale(fill, 0.6) });
+            sorted.push((depth, Shape::convex_polygon(points, fill, edge)));
+            faces += 1;
+        });
+    }
+    for &(a, b, stroke) in &scene.lines {
+        if let Some((points, depth)) = lens.segment(a, b) {
+            sorted.push((depth, Shape::line_segment(points, stroke)));
+        }
+    }
+    for &(at, radius, color) in &scene.dots {
+        if let Some((point, depth)) = lens.project(at) {
+            sorted.push((depth, Shape::circle_filled(point, radius, color)));
+        }
+    }
+    sorted.sort_by(|a, b| b.0.total_cmp(&a.0));
+    under.extend(sorted.into_iter().map(|(_, shape)| shape));
+    (under, faces)
+}
+
+/// The colour of a face, by how much it faces the light: `facing` is 1
+/// when it faces it, 0 or less when it turns away. A lit block is lighter.
+fn shade(color: Color32, facing: f32, lit: bool) -> Color32 {
+    let light = 0.45 + 0.55 * facing.max(0.0);
+    let channel = |value: u8| {
+        let value = f32::from(value) * light;
+        let value = if lit {
+            value + (255.0 - value) * 0.35
+        } else {
+            value
+        };
+        value.round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(channel(color.r()), channel(color.g()), channel(color.b()))
+}
+
+/// `color`, darker (`factor` below 1) or lighter.
+fn scale(color: Color32, factor: f32) -> Color32 {
+    let channel = |value: u8| (f32::from(value) * factor).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(channel(color.r()), channel(color.g()), channel(color.b()))
+}
+
+/// The block under `at`, a point of `screen`: the nearest one.
+pub fn pick(camera: &Camera, scene: &Scene, screen: Rect, at: Pos2) -> Option<usize> {
+    let lens = Lens::new(camera, screen);
+    let dir = lens.ray(at);
+    scene
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| Some((index, block.solid.hit(lens.eye, dir)?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::vec2;
+
+    fn screen() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))
+    }
+
+    fn cube(x: f32, y: f32, side: f32) -> Block {
+        Block {
+            solid: Solid::Cuboid {
+                base: Vec3::new(x, y, 0.0),
+                size: Vec3::new(side, side, side),
+                yaw: 0.0,
+            },
+            color: Color32::GRAY,
+            name: format!("cube at {x}, {y}"),
+        }
+    }
+
+    #[test]
+    fn the_target_is_in_the_middle_of_the_screen() {
+        let camera = Camera::fit(8.0, 6.0);
+        let (at, depth) = camera.project(camera.target, screen()).unwrap();
+        assert!((at - screen().center()).length() < 1e-3, "{at:?}");
+        assert!((depth - camera.distance).abs() < 1e-3);
+        // x goes right and y goes up the screen, as in the 2D view.
+        let right = camera
+            .project(Vec3::new(5.0, 3.0, 0.0), screen())
+            .unwrap()
+            .0;
+        let ahead = camera
+            .project(Vec3::new(4.0, 4.0, 0.0), screen())
+            .unwrap()
+            .0;
+        assert!(right.x > at.x && (right.y - at.y).abs() < 1e-3);
+        assert!(ahead.y < at.y);
+        // Behind the camera: nowhere.
+        let behind = camera.eye() + (camera.eye() - camera.target);
+        assert_eq!(camera.project(behind, screen()), None);
+    }
+
+    #[test]
+    fn the_whole_floor_fits_on_the_screen() {
+        let camera = Camera::fit(8.0, 6.0);
+        for corner in [(0.0, 0.0), (8.0, 0.0), (8.0, 6.0), (0.0, 6.0)] {
+            let at = camera
+                .project(Vec3::new(corner.0, corner.1, 0.0), screen())
+                .unwrap()
+                .0;
+            assert!(screen().contains(at), "{corner:?} at {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_box_shows_the_faces_turned_to_the_camera() {
+        let mut camera = Camera::fit(4.0, 4.0);
+        let scene = Scene {
+            blocks: vec![cube(2.0, 2.0, 0.5)],
+            ..Scene::default()
+        };
+        // From the south and above: its top and its south side.
+        let (_, faces) = shapes(&Lens::new(&camera, screen()), &scene, None);
+        assert_eq!(faces, 2);
+        // Turned a little: one more side.
+        camera.orbit(vec2(30.0, 0.0));
+        let (_, faces) = shapes(&Lens::new(&camera, screen()), &scene, None);
+        assert_eq!(faces, 3);
+    }
+
+    #[test]
+    fn faces_are_drawn_from_the_farthest_to_the_nearest() {
+        let camera = Camera::fit(4.0, 4.0);
+        let far = Block {
+            color: Color32::RED,
+            ..cube(2.0, 3.0, 0.5)
+        };
+        let scene = Scene {
+            blocks: vec![cube(2.0, 1.0, 0.5), far],
+            ..Scene::default()
+        };
+        let (shapes, _) = shapes(&Lens::new(&camera, screen()), &scene, None);
+        let red: Vec<bool> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Path(path) => Some(path.fill.r() > path.fill.g()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(red, [true, true, false, false]);
+    }
+
+    #[test]
+    fn the_nearest_block_under_the_pointer_is_picked() {
+        let camera = Camera::fit(4.0, 4.0);
+        let scene = Scene {
+            blocks: vec![
+                cube(2.0, 2.5, 0.4),
+                cube(2.0, 1.5, 0.4),
+                Block {
+                    solid: Solid::Cylinder {
+                        base: Vec3::new(0.5, 3.5, 0.0),
+                        radius: 0.2,
+                        height: 0.3,
+                    },
+                    color: Color32::GRAY,
+                    name: "cylinder".into(),
+                },
+            ],
+            ..Scene::default()
+        };
+        let at = |x: f32, y: f32, z: f32| camera.project(Vec3::new(x, y, z), screen()).unwrap().0;
+        // Both cubes are on the line of sight of the far one's top: the
+        // near one hides it, or not.
+        assert_eq!(pick(&camera, &scene, screen(), at(2.0, 2.5, 0.4)), Some(0));
+        assert_eq!(pick(&camera, &scene, screen(), at(2.0, 1.5, 0.2)), Some(1));
+        assert_eq!(pick(&camera, &scene, screen(), at(0.5, 3.5, 0.3)), Some(2));
+        assert_eq!(pick(&camera, &scene, screen(), at(3.5, 0.5, 0.0)), None);
+    }
+
+    #[test]
+    fn the_camera_stays_above_the_floor() {
+        let mut camera = Camera::fit(4.0, 4.0);
+        camera.orbit(vec2(0.0, -1000.0));
+        assert_eq!(camera.pitch, MIN_PITCH);
+        assert!(camera.eye().z > 0.0);
+        camera.orbit(vec2(0.0, 1000.0));
+        assert_eq!(camera.pitch, MAX_PITCH);
+        camera.zoom(1e6);
+        assert_eq!(camera.distance, 0.2);
+    }
+
+    #[test]
+    fn the_floor_follows_the_pointer() {
+        let mut camera = Camera::fit(4.0, 4.0);
+        let point = Vec3::new(2.5, 2.5, 0.0);
+        let before = camera.project(point, screen()).unwrap().0;
+        camera.pan(vec2(40.0, 0.0), screen());
+        let after = camera.project(point, screen()).unwrap().0;
+        assert!(
+            (after.x - before.x - 40.0).abs() < 2.0,
+            "{before:?} → {after:?}"
+        );
+        camera.pan(vec2(0.0, 30.0), screen());
+        let below = camera.project(point, screen()).unwrap().0;
+        assert!(below.y > after.y + 15.0, "{after:?} → {below:?}");
+    }
+
+    #[test]
+    fn what_passes_behind_the_camera_is_cut() {
+        let mut camera = Camera::fit(4.0, 4.0);
+        // Close to the floor, in the middle of it: half of it is behind.
+        camera.distance = 0.5;
+        camera.pitch = 0.3;
+        let lens = Lens::new(&camera, screen());
+        let floor = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(4.0, 4.0, 0.0),
+            Vec3::new(0.0, 4.0, 0.0),
+        ];
+        let (points, _) = lens.polygon(&floor).unwrap();
+        assert!(points.len() >= 3);
+        assert!(points.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        let behind = camera.eye() + (camera.eye() - camera.target) * 3.0;
+        let (line, _) = lens.segment(behind, camera.target).unwrap();
+        assert!((line[1] - screen().center()).length() < 1e-3);
+        assert!(lens.segment(behind, behind + Vec3::UP).is_none());
+    }
+}

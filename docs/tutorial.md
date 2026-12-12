@@ -657,6 +657,9 @@ drives it.
   from the nodes while a key is pressed.
 - Drag to move the view, scroll to zoom, double-click to see the whole
   world.
+- **3D**, at the bottom left, shows the world in 3D: drag to turn around
+  it, right-drag to move, scroll to zoom. The simulation stays flat: the
+  lidar sees in a plane, and the obstacles get a height only to be shown.
 
 The simulator is a node, `sim`, that talks through topics like any other:
 
@@ -878,7 +881,7 @@ so on.
 | **■ Stop** | stop it |
 | **↻ Restart** | start it again with your changes to `robot.yaml` and the nodes |
 | **◀ Projects** | back to the home screen: new project, open a project, recent projects |
-| **Robot** | the simulated robot; drive it with the arrow keys (or WASD, ZQSD) |
+| **Robot** | the simulated robot, from above or in 3D; drive it with the arrow keys (or WASD, ZQSD) |
 | **Graph** | the nodes and the topics between them: add, wire and set them up (keys below) |
 | **Code** | the files of the project; Ctrl+S saves and checks the syntax |
 | **Topics** | every topic with its type and rate; click one for its messages |

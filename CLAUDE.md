@@ -47,7 +47,9 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      project.rs (Start/Stop/Restart bar, changed files),
                      runner.rs (`kd run` started by the app, its output),
                      view.rs (the tabs, keyboard), link.rs (connection),
-                     robot.rs, graph_tab.rs (the node editor) + canvas.rs
+                     robot.rs (the simulated robot, in 2D or 3D) +
+                     scene3d.rs (blocks in 3D, the v0.5 prototype),
+                     graph_tab.rs (the node editor) + canvas.rs
                      (zoom and move) + node_card.rs (a node's card, its
                      fields) + wires.rs (where the wires go) +
                      value_line.rs (a message in one line) +
@@ -175,6 +177,12 @@ Key decisions:
   refused once the file changed elsewhere; undoing a live parameter sets
   the old value in the node. Where the nodes are and which are folded is
   kept in `.kodora/graph.json` once the user moves or folds one.
+- The 3D view (Robot tab, 3D; later the robot builder) is a small
+  renderer of our own on egui's painter (`kodora-view/src/scene3d.rs`):
+  boxes and upright cylinders, flat shading, faces turned away dropped and
+  the others drawn from the farthest (no depth buffer), an orbit camera,
+  picking by ray. No game engine, no GPU code, no dependency. The
+  simulation stays 2D: obstacles get a height only to be shown.
 - When `kd run` starts a node, the name of robot.yaml wins over the one in
   the code (`KODORA_NODE_NAME`): the same code can run as two nodes.
 - A project's environment uses the Python where Kodora is installed:
