@@ -23,6 +23,7 @@
 //! world.
 
 mod app;
+mod build_tab;
 mod canvas;
 mod code_files;
 mod code_tab;
@@ -103,6 +104,7 @@ pub struct AppOptions {
 /// A tab of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    Build,
     Robot,
     Graph,
     Code,
@@ -112,7 +114,8 @@ pub enum Tab {
 
 impl Tab {
     /// All the tabs, in the order they are shown.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Build,
         Self::Robot,
         Self::Graph,
         Self::Code,
@@ -120,8 +123,8 @@ impl Tab {
         Self::Logs,
     ];
 
-    /// The tab of this name (`robot`, `graph`, `code`, `topics` or
-    /// `logs`).
+    /// The tab of this name (`build`, `robot`, `graph`, `code`, `topics`
+    /// or `logs`).
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -130,6 +133,7 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Build => "Build",
             Self::Robot => "Robot",
             Self::Graph => "Graph",
             Self::Code => "Code",
@@ -272,6 +276,7 @@ mod tests {
         assert_eq!(Tab::from_name("graph"), Some(Tab::Graph));
         assert_eq!(Tab::from_name("Logs"), Some(Tab::Logs));
         assert_eq!(Tab::from_name("code"), Some(Tab::Code));
+        assert_eq!(Tab::from_name("build"), Some(Tab::Build));
         assert_eq!(Tab::from_name("map"), None);
     }
 

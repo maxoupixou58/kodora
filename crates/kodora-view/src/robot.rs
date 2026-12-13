@@ -5,8 +5,8 @@
 //! and a lidar sees in a plane.
 
 use eframe::egui::{
-    self, Color32, ColorImage, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
-    TextureHandle, TextureOptions, Vec2,
+    self, Color32, ColorImage, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle,
+    TextureOptions, Vec2,
 };
 use kodora_core::msgs::{LaserScan, Pose};
 use kodora_sim::geometry::{Point, Segment};
@@ -14,12 +14,12 @@ use kodora_sim::{Block3, Grid, RobotLook, Shape3, SimInfo, World};
 use std::time::Duration;
 
 use crate::link::Latest;
-use crate::scene3d::{self, Block, Camera, Cost, Scene, Solid, Vec3};
+use crate::scene3d::{self, Block, Camera, Cost, Floor, Scene, Solid, Vec3};
 use crate::style::{GOOD, MUTED};
 use crate::transform::View;
 
-const BACKGROUND: Color32 = Color32::from_rgb(24, 26, 30);
-const FLOOR: Color32 = Color32::from_rgb(40, 43, 50);
+pub(crate) const BACKGROUND: Color32 = Color32::from_rgb(24, 26, 30);
+pub(crate) const FLOOR: Color32 = Color32::from_rgb(40, 43, 50);
 const WALL: Color32 = Color32::from_rgb(195, 200, 210);
 const OBSTACLE: Color32 = Color32::from_rgb(110, 116, 128);
 const ROBOT: Color32 = Color32::from_rgb(64, 156, 255);
@@ -91,28 +91,19 @@ impl RobotTab {
         if response.double_clicked() {
             *camera = fit();
         }
-        let shift = ui.input(|input| input.modifiers.shift);
-        let delta = response.drag_delta();
-        if response.dragged_by(PointerButton::Secondary)
-            || response.dragged_by(PointerButton::Middle)
-            || (shift && response.dragged_by(PointerButton::Primary))
-        {
-            camera.pan(delta, screen);
-        } else if response.dragged_by(PointerButton::Primary) {
-            camera.orbit(delta);
-        }
-        if response.hovered() {
-            let (zoom, scroll) =
-                ui.input(|input| (input.zoom_delta(), input.smooth_scroll_delta().y));
-            camera.zoom(zoom * (scroll / 200.0).exp());
-        }
+        camera.steer(ui, &response);
         let camera = *camera;
 
         if self.blocks.as_ref().is_none_or(|(built, _)| built != world) {
             self.blocks = Some((world.clone(), world_blocks(world)));
         }
         let mut scene = Scene {
-            floor: Some((world.width as f32, world.height as f32, FLOOR)),
+            floor: Some(Floor {
+                width: world.width as f32,
+                height: world.height as f32,
+                color: FLOOR,
+                step: 1.0,
+            }),
             blocks: self
                 .blocks
                 .as_ref()
@@ -236,7 +227,7 @@ impl RobotTab {
             ui.selectable_value(&mut self.three_d, false, "2D")
                 .on_hover_text("the world seen from above");
             ui.selectable_value(&mut self.three_d, true, "3D")
-                .on_hover_text("the world in 3D: a prototype of the robot builder (v0.5)");
+                .on_hover_text("the world in 3D");
             ui.separator();
             // The view of the previous frame: the next frame follows at once
             // when it changes.
@@ -669,7 +660,7 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
 }
 
 /// The blocks of a robot made of parts, for a robot at `pose`.
-fn parts_3d(scene: &mut Scene, pose: &Pose, look: &RobotLook) {
+pub(crate) fn parts_3d(scene: &mut Scene, pose: &Pose, look: &RobotLook) {
     let yaw = pose.yaw();
     let place = |[x, y, z]: [f64; 3]| {
         let point = on_robot(pose, Point::new(x, y));

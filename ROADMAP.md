@@ -179,8 +179,16 @@ motors without encoders give no `/odom`. Each part that talks is a node
 of its own (`base`, `lidar`), renamed with `topics:`, and the graph shows
 them before the robot starts; the hidden `_sim` node keeps `/sim/pose`,
 `/sim/reset` and the keyboard. The Robot tab draws the parts from above
-and in 3D (wheels are cylinders lying along their axle). Next: `main.py`
-and the `robot` object.
+and in 3D (wheels are cylinders lying along their axle).
+
+Block 5 started before blocks 3 and 4: the Build tab, first step. The
+library is on the left (by category, with a search), the robot in 3D in the
+middle. A part dragged from the library is shown where it would go, and
+dropped on the chassis it is written in robot.yaml's `parts:` (on a grid of
+5 mm, with a name no node or part has); Ctrl+Z undoes it. A caster goes on
+the chassis's caster mount; motors and wheels still come with the drive,
+written by hand. Next in this tab: selecting, moving, turning and removing
+a part, its card, and the drive; then `main.py` and the `robot` object.
 
 **Goal**: a student builds their robot from real parts with industry
 references, in a simplified 3D digital twin made of coloured blocks, then

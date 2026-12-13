@@ -1,5 +1,5 @@
-//! The tabs of a robot (Robot, Graph, Code, Topics, Logs) and driving with
-//! the keyboard. The same tabs serve the window of `kd run` and the app.
+//! The tabs of a robot (Build, Robot, Graph, Code, Topics, Logs) and
+//! driving with the keyboard. The same tabs serve the window of `kd run` and the app.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use kodora_core::msgs::Twist;
 use kodora_sim::SimInfo;
 
 use crate::Tab;
+use crate::build_tab::BuildTab;
 use crate::code_tab::CodeTab;
 use crate::graph_edit::ProjectGraph;
 use crate::graph_tab::{GraphAction, GraphTab, Showing, System};
@@ -42,6 +43,7 @@ pub struct Shown<'a> {
 pub struct RobotView {
     /// The tab chosen by the user, or with `--tab`.
     chosen: Option<Tab>,
+    build: BuildTab,
     robot: RobotTab,
     graph: GraphTab,
     /// robot.yaml and its graph, changed from the Graph tab.
@@ -104,9 +106,12 @@ impl RobotView {
     }
 
     /// The tab shown: the one chosen, else the robot when there is a
-    /// simulated world, else the graph.
+    /// simulated world, else the graph. The Build tab changes robot.yaml:
+    /// it needs the project folder.
     fn tab(&self, simulated: bool) -> Tab {
         match self.chosen {
+            Some(Tab::Build) if self.edit.root().is_none() && simulated => Tab::Robot,
+            Some(Tab::Build) if self.edit.root().is_none() => Tab::Graph,
             Some(Tab::Robot) if !simulated => Tab::Graph,
             Some(Tab::Code) if !self.code.available() => Tab::Graph,
             Some(tab) => tab,
@@ -184,6 +189,7 @@ impl RobotView {
         let mut opened: Option<(PathBuf, usize)> = None;
         egui::CentralPanel::no_frame().show(ui, |ui| match (tab, &sim, link) {
             (Tab::Code, _, _) => self.code.show(ui),
+            (Tab::Build, _, _) => self.build.show(ui, &mut self.edit),
             (Tab::Robot, Some(sim), _) => {
                 let latest = match (link, &live) {
                     (Some(link), Some(_)) => link.latest(),
@@ -287,6 +293,7 @@ impl RobotView {
             let mut chosen = shown;
             for tab in Tab::ALL {
                 match tab {
+                    Tab::Build if self.edit.root().is_none() => {}
                     Tab::Robot if !simulated => {}
                     Tab::Code if !self.code.available() => {}
                     Tab::Code => {
@@ -402,6 +409,17 @@ mod tests {
         assert_eq!(view.tab(false), Tab::Graph);
         view.choose(Tab::Logs);
         assert_eq!(view.tab(true), Tab::Logs);
+    }
+
+    #[test]
+    fn the_build_tab_needs_the_project_folder() {
+        let mut view = RobotView::default();
+        view.choose(Tab::Build);
+        assert_eq!(view.tab(true), Tab::Robot);
+        assert_eq!(view.tab(false), Tab::Graph);
+        let tmp = tempfile::tempdir().unwrap();
+        view.set_project(Some(tmp.path().to_path_buf()), None);
+        assert_eq!(view.tab(false), Tab::Build);
     }
 
     #[test]

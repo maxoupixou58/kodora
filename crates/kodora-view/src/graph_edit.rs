@@ -501,6 +501,7 @@ pub fn what(change: &Change) -> String {
             format!("making `{node}` use /{to} for {topic}")
         }
         Change::RemoveTopic { node, topic } => format!("making `{node}` use {topic} again"),
+        Change::AddPart { key, .. } => format!("adding the part `{key}`"),
     }
 }
 
@@ -856,9 +857,17 @@ pub fn code_topic(config: &NodeConfig, used: &str) -> String {
         .unwrap_or_else(|| used.strip_prefix('/').unwrap_or(used).to_owned())
 }
 
-/// `base`, or `base_2`, `base_3`… : a name no node of `robot` has.
+/// `base`, or `base_2`, `base_3`… : a name that no node and no part of
+/// `robot` has, and not the simulator's.
 pub fn unique_name(robot: &Robot, base: &str) -> String {
-    let taken = |name: &str| robot.nodes.iter().any(|node| node.name == name);
+    let taken = |name: &str| {
+        name == kodora_project::plan::SIMULATOR
+            || robot.nodes.iter().any(|node| node.name == name)
+            || robot
+                .parts
+                .as_ref()
+                .is_some_and(|parts| parts.entries.contains_key(name))
+    };
     if !taken(base) {
         return base.to_owned();
     }

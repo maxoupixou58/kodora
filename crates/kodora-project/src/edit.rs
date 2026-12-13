@@ -1,6 +1,7 @@
 //! Changing `robot.yaml` from the window, without losing what the user wrote.
 //!
-//! The window adds and removes nodes, sets parameters and renames topics.
+//! The window adds and removes nodes, sets parameters and renames topics,
+//! and adds parts to the robot (`parts:`).
 //! Rewriting the whole file would lose the comments that explain it, so each
 //! change touches only the lines it needs:
 //!
@@ -11,7 +12,7 @@
 //!   give the expected value: the file is then left as it was.
 //!
 //! Only the block style that `kd new` writes is understood, plus `{ … }` on
-//! one line for `params:` and `topics:`. Anything else (`nodes:` written as
+//! one line for `params:` and `topics:`, and for each part of `parts:`. Anything else (`nodes:` written as
 //! `{ … }`, lists, quoted keys) is refused with KD0508, which says to change
 //! the file in the Code tab instead.
 
@@ -78,6 +79,14 @@ pub enum Change {
     },
     /// Removes the renaming of a topic of a node.
     RemoveTopic { node: String, topic: String },
+    /// Adds a part at the end of `parts:`, on one line:
+    /// `key: { part: rplidar-a1, at: [0.04, 0] }`. Without `parts:`, the
+    /// section is made before `simulator:` or `nodes:`.
+    AddPart {
+        key: String,
+        /// Its fields, in this order (`part:` or `drive:` first).
+        fields: Vec<(String, Value)>,
+    },
 }
 
 /// Applies `change` to the file `path`.
@@ -108,6 +117,7 @@ pub fn apply(text: &str, change: &Change) -> Result<String, Error> {
             doc.set_entry(node, "topics", topic, &to_yaml(&Value::String(to.clone())))?
         }
         Change::RemoveTopic { node, topic } => doc.remove_entry(node, "topics", topic)?,
+        Change::AddPart { key, fields } => doc.add_part(key, fields)?,
     }
     let changed = doc.render();
     check(&changed, change)?;
@@ -451,6 +461,71 @@ impl Doc {
         Ok(())
     }
 
+    /// The `parts:` line, which must be a block (or `{}`, made a block).
+    fn parts(&mut self) -> Result<Option<usize>, Error> {
+        let Some(at) = self.find(None, "parts")? else {
+            return Ok(None);
+        };
+        match self.lines[at].value() {
+            "" => {}
+            "{}" => self.lines[at] = self.lines[at].with_value(""),
+            _ => return Err(cannot("`parts:` is written on one line")),
+        }
+        Ok(Some(at))
+    }
+
+    fn add_part(&mut self, key: &str, fields: &[(String, Value)]) -> Result<(), Error> {
+        check_key(key)?;
+        let parts = match self.parts()? {
+            Some(at) => at,
+            None => {
+                // Before the simulator or the nodes, and the comments just
+                // above them, which are about them; else at the end.
+                let mut at = None;
+                for section in ["simulator", "nodes"] {
+                    if let Some(found) = self.find(None, section)? {
+                        at = Some(at.map_or(found, |at: usize| at.min(found)));
+                    }
+                }
+                match at {
+                    Some(mut at) => {
+                        while at > 0 && self.lines[at - 1].kind == Kind::Comment {
+                            at -= 1;
+                        }
+                        // Set apart as the section it comes before is.
+                        let mut lines = vec!["parts:".to_owned()];
+                        if at > 0 && self.lines[at - 1].kind == Kind::Blank {
+                            lines.push(String::new());
+                        }
+                        self.insert(at, lines);
+                        at
+                    }
+                    None => {
+                        let at = self
+                            .lines
+                            .iter()
+                            .rposition(|line| !matches!(line.kind, Kind::Blank))
+                            .map_or(0, |last| last + 1);
+                        self.insert(at, vec!["parts:".to_owned()]);
+                        at
+                    }
+                }
+            }
+        };
+        if self.find(Some(parts), key)?.is_some() {
+            return Err(cannot(format!("there is already a part `{key}`")));
+        }
+        let mut entries = IndexMap::new();
+        for (field, value) in fields {
+            check_key(field)?;
+            entries.insert(field.clone(), to_yaml(value));
+        }
+        let indent = " ".repeat(self.indent_in(parts)?);
+        let end = self.block_end(parts);
+        self.insert(end, vec![format!("{indent}{key}: {}", flow(&entries))]);
+        Ok(())
+    }
+
     fn remove_node(&mut self, name: &str) -> Result<(), Error> {
         let at = self.node(name)?;
         let indent = self.lines[at].indent;
@@ -679,6 +754,14 @@ fn check(text: &str, change: &Change) -> Result<(), Error> {
             to,
         } => entry(name, "topics", topic).and_then(Value::as_str) == Some(to),
         Change::RemoveTopic { node: name, topic } => entry(name, "topics", topic).is_none(),
+        Change::AddPart { key, fields } => doc
+            .get("parts")
+            .and_then(|parts| parts.get(key))
+            .is_some_and(|part| {
+                fields
+                    .iter()
+                    .all(|(field, value)| part.get(field).is_some_and(|found| same(found, value)))
+            }),
     };
     if ok {
         Ok(())
@@ -689,11 +772,17 @@ fn check(text: &str, change: &Change) -> Result<(), Error> {
     }
 }
 
-/// Equal values, where numbers compare by value (`1` and `1.0`).
+/// Equal values, where numbers compare by value (`1` and `1.0`), in
+/// lists too.
 fn same(a: &Value, b: &Value) -> bool {
-    match (a.as_f64(), b.as_f64()) {
-        (Some(x), Some(y)) => x == y,
-        _ => a == b,
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        _ => match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) => x == y,
+            _ => a == b,
+        },
     }
 }
 
@@ -963,6 +1052,92 @@ nodes:
         assert_eq!(
             after,
             "name: rover\nnodes:\n  avoid:\n    run: nodes/avoid.py  # from Kodora\n"
+        );
+    }
+
+    #[test]
+    fn parts_are_added_on_one_line_each() {
+        // No `parts:` yet: it comes before the simulator.
+        let text = change(
+            ROVER,
+            Change::AddPart {
+                key: "chassis".to_owned(),
+                fields: vec![("part".to_owned(), json!("chassis-2wd-acrylic"))],
+            },
+        );
+        assert!(
+            text.contains(
+                "name: rover\nparts:\n  chassis: { part: chassis-2wd-acrylic }\nsimulator:\n"
+            ),
+            "{text}"
+        );
+        let text = change(
+            &text,
+            Change::AddPart {
+                key: "lidar".to_owned(),
+                fields: vec![
+                    ("part".to_owned(), json!("rplidar-a1")),
+                    ("at".to_owned(), json!([0.045, -0.01])),
+                ],
+            },
+        );
+        assert!(
+            text.contains(
+                "  chassis: { part: chassis-2wd-acrylic }\n  lidar: { part: rplidar-a1, at: [0.045, -0.01] }\nsimulator:"
+            ),
+            "{text}"
+        );
+        // The rest is untouched.
+        assert!(
+            text.contains("      speed: 0.3            # m/s\n"),
+            "{text}"
+        );
+        let robot: Value = serde_saphyr::from_str(&text).unwrap();
+        assert_eq!(robot["parts"]["lidar"]["at"], json!([0.045, -0.01]));
+
+        let again = apply(
+            &text,
+            &Change::AddPart {
+                key: "lidar".to_owned(),
+                fields: vec![("part".to_owned(), json!("ld19"))],
+            },
+        );
+        assert!(
+            again
+                .unwrap_err()
+                .to_string()
+                .contains("already a part `lidar`")
+        );
+    }
+
+    #[test]
+    fn a_new_parts_section_keeps_the_comments_with_their_section() {
+        let text = "name: rover\n\n# What runs.\nnodes:\n  a:\n    run: a.py\nparts: {}\n";
+        // `parts: {}` becomes a block.
+        let added = change(
+            text,
+            Change::AddPart {
+                key: "chassis".to_owned(),
+                fields: vec![("part".to_owned(), json!("chassis-2wd-acrylic"))],
+            },
+        );
+        assert!(
+            added.ends_with("parts:\n  chassis: { part: chassis-2wd-acrylic }\n"),
+            "{added}"
+        );
+        // Without one, it comes before the comment about the nodes.
+        let added = change(
+            "name: rover\n\n# What runs.\nnodes:\n  a:\n    run: a.py\n",
+            Change::AddPart {
+                key: "chassis".to_owned(),
+                fields: vec![("part".to_owned(), json!("chassis-2wd-acrylic"))],
+            },
+        );
+        assert!(
+            added.starts_with(
+                "name: rover\n\nparts:\n  chassis: { part: chassis-2wd-acrylic }\n\n# What runs.\nnodes:\n"
+            ),
+            "{added}"
         );
     }
 

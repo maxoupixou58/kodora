@@ -11,6 +11,7 @@ repository.workspace = true
 kodora-core.workspace = true
 kodora-sim.workspace = true
 kodora-project.workspace = true
+kodora-parts.workspace = true
 eframe.workspace = true
 png.workspace = true
 rfd.workspace = true

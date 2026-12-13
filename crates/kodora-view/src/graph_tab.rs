@@ -59,8 +59,8 @@ const PENDING: Duration = Duration::from_secs(3);
 const ANIMATE_EVERY: Duration = Duration::from_millis(33);
 /// The keys that undo and redo a change. egui ignores a Shift that the
 /// shortcut does not name: redo is looked for first.
-const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
-const REDO: [KeyboardShortcut; 2] = [
+pub(crate) const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+pub(crate) const REDO: [KeyboardShortcut; 2] = [
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z),
     KeyboardShortcut::new(Modifiers::COMMAND, Key::Y),
 ];

@@ -179,9 +179,13 @@ pub struct Assembly {
     pub footprint: Vec<Point>,
     /// The parts that are nodes, in the order of robot.yaml.
     pub nodes: Vec<PartNode>,
+    /// The `parts:` section it was built from.
+    pub entries: IndexMap<String, Entry>,
     /// Where the bottom of the chassis is (z in the robot's frame), for the
     /// spacers drawn above casters.
     chassis_bottom: f64,
+    /// Where `at: [0, 0, 0]` is, in the robot's frame.
+    top: [f64; 3],
 }
 
 impl Assembly {
@@ -360,10 +364,43 @@ impl Assembly {
             drive,
             lidars,
             nodes: Vec::new(),
+            entries: entries.clone(),
             chassis_bottom: -origin[2],
+            top: [top[0] - origin[0], top[1] - origin[1], top[2] - origin[2]],
         };
         assembly.nodes = keys.iter().filter_map(|key| assembly.node(key)).collect();
         Ok(assembly)
+    }
+
+    /// Where `at: [0, 0, 0]` is in the robot's frame: the middle of the
+    /// top of the chassis, where parts are placed from.
+    pub fn top(&self) -> [f64; 3] {
+        self.top
+    }
+
+    /// The chassis, where it is.
+    pub fn chassis(&self) -> Option<&Placed> {
+        self.parts
+            .iter()
+            .find(|placed| placed.part.kind == Kind::Chassis)
+    }
+
+    /// The outline of the part `key` seen from above, in the robot's
+    /// frame: the convex hull of its blocks (empty for an unknown key).
+    pub fn outline(&self, key: &str) -> Vec<Point> {
+        let points: Vec<Point> = self
+            .parts
+            .iter()
+            .filter(|placed| placed.key == key)
+            .flat_map(|placed| {
+                placed
+                    .part
+                    .shape
+                    .iter()
+                    .flat_map(move |block| block_outline(placed, block))
+            })
+            .collect();
+        convex_hull(&points)
     }
 
     /// The node of the part `key`, if it is one.
@@ -1065,6 +1102,18 @@ lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
         // It scans in its turning head, 0.0425 m above its base.
         assert!(close(lidar.height, 0.044 + 0.003 + 0.05 + 0.0425));
         assert_eq!(pose("caster").z, 0.0, "on the floor");
+        // Parts are placed from the middle of the chassis's top.
+        let top = robot.top();
+        assert!(close(top[0], -0.045) && close(top[1], 0.0) && close(top[2], 0.047));
+        assert_eq!(robot.chassis().unwrap().key, "chassis");
+        assert_eq!(robot.entries.len(), 7);
+        // The chassis's plate, 0.21 × 0.15 m, seen from above.
+        let plate = robot.outline("chassis");
+        assert_eq!(plate.len(), 4);
+        let xs = plate.iter().map(|point| point.x);
+        let (min, max) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        assert!(close(min, -0.045 - 0.105) && close(max, -0.045 + 0.105));
+        assert!(robot.outline("nothing").is_empty());
     }
 
     #[test]

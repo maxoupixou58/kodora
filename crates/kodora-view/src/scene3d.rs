@@ -15,7 +15,9 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::ops::{Add, Mul, Neg, Sub};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
+use eframe::egui::{
+    self, Color32, Mesh, Painter, PointerButton, Pos2, Rect, Shape, Stroke, Vec2, pos2,
+};
 
 /// Faces around a cylinder.
 const SEGMENTS: usize = 24;
@@ -173,9 +175,43 @@ impl Camera {
             + lens.forward.flat() * (delta.y * along);
     }
 
+    /// Follows the mouse on `response`, a view of the scene: a drag turns
+    /// around the target, a right or middle drag (or Shift and a drag)
+    /// moves along the floor, the wheel zooms.
+    pub fn steer(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        let shift = ui.input(|input| input.modifiers.shift);
+        let delta = response.drag_delta();
+        if response.dragged_by(PointerButton::Secondary)
+            || response.dragged_by(PointerButton::Middle)
+            || (shift && response.dragged_by(PointerButton::Primary))
+        {
+            self.pan(delta, response.rect);
+        } else if response.dragged_by(PointerButton::Primary) {
+            self.orbit(delta);
+        }
+        if response.hovered() {
+            let (zoom, scroll) =
+                ui.input(|input| (input.zoom_delta(), input.smooth_scroll_delta().y));
+            self.zoom(zoom * (scroll / 200.0).exp());
+        }
+    }
+
+    /// The point of the level plane at `height` under `at`, a point of
+    /// `screen`; nothing when the plane is not in front of the camera
+    /// there.
+    pub fn on_plane(&self, screen: Rect, at: Pos2, height: f32) -> Option<Vec3> {
+        let lens = Lens::new(self, screen);
+        let ray = lens.ray(at);
+        if ray.z.abs() < 1e-6 {
+            return None;
+        }
+        let distance = (height - lens.eye.z) / ray.z;
+        (distance > 0.0).then(|| lens.eye + ray * distance)
+    }
+
     /// Comes closer by `factor` (more than 1), or goes away (less than 1).
     pub fn zoom(&mut self, factor: f32) {
-        self.distance = (self.distance / factor).clamp(0.2, 200.0);
+        self.distance = (self.distance / factor).clamp(0.05, 200.0);
     }
 }
 
@@ -460,11 +496,20 @@ pub struct Block {
     pub name: String,
 }
 
+/// A floor, from (0, 0) to (`width`, `height`), with a line every `step`
+/// meters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Floor {
+    pub width: f32,
+    pub height: f32,
+    pub color: Color32,
+    pub step: f32,
+}
+
 /// What a scene shows: a floor, blocks standing on it, lines and dots.
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
-    /// The floor, from (0, 0) to this corner, with a line every meter.
-    pub floor: Option<(f32, f32, Color32)>,
+    pub floor: Option<Floor>,
     /// Lines on the floor (where the robot went): drawn under the blocks.
     pub floor_lines: Vec<(Vec3, Vec3, Stroke)>,
     pub blocks: Vec<Block>,
@@ -504,7 +549,13 @@ pub fn paint(painter: &Painter, camera: &Camera, scene: &Scene, lit: Option<usiz
 fn shapes(lens: &Lens, scene: &Scene, lit: Option<usize>) -> (Vec<Shape>, usize) {
     let mut under = Vec::new();
     // The floor first: the camera stays above it, so it is behind all.
-    if let Some((width, height, color)) = scene.floor {
+    if let Some(Floor {
+        width,
+        height,
+        color,
+        step,
+    }) = scene.floor
+    {
         let corners = [
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(width, 0.0, 0.0),
@@ -520,17 +571,14 @@ fn shapes(lens: &Lens, scene: &Scene, lit: Option<usize>) -> (Vec<Shape>, usize)
                 under.push(Shape::line_segment(points, grid));
             }
         };
-        for x in 1..width.ceil() as i32 {
-            line(
-                Vec3::new(x as f32, 0.0, 0.0),
-                Vec3::new(x as f32, height, 0.0),
-            );
+        let step = step.max(0.001);
+        for k in 1..(width / step).ceil() as i32 {
+            let x = k as f32 * step;
+            line(Vec3::new(x, 0.0, 0.0), Vec3::new(x, height, 0.0));
         }
-        for y in 1..height.ceil() as i32 {
-            line(
-                Vec3::new(0.0, y as f32, 0.0),
-                Vec3::new(width, y as f32, 0.0),
-            );
+        for k in 1..(height / step).ceil() as i32 {
+            let y = k as f32 * step;
+            line(Vec3::new(0.0, y, 0.0), Vec3::new(width, y, 0.0));
         }
     }
     for &(a, b, stroke) in &scene.floor_lines {
@@ -876,7 +924,7 @@ mod tests {
         camera.orbit(vec2(0.0, 1000.0));
         assert_eq!(camera.pitch, MAX_PITCH);
         camera.zoom(1e6);
-        assert_eq!(camera.distance, 0.2);
+        assert_eq!(camera.distance, 0.05);
     }
 
     #[test]
@@ -893,6 +941,19 @@ mod tests {
         camera.pan(vec2(0.0, 30.0), screen());
         let below = camera.project(point, screen()).unwrap().0;
         assert!(below.y > after.y + 15.0, "{after:?} → {below:?}");
+    }
+
+    #[test]
+    fn the_pointer_finds_its_point_on_a_plane() {
+        let mut camera = Camera::fit(1.0, 1.0);
+        camera.orbit(vec2(40.0, 20.0));
+        for point in [Vec3::new(0.3, 0.6, 0.05), Vec3::new(0.8, 0.1, 0.05)] {
+            let (at, _) = camera.project(point, screen()).unwrap();
+            let found = camera.on_plane(screen(), at, 0.05).unwrap();
+            assert!((found - point).length() < 1e-4, "{point:?} → {found:?}");
+        }
+        // Above the horizon, the floor is not under the pointer.
+        assert_eq!(camera.on_plane(screen(), pos2(400.0, -5000.0), 0.0), None);
     }
 
     #[test]

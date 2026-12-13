@@ -58,7 +58,9 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      runner.rs (`kd run` started by the app, its output),
                      view.rs (the tabs, keyboard), link.rs (connection),
                      robot.rs (the simulated robot, in 2D or 3D) +
-                     scene3d.rs (blocks in 3D, the v0.5 prototype),
+                     scene3d.rs (blocks in 3D), build_tab.rs (the
+                     Build tab: the parts library, the robot in 3D, a
+                     part dragged onto the chassis),
                      graph_tab.rs (the node editor) + canvas.rs
                      (zoom and move) + node_card.rs (a node's card, its
                      fields) + wires.rs (where the wires go) +
@@ -212,7 +214,15 @@ Key decisions:
   refused once the file changed elsewhere; undoing a live parameter sets
   the old value in the node. Where the nodes are and which are folded is
   kept in `.kodora/graph.json` once the user moves or folds one.
-- The 3D view (Robot tab, 3D; later the robot builder) is a small
+- The Build tab (`kodora-view/src/build_tab.rs`, shown when the window
+  has the project folder) builds the robot from robot.yaml as `kd run`
+  does, and draws it in 3D with the library of parts beside it. A part
+  is dragged with egui's drag and drop; over the chassis, the robot is
+  built again with it (drawn tinted) and, once dropped, a line is added
+  to `parts:` (`Change::AddPart`, `at` from the middle of the chassis's
+  top on a grid of 5 mm, a key no node or part has). Its changes share
+  the graph's undo stack (`ProjectGraph`).
+- The 3D view (Robot tab, 3D; the Build tab) is a small
   renderer of our own on egui's painter (`kodora-view/src/scene3d.rs`):
   boxes and cylinders (standing, or lying along an axle), flat shading,
   faces turned away dropped and the others drawn from the farthest (no

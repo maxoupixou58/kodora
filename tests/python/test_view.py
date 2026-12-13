@@ -270,8 +270,12 @@ def test_window_tabs(tmp_path: Path) -> None:
     assert colors["robot"][SIMULATOR] == 0
 
 
-# The chassis-2wd-acrylic plate (parts/mechanics/chassis-2wd-acrylic.yaml).
+# The chassis-2wd-acrylic plate (parts/mechanics/chassis-2wd-acrylic.yaml),
+# and its top as the 3D view shades it.
 ACRYLIC = bytes((170, 205, 215))
+ACRYLIC_TOP = bytes((152, 183, 192))
+# The fill of egui's side panels: the parts library of the Build tab.
+PANEL = bytes((27, 27, 27))
 
 
 @needs_screen
@@ -287,7 +291,9 @@ def test_a_robot_made_of_parts_in_the_window(tmp_path: Path) -> None:
     )
     # A small world: the robot is large on the screen.
     (robot / "world.yaml").write_text("size: [1.0, 0.8]\nstart: [0.5, 0.4, 0.3]\n")
-    flat, solid, graph = screenshots(robot, [["--tab", "robot"], ["--3d"], ["--tab", "graph"]])
+    flat, solid, graph, build = screenshots(
+        robot, [["--tab", "robot"], ["--3d"], ["--tab", "graph"], ["--tab", "build"]]
+    )
     # From above, the plate in its colour; in 3D, its faces are shaded.
     assert png_colors(flat)[2][ACRYLIC] > 5_000, png_colors(flat)[2][ACRYLIC]
     assert solid != flat and len(solid) > 20_000, len(solid)
@@ -295,6 +301,10 @@ def test_a_robot_made_of_parts_in_the_window(tmp_path: Path) -> None:
     _, _, colors = png_colors(graph)
     assert colors[SIMULATOR] > 6_000, colors[SIMULATOR]
     assert colors[SCRIPT] > 3_000, colors[SCRIPT]
+    # The Build tab: the library of parts beside the robot, large in 3D.
+    _, _, colors = png_colors(build)
+    assert colors[PANEL] > 100_000, colors[PANEL]
+    assert colors[ACRYLIC_TOP] > 8_000, colors[ACRYLIC_TOP]
 
 
 @needs_screen
