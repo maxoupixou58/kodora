@@ -271,11 +271,10 @@ def test_window_tabs(tmp_path: Path) -> None:
 
 
 # The chassis-2wd-acrylic plate (parts/mechanics/chassis-2wd-acrylic.yaml),
-# and its top as the 3D view shades it.
+# and its top as the 3D view shades it (our colours: the panels around
+# follow the system's light or dark theme).
 ACRYLIC = bytes((170, 205, 215))
 ACRYLIC_TOP = bytes((152, 183, 192))
-# The fill of egui's side panels: the parts library of the Build tab.
-PANEL = bytes((27, 27, 27))
 
 
 @needs_screen
@@ -301,10 +300,11 @@ def test_a_robot_made_of_parts_in_the_window(tmp_path: Path) -> None:
     _, _, colors = png_colors(graph)
     assert colors[SIMULATOR] > 6_000, colors[SIMULATOR]
     assert colors[SCRIPT] > 3_000, colors[SCRIPT]
-    # The Build tab: the library of parts beside the robot, large in 3D.
+    # The Build tab: the robot large in 3D (the Robot tab, shown instead
+    # when the tab is not there, is from above).
     _, _, colors = png_colors(build)
-    assert colors[PANEL] > 100_000, colors[PANEL]
     assert colors[ACRYLIC_TOP] > 8_000, colors[ACRYLIC_TOP]
+    assert png_colors(solid)[2][ACRYLIC_TOP] < colors[ACRYLIC_TOP] / 2
 
 
 @needs_screen
