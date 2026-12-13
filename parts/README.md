@@ -165,6 +165,31 @@ it, Shift+D copies it and M adds its mirror image on the other side
   `start:` where each is (0 when not said); `pitch:` a screw's advance a
   turn (1 mm when not said). The parts on it move with it. Everything
   stays kinematic: no masses, no forces.
+- **Closed loops**: `link:` joins a part to another than the one it is on,
+  which closes a loop of parts: a four-bar linkage, a crank and its
+  slider, a gripper.
+
+  ```yaml
+  plate:   { shape: box, size: [0.2, 0.15, 0.003] }
+  crank:   { shape: box, size: [0.04, 0.01, 0.005], at: [-0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0], start: 30 } }
+  coupler: { shape: box, size: [0.1, 0.01, 0.005], on: crank, at: [0.02, -0.05], turn: -90, joint: { at: [-0.05, 0, 0] }, link: { to: rocker, at: [0.02, 0, 0] } }
+  rocker:  { shape: box, size: [0.04, 0.01, 0.005], at: [0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0] } }
+  ```
+
+  `link: rocker`, or `{ to: rocker, at: [x, y, z], type: revolute, axis:
+  z }`: the joint is on the part `to`, at `at:` from its anchor (as `at:`
+  of a part on it), its axis one of that part's; `type:` is one of the
+  eleven joints (`revolute` when not said). Place the parts assembled,
+  every joint at 0: the point of the part linked that goes with the link
+  is the one there then. The joints whose `start:` is written drive the
+  loop and stay where they say; the others follow, kept on the same
+  branch (a four-bar linkage does not cross). The window shows the
+  robot's **mobility** `m` (the motions left free, wheels and servos
+  included) and its **degree of hyperstatism** `h` (equations that repeat
+  others: a planar four-bar linkage of revolute joints has `m = 1` and
+  `h = 3`, since its axes must be parallel; a ball joint in place of one
+  of them gives `h = 1`). They come from the rank `r` of the links'
+  equations where the robot is: `m = motions − r`, `h = equations − r`.
 - **Basic shapes**: `shape:` instead of `part:`, with its sizes in meters
   (`box` and `pyramid`: `size: [x, y, z]`; `cylinder` and `cone`:
   `radius`, `height`; `sphere`: `radius`; `torus`: `radius`, `tube`),
@@ -206,4 +231,5 @@ that is not a battery), KD1206 an empty `parts:`, KD1207 an unknown part
 named by `on:` or `power:`, or an unknown mount, KD1208 parts fixed on
 each other in a loop, KD1209 a `joint:` that cannot be (a part on a
 servo that slides, a `start:` outside its `range:`, values that are not
-one per motion).
+one per motion), KD1210 a `link:` that cannot be (a part linked to
+itself, a `pitch:` on a joint that is not a screw).

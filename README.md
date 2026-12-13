@@ -321,7 +321,10 @@ running system, in tabs, even without a simulator:
   Shift+D copies it, M adds its mirror image on the other side; Ctrl+Z
   undoes. A part can move on the part it is on (`joint:`, the eleven
   joints of kinematic diagrams: a hinge, a slide, a ball joint…): drag
-  it, or its sliders on the card, to move its joint.
+  it, or its sliders on the card, to move its joint. `link:` closes a
+  loop (a four-bar linkage, a crank and its slider): the other parts
+  follow the one dragged, and the status bar shows the mechanism's
+  mobility and degree of hyperstatism.
 
 ![The Graph tab: the cards of the simulator and the avoid node, wired by their topics, with each topic's rate and latest value, and the parameters of avoid as fields](docs/images/debug-window.png)
 

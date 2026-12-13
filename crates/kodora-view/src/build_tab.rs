@@ -174,6 +174,11 @@ enum Action {
         key: String,
         entry: Result<Box<Entry>, String>,
     },
+    /// Wait for a click on the robot: where the link of this part is.
+    PickLink(String),
+    /// The link of this part is at this point of the part it is linked
+    /// to, from its anchor.
+    Linked { key: String, at: [f64; 3] },
     /// What was asked cannot be done, for this reason.
     Refused(String),
     /// Put the parts carried away, or the part moved back.
@@ -201,6 +206,8 @@ pub struct BuildTab {
     moving: Option<String>,
     /// The joint being moved, its part dragged with the pointer.
     posing: Option<Posing>,
+    /// The part whose link's point is picked with the next click.
+    picking: Option<String>,
 }
 
 impl BuildTab {
@@ -256,6 +263,7 @@ impl BuildTab {
             carried,
             moving,
             posing,
+            picking,
         } = self;
         let library = built.as_ref().map(|built| &built.library);
         egui::Panel::left("build_library")
@@ -302,6 +310,7 @@ impl BuildTab {
                         CardAction::Turn(degrees) => Action::Turn(key, degrees),
                         CardAction::Copy => Action::Copy(key),
                         CardAction::Mirror => Action::Mirror(key),
+                        CardAction::PickLink => Action::PickLink(key),
                         CardAction::Close => Action::Select(None),
                     })
                 }
@@ -327,6 +336,7 @@ impl BuildTab {
             selected: selected.as_deref(),
             carried: carried.as_ref(),
             moving: moving.as_deref(),
+            picking: picking.as_deref(),
         };
         let asked = egui::CentralPanel::no_frame()
             .show(ui, |ui| scene(ui, camera, posing, edit, library, view))
@@ -345,7 +355,10 @@ impl BuildTab {
             ui.input(|input| input.key_pressed(key) && input.modifiers == modifiers)
         };
         if pressed(Key::Escape, Modifiers::NONE) {
-            let busy = self.carried.is_some() || self.moving.is_some() || self.posing.is_some();
+            let busy = self.carried.is_some()
+                || self.moving.is_some()
+                || self.posing.is_some()
+                || self.picking.is_some();
             actions.push(if busy {
                 Action::Cancel
             } else {
@@ -405,7 +418,7 @@ impl BuildTab {
         match action {
             Action::Select(key) => self.selected = key,
             Action::Cancel => {
-                (self.carried, self.moving) = (None, None);
+                (self.carried, self.moving, self.picking) = (None, None, None);
                 // The joint goes back where robot.yaml has it.
                 if self.posing.take().is_some()
                     && let Some(draft) = &mut self.draft
@@ -434,14 +447,41 @@ impl BuildTab {
                 }
             }
             Action::Refused(why) => refused(edit, why),
+            Action::PickLink(key) => self.picking = Some(key),
+            Action::Linked { key, at } => {
+                self.picking = None;
+                if let Some(link) = self
+                    .draft
+                    .as_mut()
+                    .filter(|draft| draft.key == key)
+                    .and_then(|draft| draft.entry.link.as_mut())
+                {
+                    link.at = (at != [0.0; 3]).then(|| at.to_vec());
+                    self.act(Action::Commit, edit, robot);
+                }
+            }
             Action::Remove(key) => {
                 let Some(robot) = robot else { return };
                 let keys = parts_edit::subtree(robot, &key);
-                // Those on it first: every step leaves robot.yaml valid.
-                let changes: Vec<Change> = keys
-                    .iter()
-                    .rev()
-                    .map(|key| Change::RemovePart { key: key.clone() })
+                // The links to them first, then those on it: every step
+                // leaves robot.yaml valid.
+                let unlinked = robot.entries.iter().filter(|(other, entry)| {
+                    !keys.contains(other)
+                        && entry
+                            .link
+                            .as_ref()
+                            .is_some_and(|link| keys.contains(&link.to))
+                });
+                let changes: Vec<Change> = unlinked
+                    .map(|(other, _)| Change::RemovePartField {
+                        key: other.clone(),
+                        field: "link".to_owned(),
+                    })
+                    .chain(
+                        keys.iter()
+                            .rev()
+                            .map(|key| Change::RemovePart { key: key.clone() }),
+                    )
                     .collect();
                 let done = match keys.len() {
                     0 => return,
@@ -690,6 +730,8 @@ struct View<'a> {
     carried: Option<&'a Carried>,
     /// The part being moved.
     moving: Option<&'a str>,
+    /// The part whose link's point is picked.
+    picking: Option<&'a str>,
 }
 
 /// Parts being added or moved under the pointer, as they would be
@@ -941,6 +983,15 @@ fn scene(
             scene.dots.push((at(frame.origin), 3.0, JOINT));
         }
     }
+    // Where links close loops: blue, or orange where a loop is open.
+    if let Some(shown) = view.shown.filter(|_| ghost.is_none()) {
+        for link in &shown.links {
+            let [x, y, z] = link.frame.origin;
+            let at = Vec3::new((x + middle) as f32, (y + middle) as f32, z as f32);
+            let color = if link.closed { JOINT } else { WARNING };
+            scene.dots.push((at, 4.0, color));
+        }
+    }
 
     painter.rect_filled(screen, 0.0, BACKGROUND);
     let pointed = response
@@ -1049,6 +1100,33 @@ fn scene(
         }
         return None;
     }
+    if let Some(key) = view.picking {
+        if response.clicked() {
+            return Some(
+                match picked_link(&camera, screen, pointer, &pose, view.shown, key) {
+                    Some(at) => Action::Linked {
+                        key: key.to_owned(),
+                        at,
+                    },
+                    None => Action::Refused(
+                        "click on a part of the robot, where the two parts are joined".to_owned(),
+                    ),
+                },
+            );
+        }
+        if response.secondary_clicked() {
+            return Some(Action::Cancel);
+        }
+        if let Some(at) = pointer.filter(|at| screen.contains(*at)) {
+            note(
+                &painter,
+                at + Vec2::new(16.0, 16.0),
+                "click where it is joined · Esc: cancel",
+                GOOD,
+            );
+        }
+        return None;
+    }
     let put = dropped.is_some() || (view.carried.is_some() && response.clicked());
     if put {
         return match ghost {
@@ -1085,6 +1163,28 @@ fn scene(
         return Some(Action::Select(key));
     }
     None
+}
+
+/// The point under the pointer `at` of `screen`, on any part of `robot`,
+/// from the anchor of the part the link of `key` goes to, in its frame (m,
+/// to the hundredth of a millimeter).
+fn picked_link(
+    camera: &Camera,
+    screen: Rect,
+    at: Option<Pos2>,
+    pose: &Pose,
+    robot: Option<&Assembly>,
+    key: &str,
+) -> Option<[f64; 3]> {
+    let robot = robot?;
+    let to = robot.entries.get(key)?.link.as_ref()?.to.clone();
+    let other = robot.placed(&to)?;
+    let hit = face(camera, screen, at?, pose, robot, &[])?;
+    let local = other.frame.seen(&Frame3::standing(hit.point, 0.0)).origin;
+    let anchor = other.part.anchor();
+    Some(std::array::from_fn(|i| {
+        parts_edit::round(local[i] - anchor[i])
+    }))
 }
 
 /// What a drag started on the part selected does.
@@ -1301,6 +1401,7 @@ fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
                         text.push_str(&format!(" · top speed {:.2} m/s", drive.max_speed));
                     }
                     ui.colored_label(MUTED, text);
+                    mobility_label(ui, parts);
                     // Why it does not drive, or lean: the first note, all
                     // of them under the pointer.
                     if let Some(first) = parts.notes.first() {
@@ -1348,6 +1449,34 @@ fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
             }
         });
     });
+}
+
+/// How free the robot is to move, once it has joints: its mobility and,
+/// with loops, its degree of hyperstatism, how they are found under the
+/// pointer.
+fn mobility_label(ui: &mut egui::Ui, robot: &Assembly) {
+    let mobility = robot.mobility;
+    if mobility.motions == 0 {
+        return;
+    }
+    let mut text = format!("· mobility {}", mobility.mobility());
+    if !robot.links.is_empty() {
+        text.push_str(&format!(" · hyperstatic {}", mobility.hyperstatism()));
+    }
+    let about = format!(
+        "The joints let {} motions; the links that close loops give {} equations, of which {} \
+         are independent (the rank r of their derivatives, where the robot is).\n\
+         Mobility m = motions − r = {}: how many motions are left free, wheels and servos \
+         included.\n\
+         Hyperstatism h = equations − r = {}: equations that repeat others; a hyperstatic \
+         mechanism needs precise parts (parallel axes…) or play to be built.",
+        mobility.motions,
+        mobility.equations,
+        mobility.rank,
+        mobility.mobility(),
+        mobility.hyperstatism()
+    );
+    ui.colored_label(MUTED, text).on_hover_text(about);
 }
 
 /// `text` on a dark label at `at`, kept inside the painter's area.
@@ -2089,5 +2218,113 @@ nodes:
         reread(&tmp, &mut edit);
         let turned = start(&edit).expect("written");
         assert!(turned > 0.0 && turned <= 180.0, "{turned}");
+    }
+
+    /// A parallelogram four-bar linkage: crank, coupler, rocker, the
+    /// coupler linked to the rocker's top.
+    const FOUR_BAR: &str = "name: linkage
+parts:
+  plate: { shape: box, size: [0.2, 0.15, 0.003] }
+  crank: { shape: box, size: [0.04, 0.01, 0.005], at: [-0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0] } }
+  coupler: { shape: box, size: [0.1, 0.01, 0.005], on: crank, at: [0.02, -0.05], turn: -90, joint: { at: [-0.05, 0, 0] }, link: { to: rocker, at: [0.02, 0, 0] } }
+  rocker: { shape: box, size: [0.04, 0.01, 0.005], at: [0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0] } }
+nodes:
+  brain:
+    use: avoid
+";
+
+    /// Where the joint of `key` is in the robot of robot.yaml.
+    fn joint_value(edit: &ProjectGraph, key: &str) -> f64 {
+        assembly(edit)
+            .joints
+            .iter()
+            .find(|joint| joint.key == key)
+            .unwrap()
+            .values[0]
+    }
+
+    #[test]
+    fn a_crank_dragged_moves_its_linkage() {
+        let (tmp, mut edit) = project(FOUR_BAR);
+        let robot = assembly(&edit);
+        assert_eq!(robot.mobility.mobility(), 1);
+        assert_eq!(robot.mobility.hyperstatism(), 3);
+        let mut window = Window::new(&mut edit);
+        window.tab.selected = Some("crank".to_owned());
+        window.settle(&mut edit);
+        // From the crank's middle, 30° around its joint.
+        let (radius, angle) = (0.025_f64, 30_f64.to_radians());
+        let from = window.on_screen([-0.05, radius, 0.008]);
+        let to = window.on_screen([-0.05 - radius * angle.sin(), radius * angle.cos(), 0.003]);
+        window.drag(&mut edit, from, to);
+        reread(&tmp, &mut edit);
+        let crank = joint_value(&edit, "crank");
+        assert!((20.0..40.0).contains(&crank), "{crank}");
+        // The rocker followed, its `start:` not written: the crank drives.
+        assert!((joint_value(&edit, "rocker") - crank).abs() < 1e-3);
+        assert!(
+            assembly(&edit).entries["rocker"]
+                .joint
+                .as_ref()
+                .unwrap()
+                .start
+                .is_none()
+        );
+        assert!(assembly(&edit).links[0].closed);
+        assert_eq!(assembly(&edit).notes, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_point_of_a_link_is_picked_on_the_robot() {
+        let (tmp, mut edit) = project(FOUR_BAR);
+        let mut window = Window::new(&mut edit);
+        window.tab.selected = Some("coupler".to_owned());
+        window.settle(&mut edit);
+        let robot = assembly(&edit);
+        window.tab.act(
+            Action::PickLink("coupler".to_owned()),
+            &mut edit,
+            Some(&robot),
+        );
+        // A click on the rocker's middle: the link goes there, from the
+        // rocker's anchor.
+        let middle = window.on_screen([0.05, 0.02, 0.008]);
+        window.click(&mut edit, middle);
+        assert_eq!(window.tab.picking, None);
+        reread(&tmp, &mut edit);
+        let link = assembly(&edit).entries["coupler"].link.clone().unwrap();
+        assert_eq!(link.to, "rocker");
+        let at = link.at.unwrap_or_default();
+        assert!(at.iter().all(|value| value.abs() < 0.002), "{at:?}");
+        // The coupler's point that goes with it is the one there when
+        // every joint is at 0: the loop is closed, the link drawn there.
+        let built = assembly(&edit);
+        assert!(built.links[0].closed);
+        let rocker = built.placed("rocker").unwrap().frame;
+        let middle = rocker.point([0.0, 0.0, 0.005]);
+        let origin = built.links[0].frame.origin;
+        assert!(
+            (0..3).all(|i| (origin[i] - middle[i]).abs() < 0.002),
+            "{origin:?}"
+        );
+        assert_eq!(built.mobility.mobility(), 1);
+    }
+
+    #[test]
+    fn a_part_removed_takes_the_links_to_it_away() {
+        let (tmp, mut edit) = project(FOUR_BAR);
+        let mut window = Window::new(&mut edit);
+        let robot = assembly(&edit);
+        window
+            .tab
+            .act(Action::Remove("rocker".to_owned()), &mut edit, Some(&robot));
+        let yaml = robot_yaml(&tmp);
+        assert!(!yaml.contains("rocker"), "{yaml}");
+        assert!(yaml.contains("  coupler: { shape: box"), "{yaml}");
+        reread(&tmp, &mut edit);
+        assert!(assembly(&edit).links.is_empty());
+        // One step back.
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        assert_eq!(robot_yaml(&tmp), FOUR_BAR);
     }
 }

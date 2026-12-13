@@ -239,10 +239,15 @@ stranger. The blocks that remain become:
     travel. In the Build tab, a part with a joint is dragged to move its
     joint (Ctrl+drag moves the part); its card has the joint's type,
     axis, a slider for each motion and its limits.
-  - **R3d.** Closed mechanisms (crank and slider, four-bar linkage,
-    gripper): `link:` closes a loop, a solver keeps it closed when the
-    driving part moves, and the window shows the mobility and the degree
-    of hyperstatism.
+  - **R3d, done.** Closed mechanisms (crank and slider, four-bar
+    linkage, gripper): `link:` joins a part to another than the one it is
+    on, at a point of that part, with one of the eleven joints. A solver
+    (damped least squares, from the parts placed assembled, step by step
+    so that a linkage keeps its branch) keeps the loops closed: the joints
+    whose `start:` is written drive, the others follow. The status bar
+    shows the mobility and the degree of hyperstatism, from the rank of
+    the links' equations; the card links a part and picks the point on
+    the robot.
 - **R4.** `main.py` and the `robot` object; the mobile robot template
   becomes a robot of parts, and a new project can start empty.
 - **R5.** The checks and the shopping list, with the servos' torque (each

@@ -47,8 +47,8 @@ use kodora_sim::{
 };
 use serde::Deserialize;
 
-use crate::joint::{JointKind, JointSpec, Motion, PITCH, axes_along};
-use crate::mechanism::{Joint, Moving, Tree};
+use crate::joint::{JointKind, JointSpec, LinkSpec, Motion, PITCH, axes_along};
+use crate::mechanism::{Closed, Closing, Joint, Link, Mobility, Moving, Tree};
 use crate::shape::{Material, Sizes, shape_part};
 use crate::{Axis, Color, Kind, Library, OUTPUT, Part, PartError, Spec, Turn};
 
@@ -90,6 +90,9 @@ pub struct Entry {
     /// How it moves on the part it is on (see [`JointSpec`]): fixed when
     /// not said, but on the output of a motor or a servo.
     pub joint: Option<JointSpec>,
+    /// A joint with another part than the one it is on, which closes a
+    /// loop (see [`LinkSpec`]).
+    pub link: Option<LinkSpec>,
     /// The key of the battery, regulator or driver that powers it.
     pub power: Option<String>,
     /// The output voltage an adjustable regulator is set to (V).
@@ -105,7 +108,7 @@ impl Entry {
     /// Its fields, in the order robot.yaml writes them.
     pub const FIELDS: &[&str] = &[
         "part", "shape", "size", "radius", "height", "tube", "material", "color", "on", "at",
-        "turn", "joint", "power", "voltage", "port", "topics",
+        "turn", "joint", "link", "power", "voltage", "port", "topics",
     ];
 
     /// The sizes of its basic shape.
@@ -261,6 +264,11 @@ pub struct Assembly {
     /// they are: those written (`joint:`), and the turn of what is on a
     /// motor or a servo.
     pub joints: Vec<Joint>,
+    /// The links that close loops, where they are.
+    pub links: Vec<Link>,
+    /// How free the robot is to move: its joints' motions, its links'
+    /// equations, and their rank.
+    pub mobility: Mobility,
     pub drive: Option<Drive>,
     pub lidars: Vec<Lidar>,
     /// The outline of the robot seen from above (counter-clockwise).
@@ -349,7 +357,26 @@ impl Assembly {
             let joint = joint_of(key, entry, on, holder, local)?;
             tree.push(key, tree.index(on), local, joint);
         }
-        let values = tree.starts();
+        // The links, each with the part it closes a loop with.
+        for (key, entry) in entries {
+            let Some(link) = &entry.link else { continue };
+            let other = reference_to(key, "link", &link.to, &keys, &parts)?;
+            let (Some(part), Some(to)) = (tree.index(key), tree.index(&link.to)) else {
+                continue;
+            };
+            tree.link(Closing {
+                key: key.clone(),
+                to_key: link.to.clone(),
+                part,
+                to,
+                on_to: link_frame(key, link, other)?,
+                on_part: Frame3::default(),
+                kind: link.kind(),
+                pitch: link.pitch.unwrap_or(PITCH),
+            });
+        }
+        let (values, closed) = tree.close();
+        let mut notes = Vec::new();
         let posed = tree.frames(&values);
         let rests = tree.rests(&posed);
         let frame_at = |key: &str| tree.index(key).map_or(Frame3::default(), |at| posed[at]);
@@ -374,7 +401,6 @@ impl Assembly {
             .map(Placed::bottom)
             .fold(f64::INFINITY, f64::min);
         let lowest = if lowest.is_finite() { lowest } else { 0.0 };
-        let mut notes = Vec::new();
         let found = find_drive(&placed, lowest, &mut notes);
         let origin = match &found {
             Some(found) => found.center,
@@ -387,6 +413,26 @@ impl Assembly {
         }
         let shifted: Vec<Frame3> = posed.iter().map(|frame| frame.moved(shift)).collect();
         let joints = tree.joints(&values, &shifted);
+        let links = tree.link_frames(&shifted);
+        let mobility = tree.mobility(&values);
+        match closed {
+            Closed::Yes => {}
+            Closed::Moved => notes.push(
+                "the loops are closed, but only by moving joints away from their `start:`: in \
+                 a loop, write `start:` on the joints that drive it only"
+                    .to_owned(),
+            ),
+            Closed::No => {
+                for link in links.iter().filter(|link| !link.closed) {
+                    notes.push(format!(
+                        "{}: its link to `{}` does not close the loop: the joints in it cannot \
+                         reach (their `range:`, or a `start:` too far); its parts are shown \
+                         where their joints start",
+                        link.key, link.to
+                    ));
+                }
+            }
+        }
 
         // Casters stand on the floor, with spacers up to what holds them.
         let mut spacers = Vec::new();
@@ -483,6 +529,8 @@ impl Assembly {
             footprint: convex_hull(&outline),
             parts: placed,
             joints,
+            links,
+            mobility,
             drive,
             lidars,
             nodes: Vec::new(),
@@ -685,6 +733,7 @@ fn check_entry(
             ("at", entry.at.is_some()),
             ("turn", entry.turn.is_some()),
             ("joint", entry.joint.is_some()),
+            ("link", entry.link.is_some()),
         ] {
             if given {
                 return Err(invalid(
@@ -1020,7 +1069,50 @@ fn joint_of(
         ranges,
         start,
         output,
+        held: spec.start.is_some(),
     }))
+}
+
+/// The frame of the link of the part `key`, on the part it is linked to
+/// (`other`), in that part's frame: at `at:` from its anchor, its z along
+/// `axis:`.
+fn link_frame(key: &str, link: &LinkSpec, other: &Part) -> Result<Frame3, PartError> {
+    let wrong = |message: String, fix: &str| {
+        PartError::new(
+            "KD1210",
+            format!("in robot.yaml, `parts: {key}`, `link:`: {message}"),
+        )
+        .with_fix(fix.to_owned())
+    };
+    if link.to == key {
+        return Err(wrong(
+            "it links the part to itself".to_owned(),
+            "`to:` names another part, the one it is linked to",
+        ));
+    }
+    let kind = link.kind();
+    if link.pitch.is_some() && kind != JointKind::Helical {
+        return Err(wrong(
+            format!("`pitch:` is for a helical joint, and this one is {kind}"),
+            "remove `pitch:`, or write `type: helical`",
+        ));
+    }
+    let at = match link.at.as_deref() {
+        None => [0.0; 3],
+        Some(at) if at.len() <= 3 => {
+            let get = |i: usize| at.get(i).copied().unwrap_or_default();
+            [get(0), get(1), get(2)]
+        }
+        Some(_) => {
+            return Err(wrong(
+                "`at:` has more than three numbers".to_owned(),
+                "write `at: [x, y, z]`, in meters from the anchor of the part it is linked to",
+            ));
+        }
+    };
+    let anchor = other.anchor();
+    let point = [anchor[0] + at[0], anchor[1] + at[1], anchor[2] + at[2]];
+    Ok(Frame3::standing(point, 0.0).then(&axes_along(link.axis.unwrap_or_default())))
 }
 
 /// The wheels that drive, found before the robot's frame is known.
@@ -1837,6 +1929,174 @@ wheel_right: { part: wheel-65mm, on: motor_right }
         // The reference does not move.
         let err = error("box: { shape: box, size: [0.1, 0.08, 0.1], joint: revolute }\n");
         assert!(err.message.contains("so it has no `joint:`"), "{err}");
+    }
+
+    /// A parallelogram four-bar linkage on a plate: a crank and a rocker
+    /// standing along y, 0.04 m long, 0.1 m apart, and a coupler between
+    /// their tops, linked to the rocker's top.
+    const FOUR_BAR: &str = "
+plate:   { shape: box, size: [0.2, 0.15, 0.003] }
+crank:   { shape: box, size: [0.04, 0.01, 0.005], at: [-0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0], start: 30 } }
+coupler: { shape: box, size: [0.1, 0.01, 0.005], on: crank, at: [0.02, -0.05], turn: -90, joint: { at: [-0.05, 0, 0] }, link: { to: rocker, at: [0.02, 0, 0] } }
+rocker:  { shape: box, size: [0.04, 0.01, 0.005], at: [0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0] } }
+";
+
+    #[test]
+    fn a_four_bar_linkage_stays_closed_as_its_crank_turns() {
+        let robot = build(FOUR_BAR).unwrap();
+        assert_eq!(robot.notes, Vec::<String>::new());
+        // The crank at 30°, as written; the rocker follows it, and the
+        // coupler stays along x: a parallelogram.
+        let value = |key: &str| {
+            robot
+                .joints
+                .iter()
+                .find(|joint| joint.key == key)
+                .unwrap()
+                .values[0]
+        };
+        assert!(close(value("crank"), 30.0));
+        assert!((value("rocker") - 30.0).abs() < 1e-6, "{}", value("rocker"));
+        let coupler = robot.placed("coupler").unwrap().frame;
+        assert!(close3(coupler.x, [1.0, 0.0, 0.0]), "{coupler:?}");
+        // Its link is closed: the coupler's end is on the rocker's top.
+        assert_eq!(robot.links.len(), 1);
+        let link = &robot.links[0];
+        assert!(link.closed);
+        assert_eq!((link.key.as_str(), link.to.as_str()), ("coupler", "rocker"));
+        let rocker = robot.placed("rocker").unwrap().frame;
+        let top = rocker.point([0.02, 0.0, 0.005]);
+        assert!(close3(link.frame.origin, top), "{:?} {top:?}", link.frame);
+        // Three joints, five equations of rank 2: it moves one way, and
+        // three equations repeat others (its axes must be parallel).
+        assert_eq!(
+            robot.mobility,
+            Mobility {
+                motions: 3,
+                equations: 5,
+                rank: 2
+            }
+        );
+        assert_eq!(robot.mobility.mobility(), 1);
+        assert_eq!(robot.mobility.hyperstatism(), 3);
+    }
+
+    #[test]
+    fn a_ball_joint_makes_a_linkage_less_hyperstatic() {
+        let robot = build(&FOUR_BAR.replace(
+            "link: { to: rocker, at: [0.02, 0, 0] }",
+            "link: { to: rocker, at: [0.02, 0, 0], type: spherical }",
+        ))
+        .unwrap();
+        assert_eq!(robot.mobility.mobility(), 1);
+        assert_eq!(robot.mobility.hyperstatism(), 1);
+        assert!(robot.links[0].closed);
+    }
+
+    #[test]
+    fn a_crank_drives_a_slider() {
+        // A crank 0.02 m long, a rod 0.08 m long on its end, and a slider
+        // along x on the plate, linked to the rod's other end (1 cm
+        // behind the slider's middle).
+        let robot = build(
+            "plate:  { shape: box, size: [0.2, 0.15, 0.003] }\n\
+             crank:  { shape: box, size: [0.02, 0.01, 0.005], at: [-0.05, 0], joint: { at: [-0.01, 0, 0], start: 90 } }\n\
+             rod:    { shape: box, size: [0.08, 0.01, 0.005], on: crank, at: [0.05, 0], joint: { at: [-0.04, 0, 0] }, link: { to: slider, at: [-0.01, 0, 0] } }\n\
+             slider: { shape: box, size: [0.02, 0.02, 0.01], at: [0.05, 0], joint: { type: prismatic, axis: x, range: [-0.1, 0.1] } }\n",
+        )
+        .unwrap();
+        assert_eq!(robot.notes, Vec::<String>::new());
+        // The crank's end goes from x = -0.04 to (-0.06, 0.02); the rod,
+        // 0.08 m, ends on the x axis at -0.06 + √(0.08² - 0.02²).
+        let slider = robot
+            .joints
+            .iter()
+            .find(|joint| joint.key == "slider")
+            .unwrap()
+            .values[0];
+        let end = -0.06 + (0.08_f64.powi(2) - 0.02_f64.powi(2)).sqrt();
+        assert!((slider - (end - 0.04)).abs() < 1e-6, "{slider}");
+        assert_eq!(robot.mobility.mobility(), 1);
+        assert_eq!(robot.mobility.hyperstatism(), 3);
+    }
+
+    #[test]
+    fn a_loop_that_cannot_close_says_so() {
+        // The rocker cannot turn: the crank cannot either, and both say
+        // where they are.
+        let stuck = FOUR_BAR.replace(
+            "rocker:  { shape: box, size: [0.04, 0.01, 0.005], at: [0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0] } }",
+            "rocker:  { shape: box, size: [0.04, 0.01, 0.005], at: [0.05, 0.02], turn: 90, joint: { at: [-0.02, 0, 0], range: [-5, 5] } }",
+        );
+        let robot = build(&stuck).unwrap();
+        assert_eq!(robot.notes.len(), 1, "{:?}", robot.notes);
+        assert!(
+            robot.notes[0].starts_with("coupler: its link to `rocker` does not close the loop")
+                || robot.notes[0].starts_with("the loops are closed, but only by moving"),
+            "{:?}",
+            robot.notes
+        );
+        // Two joints held in a loop that moves one way: the solver moves
+        // them both.
+        let both = FOUR_BAR.replace(
+            "turn: 90, joint: { at: [-0.02, 0, 0] } }",
+            "turn: 90, joint: { at: [-0.02, 0, 0], start: 10 } }",
+        );
+        let robot = build(&both).unwrap();
+        assert_eq!(
+            robot.notes,
+            [
+                "the loops are closed, but only by moving joints away from their `start:`: in \
+              a loop, write `start:` on the joints that drive it only"
+            ]
+        );
+        assert!(robot.links[0].closed);
+    }
+
+    #[test]
+    fn mistakes_in_a_link_are_explained() {
+        let err = error(&FOUR_BAR.replace("to: rocker", "to: rockr"));
+        assert_eq!(err.code, "KD1207");
+        assert!(err.to_string().contains("did you mean `rocker`"), "{err}");
+        let err = error(&FOUR_BAR.replace("to: rocker", "to: coupler"));
+        assert_eq!(err.code, "KD1210");
+        assert!(err.message.contains("it links the part to itself"), "{err}");
+        let err =
+            error(&FOUR_BAR.replace("at: [0.02, 0, 0] }", "at: [0.02, 0, 0], pitch: 0.001 }"));
+        assert_eq!(err.code, "KD1210");
+        let err = error(&FOUR_BAR.replace("at: [0.02, 0, 0] }", "at: [0.02, 0, 0, 0] }"));
+        assert!(err.message.contains("more than three numbers"), "{err}");
+        let err = error("plate: { shape: box, size: [0.2, 0.15, 0.003], link: plate }\n");
+        assert!(err.message.contains("so it has no `link:`"), "{err}");
+    }
+
+    #[test]
+    fn each_link_takes_the_equations_its_joint_does_not_let_move() {
+        // A link of each kind on a part that moves as that joint does: its
+        // equations are 0 wherever the joint is, and they are six less
+        // its motions.
+        for kind in JointKind::ALL {
+            let motions = kind.motions();
+            let values: Vec<f64> = motions
+                .iter()
+                .enumerate()
+                .map(|(i, motion)| {
+                    if motion.turns() {
+                        20.0 + 7.0 * i as f64
+                    } else {
+                        0.01 * (i as f64 + 1.0)
+                    }
+                })
+                .collect();
+            let link = crate::mechanism::tests_link(kind);
+            let seen = kind.moved(&values, PITCH);
+            let equations = crate::mechanism::tests_equations(&link, &seen);
+            assert_eq!(equations.len(), 6 - motions.len(), "{kind}");
+            assert!(
+                equations.iter().all(|value| value.abs() < 1e-9),
+                "{kind}: {equations:?}"
+            );
+        }
     }
 
     #[test]

@@ -7,8 +7,8 @@
 
 use eframe::egui::{self, DragValue, RichText};
 use kodora_parts::{
-    Assembly, At, Axis, Color, Entry, JointKind, JointSpec, Kind, Material, Numbers, PITCH, Part,
-    Placed,
+    Assembly, At, Axis, Color, Entry, JointKind, JointSpec, Kind, LinkSpec, Material, Numbers,
+    PITCH, Part, Placed,
 };
 
 use crate::parts_edit::{power_sources, round, turn_of};
@@ -28,6 +28,8 @@ pub(crate) enum CardAction {
     Copy,
     /// Add its mirror image on the other side (M).
     Mirror,
+    /// Wait for a click on the robot: where its link is.
+    PickLink,
     /// Close the card: nothing is selected (Esc).
     Close,
 }
@@ -125,6 +127,9 @@ pub(crate) fn card(
         if !reference {
             place_fields(ui, entry, &mut done);
             joint_fields(ui, robot, placed, entry, &mut done);
+            if link_fields(ui, robot, placed, entry, &mut done) {
+                action = Some(CardAction::PickLink);
+            }
         }
         if entry.shape.is_some() {
             shape_fields(ui, entry, &mut done);
@@ -278,16 +283,17 @@ fn joint_fields(
     let found = robot
         .joints
         .iter()
-        .find(|joint| joint.key == placed.key && joint.kind == kind)
-        .map(|joint| joint.ranges.clone());
+        .find(|joint| joint.key == placed.key && joint.kind == kind);
     let ranges: Vec<[f64; 2]> = written
         .clone()
-        .or(found)
+        .or(found.map(|joint| joint.ranges.clone()))
         .unwrap_or_else(|| motions.iter().map(|motion| motion.range()).collect());
+    // Where it is: as written, or as a loop put it.
     let mut values = spec
         .start
         .as_ref()
         .and_then(|start| start.each(count))
+        .or(found.map(|joint| joint.values.clone()))
         .unwrap_or_else(|| vec![0.0; count]);
     let mut moved = false;
     for ((motion, value), range) in motions.iter().zip(&mut values).zip(&ranges) {
@@ -378,6 +384,138 @@ fn joint_fields(
         });
     }
     ui.add_space(6.0);
+}
+
+/// The part it is linked to, closing a loop (`link:`): which part, the
+/// joint between them, its axis and its point on that part. Returns
+/// whether its point is to be picked on the robot.
+fn link_fields(
+    ui: &mut egui::Ui,
+    robot: &Assembly,
+    placed: &Placed,
+    entry: &mut Entry,
+    done: &mut bool,
+) -> bool {
+    ui.label(RichText::new("Link").strong());
+    let now = entry.link.as_ref().map(|link| link.to.clone());
+    let mut picked = now.clone();
+    let others: Vec<&str> = robot
+        .parts
+        .iter()
+        .map(|other| other.key.as_str())
+        .filter(|key| *key != placed.key)
+        .collect();
+    ui.horizontal(|ui| {
+        ui.label("to   ");
+        egui::ComboBox::from_id_salt("kodora_card_link")
+            .selected_text(now.as_deref().unwrap_or("none"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut picked, None, "none");
+                for other in &others {
+                    ui.selectable_value(&mut picked, Some((*other).to_owned()), *other);
+                }
+            });
+    });
+    if picked != now {
+        let before = entry.link.clone().unwrap_or_default();
+        entry.link = picked.map(|to| LinkSpec { to, ..before });
+        *done = true;
+        return false;
+    }
+    let Some(link) = &mut entry.link else {
+        ui.colored_label(
+            MUTED,
+            "To close a loop (a four-bar linkage, a crank and its slider), link it to another \
+             part, where the two are joined when every joint is at 0.",
+        );
+        ui.add_space(6.0);
+        return false;
+    };
+    let kind = link.kind();
+    let mut chosen = kind;
+    ui.horizontal(|ui| {
+        ui.label("type ");
+        egui::ComboBox::from_id_salt("kodora_card_link_type")
+            .selected_text(kind.label())
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for each in JointKind::ALL {
+                    ui.selectable_value(&mut chosen, each, each.label());
+                }
+            });
+    });
+    if chosen != kind {
+        link.kind = (chosen != JointKind::Revolute).then_some(chosen);
+        if chosen != JointKind::Helical {
+            link.pitch = None;
+        }
+        *done = true;
+    }
+    let axis = link.axis.unwrap_or_default();
+    let mut turned = axis;
+    let name = |axis: Axis| match axis {
+        Axis::X => "x of the part linked to",
+        Axis::Y => "y of the part linked to",
+        Axis::Z => "z of the part linked to",
+    };
+    ui.horizontal(|ui| {
+        ui.label("axis ");
+        egui::ComboBox::from_id_salt("kodora_card_link_axis")
+            .selected_text(name(axis))
+            .show_ui(ui, |ui| {
+                for each in [Axis::X, Axis::Y, Axis::Z] {
+                    ui.selectable_value(&mut turned, each, name(each));
+                }
+            });
+    });
+    if turned != axis {
+        link.axis = (turned != Axis::Z).then_some(turned);
+        *done = true;
+    }
+    let mut millimeters = [0.0; 3];
+    if let Some(at) = &link.at {
+        for (to, meters) in millimeters.iter_mut().zip(at) {
+            *to = meters * 1000.0;
+        }
+    }
+    if three(ui, "point", &mut millimeters, " mm", done) {
+        let meters = millimeters.map(|value| round(value / 1000.0));
+        link.at = (meters != [0.0; 3]).then(|| meters.to_vec());
+    }
+    let pick = ui
+        .button("Pick the point on the robot")
+        .on_hover_text("then click where the two parts are joined")
+        .clicked();
+    if kind == JointKind::Helical {
+        let mut millimeters = link.pitch.unwrap_or(PITCH) * 1000.0;
+        ui.horizontal(|ui| {
+            ui.label("pitch");
+            let response = ui.add(
+                DragValue::new(&mut millimeters)
+                    .speed(0.05)
+                    .max_decimals(2)
+                    .range(0.01..=100.0)
+                    .suffix(" mm a turn"),
+            );
+            if response.changed() {
+                link.pitch = Some(round(millimeters / 1000.0));
+            }
+            *done |= let_go(&response);
+        });
+    }
+    let open = robot
+        .links
+        .iter()
+        .any(|found| found.key == placed.key && !found.closed);
+    if open {
+        ui.colored_label(
+            WARNING,
+            "The loop is open: the joints in it cannot reach (their range, or a `start:` too \
+             far).",
+        );
+    }
+    ui.add_space(6.0);
+    pick
 }
 
 /// The axis of the joint written on `entry`, and where it is on the part

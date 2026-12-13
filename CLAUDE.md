@@ -40,8 +40,9 @@ crates/kodora-parts  The parts library, pure library (no network): part.rs
                      and a project's own), assembly.rs (robot.yaml's
                      `parts:`, parts on parts → the simulator's robot,
                      its drive found, its look, a node per part),
-                     joint.rs (`joint:`, the eleven joints of ISO 3952)
-                     + mechanism.rs (the parts moved by their joints),
+                     joint.rs (`joint:` and `link:`, the eleven joints
+                     of ISO 3952) + mechanism.rs (the parts moved by
+                     their joints, loops closed by a solver, mobility),
                      shape.rs (basic shapes and their materials),
                      build.rs (builds `parts/` into the program)
 crates/kodora-project Robot projects, shared by the CLI and the window:
@@ -200,7 +201,17 @@ Key decisions:
   the parts on it move with it (`mechanism.rs`: holder · pivot · motion
   · pivot⁻¹ · placement). `Placed.rest` is where `at:` and `turn:` put a
   part, before its joint moves it: copies, mirror images and moves are
-  placed from it. Basic shapes (`shape: box` and its sizes, `material:` that
+  placed from it. `link:` joins a part to another than the one it is on
+  (a frame on that part, the same frame on the part linked where it is
+  with every joint at 0): it closes a loop, kept closed by damped least
+  squares (central differences, lengths in tenths of a meter), the
+  joints with a written `start:` held and reached step by step from 0;
+  else every joint moves, else the loop stays open, in `notes`. Each
+  link gives the equations its joint does not let move (six less its
+  motions); the rank of their derivatives gives the mobility and the
+  degree of hyperstatism (`Assembly.mobility`). Copies keep links inside
+  them, mirror images none; removing a part removes the links to it.
+  Basic shapes (`shape: box` and its sizes, `material:` that
   gives the mass, `kodora-parts/src/shape.rs`) stand beside the parts. The
   drive is found, not written: wheels on motors that touch the floor, axles
   across the robot, on both sides; the robot's frame is on the floor under
@@ -271,11 +282,14 @@ Key decisions:
   (`posing.rs`: its slide along its axis or on its plane, else its turn
   around its axis, within its range; Ctrl+drag moves the part), drawn
   with its axis in blue; robot.yaml's `start:` is written when it is let
-  go. A click selects a part (orange
+  go; in a loop, the other joints follow. Links are dots (blue, orange
+  where open); the status bar shows the mobility and, with loops, the
+  hyperstatism. A click selects a part (orange
   edges) and opens its card on the right, always there so that the robot
   does not move on the screen: where it is and how it is turned (mm and
   degrees), its joint (type, axis, pivot, a slider per motion, limits),
-  a shape's sizes, material and colour, its `power:`, its
+  its link (the part, its type, axis and point, picked with a click on
+  the robot), a shape's sizes, material and colour, its `power:`, its
   specifications with their sources; the robot follows a field while it
   is dragged, and robot.yaml is written when it is let go
   (`Change::SetPartField`, `RemovePartField`). X removes the part and the

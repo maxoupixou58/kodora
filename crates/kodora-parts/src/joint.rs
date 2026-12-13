@@ -299,6 +299,89 @@ impl<'de> Deserialize<'de> for JointSpec {
     }
 }
 
+/// A part's `link:` in robot.yaml: a joint between it and another part
+/// than the one it is on, which closes a loop of parts (a four-bar
+/// linkage, a crank and its slider). `link: rocker`, or `{ to: rocker,
+/// at: [0.02, 0, 0], type: revolute, axis: z }`.
+///
+/// The joint is on the part `to`, at `at` from its anchor (as `at:` of a
+/// part on it), its axis the x, y or z of that part. The point of the part
+/// linked that goes with it is the one there when every joint is at 0:
+/// the parts are placed assembled, and the loop stays closed as they move.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinkSpec {
+    /// The key of the other part.
+    pub to: String,
+    /// Which joint: revolute when not said.
+    pub kind: Option<JointKind>,
+    /// Its axis, one of the other part's: z when not said.
+    pub axis: Option<Axis>,
+    /// Where it is on the other part, from its anchor (m).
+    pub at: Option<Vec<f64>>,
+    /// A helical joint's move along its axis per turn (m).
+    pub pitch: Option<f64>,
+}
+
+impl LinkSpec {
+    /// Its joint: revolute when not said.
+    pub fn kind(&self) -> JointKind {
+        self.kind.unwrap_or(JointKind::Revolute)
+    }
+
+    /// Whether it says only the other part: written `link: rocker`.
+    pub fn is_short(&self) -> bool {
+        self.kind.is_none() && self.axis.is_none() && self.at.is_none() && self.pitch.is_none()
+    }
+}
+
+/// The fields of `link:` written as a map.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FullLink {
+    to: String,
+    #[serde(rename = "type")]
+    kind: Option<JointKind>,
+    axis: Option<Axis>,
+    at: Option<Vec<f64>>,
+    pitch: Option<f64>,
+}
+
+impl<'de> Deserialize<'de> for LinkSpec {
+    /// `link: rocker` or `link: { to: rocker, … }`.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Either;
+        impl<'de> Visitor<'de> for Either {
+            type Value = LinkSpec;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "the part it is linked to, `rocker`, or `{ to: rocker, at: [0.02, 0, 0], \
+                     type: revolute, axis: z }`",
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<LinkSpec, E> {
+                Ok(LinkSpec {
+                    to: text.to_owned(),
+                    ..LinkSpec::default()
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<LinkSpec, A::Error> {
+                let full = FullLink::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(LinkSpec {
+                    to: full.to,
+                    kind: full.kind,
+                    axis: full.axis,
+                    at: full.at,
+                    pitch: full.pitch,
+                })
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
+}
+
 /// The frame of a joint on the frame `placed` (a part where it is placed):
 /// at its origin, its z along `axis` of `placed`. The axes are taken in
 /// turn (x, y, z → y, z, x) so that they stay right-handed.
@@ -386,6 +469,23 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(wrong.contains("angle"), "{wrong}");
+    }
+
+    #[test]
+    fn a_link_is_written_short_or_in_full() {
+        let read = |yaml: &str| serde_saphyr::from_str::<LinkSpec>(yaml);
+        let short = read("rocker").unwrap();
+        assert_eq!(
+            (short.to.as_str(), short.kind()),
+            ("rocker", JointKind::Revolute)
+        );
+        assert!(short.is_short());
+        let full = read("{ to: slider, type: spherical, at: [0.02, 0] }").unwrap();
+        assert_eq!(full.kind(), JointKind::Spherical);
+        assert_eq!(full.at, Some(vec![0.02, 0.0]));
+        assert!(!full.is_short());
+        let wrong = read("{ type: revolute }").unwrap_err().to_string();
+        assert!(wrong.contains("to"), "{wrong}");
     }
 
     #[test]

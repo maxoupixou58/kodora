@@ -4,7 +4,7 @@
 //! copy of a part with what is on it, as it is or mirrored across the
 //! reference (the second motor of a car, with its wheel).
 
-use kodora_parts::{Assembly, At, Entry, JointSpec, Kind, Numbers, Placed, Turn};
+use kodora_parts::{Assembly, At, Entry, JointSpec, Kind, LinkSpec, Numbers, Placed, Turn};
 use kodora_project::edit::Change;
 use kodora_sim::Frame3;
 use serde_json::{Map, Value, json};
@@ -73,6 +73,9 @@ pub(crate) fn fields(entry: &Entry) -> Vec<(String, Value)> {
     if let Some(joint) = &entry.joint {
         add("joint", joint_value(joint));
     }
+    if let Some(link) = &entry.link {
+        add("link", link_value(link));
+    }
     if let Some(power) = &entry.power {
         add("power", json!(power));
     }
@@ -130,6 +133,30 @@ pub(crate) fn joint_value(joint: &JointSpec) -> Value {
         None => {}
     }
     if let Some(pitch) = joint.pitch {
+        map.insert("pitch".to_owned(), number(pitch));
+    }
+    Value::Object(map)
+}
+
+/// `link:` as robot.yaml writes it: `rocker` when it says only the part,
+/// else `{ to: …, type: …, axis: …, at: […], pitch: … }`.
+pub(crate) fn link_value(link: &LinkSpec) -> Value {
+    if link.is_short() {
+        return json!(link.to);
+    }
+    let mut map = Map::new();
+    map.insert("to".to_owned(), json!(link.to));
+    if let Some(kind) = link.kind {
+        map.insert("type".to_owned(), json!(kind.name()));
+    }
+    if let Some(axis) = link.axis {
+        map.insert("axis".to_owned(), json!(axis));
+    }
+    if let Some(at) = &link.at {
+        let at = at.iter().map(|value| number(*value)).collect();
+        map.insert("at".to_owned(), Value::Array(at));
+    }
+    if let Some(pitch) = link.pitch {
         map.insert("pitch".to_owned(), number(pitch));
     }
     Value::Object(map)
@@ -269,6 +296,12 @@ fn copied(
             if old != key {
                 entry.on = entry.on.as_deref().and_then(new_name);
             }
+            // A link inside the copy goes to the copy of its part; a link
+            // out of it would close another loop: it is left out.
+            entry.link = entry.link.and_then(|link| {
+                let to = new_name(&link.to)?;
+                Some(LinkSpec { to, ..link })
+            });
             entry.topics.clear();
             Some((name.clone(), entry))
         })
@@ -344,6 +377,11 @@ pub(crate) fn mirrored(
     let mut entries = copied(robot, key, |old, chosen| {
         free_name(&swapped(old), taken, chosen)
     });
+    // A link is where the parts are when every joint is at 0: mirrored,
+    // it would not be.
+    for (_, entry) in &mut entries {
+        entry.link = None;
+    }
     let olds = subtree(robot, key);
     // Where each copy is, in the robot's frame, by its new name: moved by
     // its joint, as the parts on it are placed on it.
