@@ -114,9 +114,10 @@ is the base; then a part goes `on:` the part under the pointer, against
 its face (a sensor on a side looks out of it, a part under a plate hangs
 from it), a motor on a free mount of a kit, a wheel on the motor under
 the pointer. It changes them too: a click on a part opens its card
-(where it is, its sizes, what powers it), a part selected is dragged
-elsewhere, X removes it with the parts on it, R turns it, Shift+D
-copies it and M adds its mirror image on the other side
+(where it is, how it moves, its sizes, what powers it), a part selected
+is dragged elsewhere (a part with a joint: dragged, its joint moves;
+with Ctrl, the part itself), X removes it with the parts on it, R turns
+it, Shift+D copies it and M adds its mirror image on the other side
 (`motor_left` gives `motor_right`, at the kit's other mount).
 
 - **The first part is the reference**, as the fixed part of an assembly
@@ -129,7 +130,41 @@ copies it and M adds its mirror image on the other side
   turns the part, in degrees: `turn: 90` around z, `turn: [90, 0, 0]`
   around x, then y, then z. Moving a part moves what is fixed on it.
 - **On a motor or a servo is on its output**: a wheel `on: motor_left`
-  is on its shaft, an arm `on: shoulder` on the servo's horn.
+  is on its shaft, an arm `on: shoulder` on the servo's horn. It turns
+  with it: a revolute joint, not written, within the servo's travel
+  (`joint: { start: 45 }` says where it is).
+- **Joints**: `joint:` says how a part moves on the part it is on, one
+  of the eleven joints of kinematic diagrams (ISO 3952). It is fixed when
+  nothing is said.
+
+  | `joint:` | moves | |
+  |---|---|---|
+  | `fixed` | nothing | |
+  | `revolute` | turn z | a hinge, an axle |
+  | `prismatic` | slide z | a drawer, a slide |
+  | `cylindrical` | turn z, slide z | a shaft in a bearing that slides |
+  | `helical` | turn z (slide z = `pitch` a turn) | a screw |
+  | `spherical` | turn x, y, z | a ball joint |
+  | `universal` | turn x, y | a cardan joint |
+  | `planar` | slide x, y, turn z | a part sliding on a table |
+  | `sphere_cylinder` | slide z, turn x, y, z | a ball in a tube |
+  | `cylinder_plane` | slide x, y, turn z, turn x | a roller on a plane |
+  | `sphere_plane` | slide x, y, turn x, y, z | a ball on a plane |
+
+  ```yaml
+  lid:    { shape: box, size: [0.1, 0.08, 0.003], joint: { axis: y, at: [-0.05, 0, 0], start: -30 } }
+  drawer: { shape: box, size: [0.08, 0.06, 0.02], at: [0, 0, -0.05], joint: { type: prismatic, axis: x, range: [0, 0.06], start: 0.02 } }
+  ```
+
+  The joint is where the part is placed, or at its own `at:` (meters, in
+  the part's frame: a lid turns around its edge); its axis is the part's
+  z, or `axis: x` or `y`. `type:` is `revolute` when not said (`joint:
+  prismatic` alone says only the type). `range:` gives the limits of
+  each motion, `[min, max]` in degrees for a turn and meters for a slide
+  (±180° and ±5 cm when not said), one per motion when it has several;
+  `start:` where each is (0 when not said); `pitch:` a screw's advance a
+  turn (1 mm when not said). The parts on it move with it. Everything
+  stays kinematic: no masses, no forces.
 - **Basic shapes**: `shape:` instead of `part:`, with its sizes in meters
   (`box` and `pyramid`: `size: [x, y, z]`; `cylinder` and `cone`:
   `radius`, `height`; `sphere`: `radius`; `torus`: `radius`, `tube`),
@@ -169,4 +204,6 @@ not valid (its name, neither a part nor a shape, a shape without its
 sizes, `at:` on the reference), KD1205 a part of the wrong kind (`power:`
 that is not a battery), KD1206 an empty `parts:`, KD1207 an unknown part
 named by `on:` or `power:`, or an unknown mount, KD1208 parts fixed on
-each other in a loop.
+each other in a loop, KD1209 a `joint:` that cannot be (a part on a
+servo that slides, a `start:` outside its `range:`, values that are not
+one per motion).

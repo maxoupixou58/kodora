@@ -1018,6 +1018,13 @@ pub fn pick_hit(camera: &Camera, scene: &Scene, screen: Rect, at: Pos2) -> Optio
         .map(|(_, hit)| hit)
 }
 
+/// The ray from the camera through `at`, a point of `screen`: where it
+/// starts, and its direction (of length 1).
+pub fn ray(camera: &Camera, screen: Rect, at: Pos2) -> (Vec3, Vec3) {
+    let lens = Lens::new(camera, screen);
+    (lens.eye, lens.ray(at))
+}
+
 /// The block under `at`, a point of `screen`: the nearest one.
 pub fn pick(camera: &Camera, scene: &Scene, screen: Rect, at: Pos2) -> Option<usize> {
     let lens = Lens::new(camera, screen);

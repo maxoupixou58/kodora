@@ -1,13 +1,18 @@
 //! The card of the part selected in the Build tab, on the right: what it
-//! is and what it is on, where it is (millimeters and degrees), its sizes
-//! and material for a basic shape, what powers it, and its
-//! specifications with their sources. While a field is dragged, the robot
+//! is and what it is on, where it is (millimeters and degrees), how it
+//! moves on it (its joint, a slider for each motion), its sizes and
+//! material for a basic shape, what powers it, and its specifications
+//! with their sources. While a field is dragged, the robot
 //! is shown changed; robot.yaml is written when the field is let go.
 
 use eframe::egui::{self, DragValue, RichText};
-use kodora_parts::{Assembly, At, Color, Entry, Kind, Material, Part};
+use kodora_parts::{
+    Assembly, At, Axis, Color, Entry, JointKind, JointSpec, Kind, Material, Numbers, PITCH, Part,
+    Placed,
+};
 
 use crate::parts_edit::{power_sources, round, turn_of};
+use crate::posing;
 use crate::style::{ERROR, MUTED, WARNING};
 
 /// What the card asks for.
@@ -119,6 +124,7 @@ pub(crate) fn card(
     egui::ScrollArea::vertical().show(ui, |ui| {
         if !reference {
             place_fields(ui, entry, &mut done);
+            joint_fields(ui, robot, placed, entry, &mut done);
         }
         if entry.shape.is_some() {
             shape_fields(ui, entry, &mut done);
@@ -206,6 +212,213 @@ fn place_fields(ui: &mut egui::Ui, entry: &mut Entry, done: &mut bool) {
         entry.turn = turn_of(degrees.map(|angle| (angle * 1000.0).round() / 1000.0));
     }
     ui.add_space(6.0);
+}
+
+/// How the part moves on the part it is on: its joint (fixed when it has
+/// none), its axis and where it is on the part, and a slider for each
+/// motion within its range. On a motor or a servo, it turns with its
+/// output.
+fn joint_fields(
+    ui: &mut egui::Ui,
+    robot: &Assembly,
+    placed: &Placed,
+    entry: &mut Entry,
+    done: &mut bool,
+) {
+    ui.label(RichText::new("Joint").strong());
+    let holder = placed.on.as_deref().and_then(|on| robot.placed(on));
+    let output = holder.filter(|holder| matches!(holder.part.kind, Kind::Motor | Kind::Servo));
+    let spec = entry.joint.clone().unwrap_or_default();
+    let kind = match (output, &entry.joint) {
+        (Some(_), _) => JointKind::Revolute,
+        (None, Some(spec)) => spec.kind(),
+        (None, None) => JointKind::Fixed,
+    };
+    if let Some(holder) = output {
+        ui.label(format!(
+            "revolute: it turns with the output of `{}`",
+            holder.key
+        ));
+    } else {
+        let mut chosen = kind;
+        ui.horizontal(|ui| {
+            ui.label("type ");
+            egui::ComboBox::from_id_salt("kodora_card_joint")
+                .selected_text(kind.label())
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for each in JointKind::ALL {
+                        ui.selectable_value(&mut chosen, each, each.label());
+                    }
+                });
+        });
+        if chosen != kind {
+            // Another joint: its own motions, from 0.
+            entry.joint = (chosen != JointKind::Fixed).then(|| JointSpec {
+                kind: Some(chosen),
+                axis: spec.axis,
+                at: spec.at.clone(),
+                ..JointSpec::default()
+            });
+            *done = true;
+            return;
+        }
+        if kind == JointKind::Fixed {
+            ui.colored_label(MUTED, "It is fixed on it: choose a joint to make it move.");
+            ui.add_space(6.0);
+            return;
+        }
+        joint_axis(ui, entry, done);
+    }
+
+    // A slider for each motion, within its range.
+    let motions = kind.motions();
+    let count = motions.len();
+    let written = spec.range.as_ref().and_then(|range| range.each(count));
+    let found = robot
+        .joints
+        .iter()
+        .find(|joint| joint.key == placed.key && joint.kind == kind)
+        .map(|joint| joint.ranges.clone());
+    let ranges: Vec<[f64; 2]> = written
+        .clone()
+        .or(found)
+        .unwrap_or_else(|| motions.iter().map(|motion| motion.range()).collect());
+    let mut values = spec
+        .start
+        .as_ref()
+        .and_then(|start| start.each(count))
+        .unwrap_or_else(|| vec![0.0; count]);
+    let mut moved = false;
+    for ((motion, value), range) in motions.iter().zip(&mut values).zip(&ranges) {
+        let name = motion.name();
+        let (scale, unit) = if motion.turns() {
+            (1.0, "°")
+        } else {
+            (1000.0, " mm")
+        };
+        let mut shown = *value * scale;
+        let (low, high) = (range[0] * scale, range[1] * scale);
+        let response = ui.add(
+            egui::Slider::new(&mut shown, low.min(high)..=high.max(low))
+                .text(&name)
+                .suffix(unit)
+                .max_decimals(1),
+        );
+        remember(ui, &response, &format!("joint.{name}"));
+        if response.changed() {
+            *value = shown / scale;
+            moved = true;
+        }
+        *done |= let_go(&response);
+    }
+    if moved {
+        *entry = posing::posed(entry, kind, &values);
+    }
+    if output.is_some() {
+        ui.add_space(6.0);
+        return;
+    }
+
+    // The limits of each motion, and a screw's pitch.
+    let mut limits = ranges;
+    let mut changed = false;
+    for (motion, range) in motions.iter().zip(&mut limits) {
+        let (scale, unit) = if motion.turns() {
+            (1.0, "°")
+        } else {
+            (1000.0, " mm")
+        };
+        ui.horizontal(|ui| {
+            ui.colored_label(MUTED, format!("{:<7}", motion.name()));
+            for (bound, name) in range.iter_mut().zip(["min", "max"]) {
+                let mut shown = *bound * scale;
+                let response = ui.add(
+                    DragValue::new(&mut shown)
+                        .speed(if motion.turns() { 1.0 } else { 0.5 })
+                        .max_decimals(1)
+                        .prefix(format!("{name} "))
+                        .suffix(unit),
+                );
+                if response.changed() {
+                    *bound = if motion.turns() {
+                        (shown * 10.0).round() / 10.0
+                    } else {
+                        round(shown / scale)
+                    };
+                    changed = true;
+                }
+                *done |= let_go(&response);
+            }
+        });
+    }
+    if changed {
+        let defaults: Vec<[f64; 2]> = motions.iter().map(|motion| motion.range()).collect();
+        let mut spec = entry.joint.clone().unwrap_or_default();
+        spec.range = (limits != defaults).then(|| Numbers::of(limits));
+        entry.joint = Some(spec);
+    }
+    if kind == JointKind::Helical {
+        let mut spec = entry.joint.clone().unwrap_or_default();
+        let mut millimeters = spec.pitch.unwrap_or(PITCH) * 1000.0;
+        ui.horizontal(|ui| {
+            ui.label("pitch");
+            let response = ui.add(
+                DragValue::new(&mut millimeters)
+                    .speed(0.05)
+                    .max_decimals(2)
+                    .range(0.01..=100.0)
+                    .suffix(" mm a turn"),
+            );
+            if response.changed() {
+                spec.pitch = Some(round(millimeters / 1000.0));
+                entry.joint = Some(spec);
+            }
+            *done |= let_go(&response);
+        });
+    }
+    ui.add_space(6.0);
+}
+
+/// The axis of the joint written on `entry`, and where it is on the part
+/// (`pivot`, in millimeters in the part's frame).
+fn joint_axis(ui: &mut egui::Ui, entry: &mut Entry, done: &mut bool) {
+    let Some(spec) = &mut entry.joint else {
+        return;
+    };
+    let axis = spec.axis.unwrap_or_default();
+    let mut picked = axis;
+    let name = |axis: Axis| match axis {
+        Axis::X => "x of the part",
+        Axis::Y => "y of the part",
+        Axis::Z => "z of the part",
+    };
+    ui.horizontal(|ui| {
+        ui.label("axis ");
+        egui::ComboBox::from_id_salt("kodora_card_joint_axis")
+            .selected_text(name(axis))
+            .show_ui(ui, |ui| {
+                for each in [Axis::X, Axis::Y, Axis::Z] {
+                    ui.selectable_value(&mut picked, each, name(each));
+                }
+            });
+    });
+    if picked != axis {
+        spec.axis = (picked != Axis::Z).then_some(picked);
+        *done = true;
+    }
+    let mut millimeters = [0.0; 3];
+    if let Some(at) = &spec.at {
+        for (to, meters) in millimeters.iter_mut().zip(at) {
+            *to = meters * 1000.0;
+        }
+    }
+    // Where the joint is on the part, in its frame: a lid turns around
+    // its edge.
+    if three(ui, "pivot", &mut millimeters, " mm", done) {
+        let meters = millimeters.map(|value| round(value / 1000.0));
+        spec.at = (meters != [0.0; 3]).then(|| meters.to_vec());
+    }
 }
 
 /// A basic shape's sizes in millimeters, its material and its colour.

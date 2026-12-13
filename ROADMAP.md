@@ -229,12 +229,16 @@ stranger. The blocks that remain become:
     the motor under the pointer. A part selected is moved by dragging
     it, with the parts on it; a copy keeps how it was turned on a face
     that faces the same way.
-  - **R3c.** Mechanical joints, the eleven standard joints of kinematic
-    diagrams (ISO 3952): fixed, revolute, prismatic, cylindrical,
-    helical, spherical, universal, planar, sphere-cylinder,
-    cylinder-plane and sphere-plane. `joint:` with its axis, its range
-    and its start; moved in the Build tab with the mouse or sliders; a
-    servo's output is a revolute joint.
+  - **R3c, done.** Mechanical joints, the eleven standard joints of
+    kinematic diagrams (ISO 3952): fixed, revolute, prismatic,
+    cylindrical, helical, spherical, universal, planar, sphere-cylinder,
+    cylinder-plane and sphere-plane. `joint:` with its type, its axis
+    (x, y or z of the part), where it is on the part (a lid turns around
+    its edge), its range and its start; the parts on it move with it. A
+    part on a motor or a servo turns with its output, within the servo's
+    travel. In the Build tab, a part with a joint is dragged to move its
+    joint (Ctrl+drag moves the part); its card has the joint's type,
+    axis, a slider for each motion and its limits.
   - **R3d.** Closed mechanisms (crank and slider, four-bar linkage,
     gripper): `link:` closes a loop, a solver keeps it closed when the
     driving part moves, and the window shows the mobility and the degree

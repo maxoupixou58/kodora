@@ -47,8 +47,10 @@ use kodora_sim::{
 };
 use serde::Deserialize;
 
+use crate::joint::{JointKind, JointSpec, Motion, PITCH, axes_along};
+use crate::mechanism::{Joint, Moving, Tree};
 use crate::shape::{Material, Sizes, shape_part};
-use crate::{Color, Kind, Library, Part, PartError, Spec, Turn};
+use crate::{Axis, Color, Kind, Library, OUTPUT, Part, PartError, Spec, Turn};
 
 /// The color of the spacers drawn between a caster and what holds it.
 const SPACER: [u8; 3] = [170, 170, 175];
@@ -85,6 +87,9 @@ pub struct Entry {
     pub at: Option<At>,
     /// How it is turned, in degrees.
     pub turn: Option<Turn>,
+    /// How it moves on the part it is on (see [`JointSpec`]): fixed when
+    /// not said, but on the output of a motor or a servo.
+    pub joint: Option<JointSpec>,
     /// The key of the battery, regulator or driver that powers it.
     pub power: Option<String>,
     /// The output voltage an adjustable regulator is set to (V).
@@ -100,7 +105,7 @@ impl Entry {
     /// Its fields, in the order robot.yaml writes them.
     pub const FIELDS: &[&str] = &[
         "part", "shape", "size", "radius", "height", "tube", "material", "color", "on", "at",
-        "turn", "power", "voltage", "port", "topics",
+        "turn", "joint", "power", "voltage", "port", "topics",
     ];
 
     /// The sizes of its basic shape.
@@ -149,6 +154,10 @@ pub struct Placed {
     pub on: Option<String>,
     /// Where its origin is and how it is turned, in the robot's frame.
     pub frame: Frame3,
+    /// Where `at:` and `turn:` put it on the part it is on (where that
+    /// part is), before its joint moves it: its `frame` when it has no
+    /// joint, or when its joint is at 0.
+    pub rest: Frame3,
 }
 
 impl Placed {
@@ -248,6 +257,10 @@ pub struct Assembly {
     /// Every part where it is, in the order of robot.yaml: the reference
     /// first.
     pub parts: Vec<Placed>,
+    /// The joints of the parts that move on the part they are on, where
+    /// they are: those written (`joint:`), and the turn of what is on a
+    /// motor or a servo.
+    pub joints: Vec<Joint>,
     pub drive: Option<Drive>,
     pub lidars: Vec<Lidar>,
     /// The outline of the robot seen from above (counter-clockwise).
@@ -322,18 +335,34 @@ impl Assembly {
                 &mut Vec::new(),
             )?;
         }
+        // The same parts, each after the part it is on, moved by its joint.
+        let mut tree = Tree::default();
+        for key in frames.keys() {
+            let entry = &entries[*key];
+            if *key == reference {
+                tree.push(key, None, Frame3::default(), None);
+                continue;
+            }
+            let on = holder_of(entry, entries, reference);
+            let holder = &parts[on];
+            let local = attach(key, entry, on, holder)?;
+            let joint = joint_of(key, entry, on, holder, local)?;
+            tree.push(key, tree.index(on), local, joint);
+        }
+        let values = tree.starts();
+        let posed = tree.frames(&values);
+        let rests = tree.rests(&posed);
+        let frame_at = |key: &str| tree.index(key).map_or(Frame3::default(), |at| posed[at]);
+        let rest_at = |key: &str| tree.index(key).map_or(Frame3::default(), |at| rests[at]);
         let mut placed: Vec<Placed> = keys
             .iter()
             .map(|key| Placed {
                 key: (*key).to_owned(),
                 part: parts[key].clone(),
-                on: (*key != reference).then(|| {
-                    entries[*key]
-                        .on
-                        .clone()
-                        .unwrap_or_else(|| reference.to_owned())
-                }),
-                frame: frames[key],
+                on: (*key != reference)
+                    .then(|| holder_of(&entries[*key], entries, reference).to_owned()),
+                frame: frame_at(key),
+                rest: rest_at(key),
             })
             .collect();
 
@@ -351,9 +380,13 @@ impl Assembly {
             Some(found) => found.center,
             None => [0.0, 0.0, lowest],
         };
+        let shift = origin.map(|value| -value);
         for placed in &mut placed {
-            placed.frame = placed.frame.moved(origin.map(|value| -value));
+            placed.frame = placed.frame.moved(shift);
+            placed.rest = placed.rest.moved(shift);
         }
+        let shifted: Vec<Frame3> = posed.iter().map(|frame| frame.moved(shift)).collect();
+        let joints = tree.joints(&values, &shifted);
 
         // Casters stand on the floor, with spacers up to what holds them.
         let mut spacers = Vec::new();
@@ -363,6 +396,7 @@ impl Assembly {
             }
             let bottom = placed[index].bottom();
             placed[index].frame = placed[index].frame.moved([0.0, 0.0, -bottom]);
+            placed[index].rest = placed[index].rest.moved([0.0, 0.0, -bottom]);
             let caster = &placed[index];
             if bottom < -0.002 {
                 notes.push(format!(
@@ -448,6 +482,7 @@ impl Assembly {
         let mut assembly = Self {
             footprint: convex_hull(&outline),
             parts: placed,
+            joints,
             drive,
             lidars,
             nodes: Vec::new(),
@@ -649,6 +684,7 @@ fn check_entry(
             ("on", entry.on.is_some()),
             ("at", entry.at.is_some()),
             ("turn", entry.turn.is_some()),
+            ("joint", entry.joint.is_some()),
         ] {
             if given {
                 return Err(invalid(
@@ -828,6 +864,163 @@ fn attach(key: &str, entry: &Entry, on: &str, holder: &Part) -> Result<Frame3, P
             }
         },
     }
+}
+
+/// The key of the part `entry` is on: its `on:`, or the reference.
+fn holder_of<'a>(
+    entry: &Entry,
+    entries: &'a IndexMap<String, Entry>,
+    reference: &'a str,
+) -> &'a str {
+    match &entry.on {
+        Some(on) => entries
+            .get_key_value(on.as_str())
+            .map_or(reference, |(key, _)| key.as_str()),
+        None => reference,
+    }
+}
+
+/// The joint of the part `key` (`entry`), placed at `local` on the part
+/// `on` (`holder`): its `joint:`, or the turn of the output it is on.
+fn joint_of(
+    key: &str,
+    entry: &Entry,
+    on: &str,
+    holder: &Part,
+    local: Frame3,
+) -> Result<Option<Moving>, PartError> {
+    let wrong = |message: String, fix: &str| {
+        PartError::new(
+            "KD1209",
+            format!("in robot.yaml, `parts: {key}`, `joint:`: {message}"),
+        )
+        .with_fix(fix.to_owned())
+    };
+    let output = matches!(holder.kind, Kind::Motor | Kind::Servo);
+    let spec = match (&entry.joint, output) {
+        (None, false) => return Ok(None),
+        (Some(spec), _) => spec.clone(),
+        (None, true) => JointSpec::default(),
+    };
+    let kind = spec.kind();
+    let (pivot, ranges) = if output {
+        if kind != JointKind::Revolute {
+            return Err(wrong(
+                format!(
+                    "it is on the output of `{on}` ({}), so it turns with it: a revolute \
+                     joint, not {kind}",
+                    holder.name
+                ),
+                "remove `type:`; to make it move another way, put a part between them",
+            ));
+        }
+        if spec.axis.is_some() || spec.at.is_some() {
+            return Err(wrong(
+                format!("it turns around the output of `{on}`: its axis is the output's"),
+                "remove `axis:` and `at:` from `joint:`; to turn around another axis, put \
+                 the part on another part with a joint",
+            ));
+        }
+        // A servo's horn turns around its own z; a motor's shaft is its
+        // y, through its origin.
+        let pivot = match holder.mounts.get(OUTPUT) {
+            Some(mount) => Frame3::turned(mount.at(), mount.turn()),
+            None => axes_along(Axis::Y),
+        };
+        let range = match (holder.kind, holder.spec("travel").and_then(Spec::typical)) {
+            (Kind::Servo, Some(travel)) => [-travel / 2.0, travel / 2.0],
+            (Kind::Servo, None) => [-90.0, 90.0],
+            _ => Motion::Turn(2).range(),
+        };
+        (pivot, vec![range])
+    } else {
+        let axis = spec.axis.unwrap_or_default();
+        let at = match spec.at.as_deref() {
+            None => [0.0; 3],
+            Some(at) if at.len() <= 3 => {
+                let get = |i: usize| at.get(i).copied().unwrap_or_default();
+                [get(0), get(1), get(2)]
+            }
+            Some(_) => {
+                return Err(wrong(
+                    "`at:` has more than three numbers".to_owned(),
+                    "write `at: [x, y, z]`, in meters in the part's own frame",
+                ));
+            }
+        };
+        let ranges = kind.motions().iter().map(|motion| motion.range()).collect();
+        let pivot = local
+            .then(&Frame3::standing(at, 0.0))
+            .then(&axes_along(axis));
+        (pivot, ranges)
+    };
+    let motions = kind.motions();
+    let count = motions.len();
+    let names: Vec<String> = motions.iter().map(|motion| motion.name()).collect();
+    let each = match count {
+        1 => "one".to_owned(),
+        count => format!("one per motion ({count}: {})", names.join(", ")),
+    };
+    let ranges = match &spec.range {
+        None => ranges,
+        Some(range) => range.each(count).ok_or_else(|| {
+            wrong(
+                format!("`range:` does not give {each}"),
+                "write `range: [min, max]` for a joint that moves one way, or a list of \
+                 `[min, max]` in the order of its motions; degrees for a turn, meters for a \
+                 slide",
+            )
+        })?,
+    };
+    for (range, name) in ranges.iter().zip(&names) {
+        // Not `range[0] >= range[1]`: a range of NaN is empty too.
+        if range[0].partial_cmp(&range[1]) != Some(std::cmp::Ordering::Less) {
+            return Err(wrong(
+                format!(
+                    "the range of `{name}`, [{}, {}], is empty",
+                    range[0], range[1]
+                ),
+                "write the smallest value first: `[min, max]`",
+            ));
+        }
+    }
+    let start = match &spec.start {
+        None => vec![0.0; count],
+        Some(start) => start.each(count).ok_or_else(|| {
+            wrong(
+                format!("`start:` does not give {each}"),
+                "write one number for a joint that moves one way, or a list in the order of \
+                 its motions",
+            )
+        })?,
+    };
+    for ((value, range), (name, motion)) in start.iter().zip(&ranges).zip(names.iter().zip(motions))
+    {
+        let unit = if motion.turns() { "°" } else { " m" };
+        if *value < range[0] - 1e-9 || *value > range[1] + 1e-9 {
+            return Err(wrong(
+                format!(
+                    "`{name}` starts at {value}{unit}, outside its range [{}, {}]",
+                    range[0], range[1]
+                ),
+                "change `start:`, or widen `range:`",
+            ));
+        }
+    }
+    if spec.pitch.is_some() && kind != JointKind::Helical {
+        return Err(wrong(
+            format!("`pitch:` is for a helical joint, and this one is {kind}"),
+            "remove `pitch:`, or write `type: helical`",
+        ));
+    }
+    Ok(Some(Moving {
+        kind,
+        pivot,
+        pitch: spec.pitch.unwrap_or(PITCH),
+        ranges,
+        start,
+        output,
+    }))
 }
 
 /// The wheels that drive, found before the robot's frame is known.
@@ -1500,6 +1693,150 @@ wheel_right: { part: wheel-65mm, on: motor_right }
         assert_eq!(robot.notes, Vec::<String>::new());
         assert_eq!(robot.nodes, []);
         assert!(close(robot.sim_config(false).robot.max_turn, 0.0));
+    }
+
+    #[test]
+    fn a_part_on_a_servo_turns_with_its_horn() {
+        let robot = build(
+            "base:     { shape: cylinder, radius: 0.05, height: 0.02 }\n\
+             shoulder: { part: sg90 }\n\
+             arm:      { shape: box, size: [0.1, 0.02, 0.004], on: shoulder, at: [0.05, 0, 0], \
+                         joint: { start: 90 } }\n\
+             hand:     { shape: box, size: [0.02, 0.02, 0.02], on: arm, at: [0.05, 0, 0] }\n",
+        )
+        .unwrap();
+        // The horn's top is 0.0055 m in front of the servo and 0.0265 m
+        // above it; the arm, turned a quarter around it, points left.
+        let arm = robot.placed("arm").unwrap().frame;
+        assert!(close3(arm.origin, [0.0055, 0.05, 0.0465]), "{arm:?}");
+        assert!(close3(arm.x, [0.0, 1.0, 0.0]));
+        // Placed, it pointed forward.
+        let rest = robot.placed("arm").unwrap().rest;
+        assert!(close3(rest.origin, [0.0555, 0.0, 0.0465]) && close3(rest.x, [1.0, 0.0, 0.0]));
+        // The hand goes with it, on its top.
+        assert!(close3(origin(&robot, "hand"), [0.0055, 0.1, 0.0505]));
+        // One joint, not written: the servo's, within its travel.
+        assert_eq!(robot.joints.len(), 1);
+        let joint = &robot.joints[0];
+        assert_eq!(joint.key, "arm");
+        assert_eq!(joint.kind, JointKind::Revolute);
+        assert!(joint.output);
+        assert_eq!(joint.ranges, [[-90.0, 90.0]]);
+        assert_eq!(joint.values, [90.0]);
+        assert!(close3(joint.frame.origin, [0.0055, 0.0, 0.0465]));
+        assert!(close3(joint.frame.z, [0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn a_lid_turns_around_its_edge_and_a_drawer_slides() {
+        let robot = build(
+            "box:    { shape: box, size: [0.1, 0.08, 0.1] }\n\
+             lid:    { shape: box, size: [0.1, 0.08, 0.003], \
+                       joint: { axis: y, at: [-0.05, 0, 0], start: -90 } }\n\
+             drawer: { shape: box, size: [0.08, 0.06, 0.02], at: [0, 0, -0.05], \
+                       joint: { type: prismatic, axis: x, range: [0, 0.06], start: 0.04 } }\n",
+        )
+        .unwrap();
+        // The lid stands up on the back edge of the box's top.
+        let lid = robot.placed("lid").unwrap().frame;
+        assert!(close3(lid.origin, [-0.05, 0.0, 0.15]), "{lid:?}");
+        assert!(close3(lid.x, [0.0, 0.0, 1.0]));
+        // The drawer is 4 cm out.
+        assert!(close3(origin(&robot, "drawer"), [0.04, 0.0, 0.05]));
+        let kinds: Vec<JointKind> = robot.joints.iter().map(|joint| joint.kind).collect();
+        assert_eq!(kinds, [JointKind::Revolute, JointKind::Prismatic]);
+        let lid = &robot.joints[0];
+        assert!(!lid.output);
+        assert_eq!(lid.ranges, [crate::TURN]);
+        assert!(close3(lid.frame.origin, [-0.05, 0.0, 0.1]));
+        assert!(close3(lid.frame.z, [0.0, 1.0, 0.0]));
+        assert_eq!(robot.joints[1].ranges, [[0.0, 0.06]]);
+        // At 0, as placed: the lid lies on the box.
+        let shut = build(
+            "box: { shape: box, size: [0.1, 0.08, 0.1] }\n\
+             lid: { shape: box, size: [0.1, 0.08, 0.003], joint: { axis: y, at: [-0.05, 0, 0] } }\n",
+        )
+        .unwrap();
+        assert!(close3(origin(&shut, "lid"), [0.0, 0.0, 0.1]));
+    }
+
+    #[test]
+    fn wheels_turn_with_their_motors() {
+        let robot = build(PLATE).unwrap();
+        let keys: Vec<&str> = robot
+            .joints
+            .iter()
+            .map(|joint| joint.key.as_str())
+            .collect();
+        assert_eq!(keys, ["wheel_left", "wheel_right"]);
+        for joint in &robot.joints {
+            assert!(joint.output && joint.kind == JointKind::Revolute);
+            assert_eq!(joint.values, [0.0]);
+        }
+        // Around the shaft: the motor's y, through its origin.
+        let motor = robot.placed("motor_left").unwrap().frame;
+        let joint = &robot.joints[0];
+        assert!(close3(joint.frame.origin, motor.origin));
+        assert!(close3(joint.frame.z, motor.y));
+    }
+
+    #[test]
+    fn mistakes_in_a_joint_are_explained() {
+        let arm = "base:     { shape: cylinder, radius: 0.05, height: 0.02 }\n\
+                   shoulder: { part: sg90 }\n";
+        let on_horn = |joint: &str| {
+            error(&format!(
+                "{arm}arm: {{ shape: box, size: [0.1, 0.02, 0.004], on: shoulder, joint: {joint} }}\n"
+            ))
+        };
+        let err = on_horn("prismatic");
+        assert_eq!(err.code, "KD1209");
+        assert!(
+            err.message.starts_with(
+                "in robot.yaml, `parts: arm`, `joint:`: it is on the output of `shoulder`"
+            ),
+            "{err}"
+        );
+        assert_eq!(on_horn("{ axis: x }").code, "KD1209");
+        let err = on_horn("{ start: 120 }");
+        assert!(
+            err.message
+                .contains("`turn z` starts at 120°, outside its range [-90, 90]"),
+            "{err}"
+        );
+
+        let lid = |joint: &str| {
+            error(&format!(
+                "box: {{ shape: box, size: [0.1, 0.08, 0.1] }}\n\
+                 lid: {{ shape: box, size: [0.1, 0.08, 0.003], joint: {joint} }}\n"
+            ))
+        };
+        let err = lid("{ type: cylindrical, range: [[0, 90]] }");
+        assert_eq!(err.code, "KD1209");
+        assert!(
+            err.message
+                .contains("does not give one per motion (2: turn z, slide z)"),
+            "{err}"
+        );
+        let err = lid("{ range: [10, -10] }");
+        assert!(
+            err.message
+                .contains("the range of `turn z`, [10, -10], is empty"),
+            "{err}"
+        );
+        let err = lid("{ type: revolute, pitch: 0.002 }");
+        assert!(
+            err.message.contains("`pitch:` is for a helical joint"),
+            "{err}"
+        );
+        let err = lid("{ at: [0, 0, 0, 1] }");
+        assert!(err.message.contains("more than three numbers"), "{err}");
+        let err = lid("{ start: [1, 2] }");
+        assert!(err.message.contains("`start:` does not give one"), "{err}");
+
+        // The reference does not move.
+        let err = error("box: { shape: box, size: [0.1, 0.08, 0.1], joint: revolute }\n");
+        assert!(err.message.contains("so it has no `joint:`"), "{err}");
     }
 
     #[test]

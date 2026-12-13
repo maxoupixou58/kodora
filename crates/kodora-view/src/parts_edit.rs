@@ -4,7 +4,7 @@
 //! copy of a part with what is on it, as it is or mirrored across the
 //! reference (the second motor of a car, with its wheel).
 
-use kodora_parts::{Assembly, At, Entry, Kind, Placed, Turn};
+use kodora_parts::{Assembly, At, Entry, JointSpec, Kind, Numbers, Placed, Turn};
 use kodora_project::edit::Change;
 use kodora_sim::Frame3;
 use serde_json::{Map, Value, json};
@@ -70,6 +70,9 @@ pub(crate) fn fields(entry: &Entry) -> Vec<(String, Value)> {
         Some(Turn::Angles(angles)) => add("turn", numbers(&angles)),
         None => {}
     }
+    if let Some(joint) = &entry.joint {
+        add("joint", joint_value(joint));
+    }
     if let Some(power) = &entry.power {
         add("power", json!(power));
     }
@@ -88,6 +91,48 @@ pub(crate) fn fields(entry: &Entry) -> Vec<(String, Value)> {
         add("topics", Value::Object(topics));
     }
     fields
+}
+
+/// `joint:` as robot.yaml writes it: `revolute` when it says only which
+/// joint, else `{ type: …, axis: …, at: […], range: […], start: …, pitch: … }`.
+pub(crate) fn joint_value(joint: &JointSpec) -> Value {
+    if joint.is_short() {
+        return json!(joint.kind().name());
+    }
+    let numbers = |values: &[f64]| Value::Array(values.iter().map(|v| number(*v)).collect());
+    let mut map = Map::new();
+    if let Some(kind) = joint.kind {
+        map.insert("type".to_owned(), json!(kind.name()));
+    }
+    if let Some(axis) = joint.axis {
+        map.insert("axis".to_owned(), json!(axis));
+    }
+    if let Some(at) = &joint.at {
+        map.insert("at".to_owned(), numbers(at));
+    }
+    match &joint.range {
+        Some(Numbers::One(range)) => {
+            map.insert("range".to_owned(), numbers(range));
+        }
+        Some(Numbers::Each(ranges)) => {
+            let each = ranges.iter().map(|range| numbers(range)).collect();
+            map.insert("range".to_owned(), Value::Array(each));
+        }
+        None => {}
+    }
+    match &joint.start {
+        Some(Numbers::One(start)) => {
+            map.insert("start".to_owned(), number(*start));
+        }
+        Some(Numbers::Each(starts)) => {
+            map.insert("start".to_owned(), numbers(starts));
+        }
+        None => {}
+    }
+    if let Some(pitch) = joint.pitch {
+        map.insert("pitch".to_owned(), number(pitch));
+    }
+    Value::Object(map)
 }
 
 /// The changes that make the entry `key` of robot.yaml, now `old`, into
@@ -285,8 +330,10 @@ pub(crate) fn mirrored(
         };
         reference.frame.then(&mirrored)
     };
-    let image = mirror(&root.frame);
-    let moved = (0..3).any(|i| (image.origin[i] - root.frame.origin[i]).abs() > 0.001);
+    // Where it is placed, before its joint moves it: the copy is placed
+    // there, and its joint moves it as the joint says.
+    let image = mirror(&root.rest);
+    let moved = (0..3).any(|i| (image.origin[i] - root.rest.origin[i]).abs() > 0.001);
     if !moved {
         return Err(format!(
             "`{key}` is in the middle of `{}`: its mirror image is where it is",
@@ -298,14 +345,15 @@ pub(crate) fn mirrored(
         free_name(&swapped(old), taken, chosen)
     });
     let olds = subtree(robot, key);
-    // Where each copy is, in the robot's frame, by its new name.
+    // Where each copy is, in the robot's frame, by its new name: moved by
+    // its joint, as the parts on it are placed on it.
     let mut frames: Vec<(String, Frame3)> = Vec::new();
     for ((name, entry), old) in entries.iter_mut().zip(&olds) {
         let placed = robot
             .placed(old)
             .ok_or_else(|| format!("robot.yaml has no part `{old}`"))?;
-        let world = mirror(&placed.frame);
-        frames.push((name.clone(), world));
+        frames.push((name.clone(), mirror(&placed.frame)));
+        let world = mirror(&placed.rest);
         // The part it is on: the same as before for the first, else the
         // copy of its part, already placed (those on it come after it).
         let holder_key = placed.on.as_deref().unwrap_or(&reference.key);

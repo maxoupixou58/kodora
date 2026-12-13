@@ -40,6 +40,8 @@ crates/kodora-parts  The parts library, pure library (no network): part.rs
                      and a project's own), assembly.rs (robot.yaml's
                      `parts:`, parts on parts → the simulator's robot,
                      its drive found, its look, a node per part),
+                     joint.rs (`joint:`, the eleven joints of ISO 3952)
+                     + mechanism.rs (the parts moved by their joints),
                      shape.rs (basic shapes and their materials),
                      build.rs (builds `parts/` into the program)
 crates/kodora-project Robot projects, shared by the CLI and the window:
@@ -64,7 +66,8 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      Build tab: the parts library, the robot in 3D, a
                      part dragged onto the robot, selected, its keys) +
                      placing.rs (where a part dropped goes: on the face
-                     under the pointer, turned to it) +
+                     under the pointer, turned to it) + posing.rs (a
+                     joint moved by the pointer) +
                      build_card.rs (the card of the part selected) +
                      parts_edit.rs (parts removed, turned, copied and
                      mirrored with the parts on them),
@@ -189,8 +192,15 @@ Key decisions:
   as the fixed part of a CAD assembly; every other part is fixed `on:`
   another (the reference by default), `at:` a point from that part's top or
   one of its mounts, `turn:` in degrees (x, then y, then z). On a motor or a
-  servo is on its output (a wheel on the shaft, an arm on the horn): the
-  robot's joints. Basic shapes (`shape: box` and its sizes, `material:` that
+  servo is on its output (a wheel on the shaft, an arm on the horn): it
+  turns with it, a revolute joint not written. `joint:` makes a part
+  move on the part it is on: one of the eleven joints of kinematic
+  diagrams (ISO 3952, `kodora-parts/src/joint.rs`), its axis one of the
+  part's, at its own `at:`, with a range and a start for each motion;
+  the parts on it move with it (`mechanism.rs`: holder · pivot · motion
+  · pivot⁻¹ · placement). `Placed.rest` is where `at:` and `turn:` put a
+  part, before its joint moves it: copies, mirror images and moves are
+  placed from it. Basic shapes (`shape: box` and its sizes, `material:` that
   gives the mass, `kodora-parts/src/shape.rs`) stand beside the parts. The
   drive is found, not written: wheels on motors that touch the floor, axles
   across the robot, on both sides; the robot's frame is on the floor under
@@ -257,10 +267,15 @@ Key decisions:
   it (`Action::Grab`, then `Moved`: placed again with the parts on it,
   which are not under the pointer and leave their mounts free); a copy or
   a part moved keeps how it was turned on a face that faces the same
-  way. A click selects a part (orange
+  way. A part selected with a joint is dragged to move its joint
+  (`posing.rs`: its slide along its axis or on its plane, else its turn
+  around its axis, within its range; Ctrl+drag moves the part), drawn
+  with its axis in blue; robot.yaml's `start:` is written when it is let
+  go. A click selects a part (orange
   edges) and opens its card on the right, always there so that the robot
   does not move on the screen: where it is and how it is turned (mm and
-  degrees), a shape's sizes, material and colour, its `power:`, its
+  degrees), its joint (type, axis, pivot, a slider per motion, limits),
+  a shape's sizes, material and colour, its `power:`, its
   specifications with their sources; the robot follows a field while it
   is dragged, and robot.yaml is written when it is let go
   (`Change::SetPartField`, `RemovePartField`). X removes the part and the

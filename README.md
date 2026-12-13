@@ -319,7 +319,9 @@ running system, in tabs, even without a simulator:
   the part under the pointer, turned to its face. Click a part to see its
   card and change it; drag it to move it, X removes it, R turns it,
   Shift+D copies it, M adds its mirror image on the other side; Ctrl+Z
-  undoes.
+  undoes. A part can move on the part it is on (`joint:`, the eleven
+  joints of kinematic diagrams: a hinge, a slide, a ball joint…): drag
+  it, or its sliders on the card, to move its joint.
 
 ![The Graph tab: the cards of the simulator and the avoid node, wired by their topics, with each topic's rate and latest value, and the parameters of avoid as fields](docs/images/debug-window.png)
 

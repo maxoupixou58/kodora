@@ -39,6 +39,7 @@ mod node_card;
 mod panel;
 mod parts_edit;
 mod placing;
+mod posing;
 mod project;
 mod robot;
 mod runner;

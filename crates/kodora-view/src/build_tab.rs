@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use kodora_core::msgs::Pose;
 use kodora_parts::{
-    Assembly, CATEGORIES, Entry, Library, Material, Part, SHAPES, Sizes, shape_part,
+    Assembly, CATEGORIES, Entry, JointKind, Library, Material, Part, SHAPES, Sizes, shape_part,
 };
 use kodora_project::edit::Change;
 use kodora_sim::{Block3, Frame3, RobotLook};
@@ -26,6 +26,7 @@ use crate::graph_edit::{ProjectGraph, unique_name};
 use crate::graph_tab::{REDO, UNDO};
 use crate::parts_edit;
 use crate::placing::{self, BASE, Hit, Target, key_for};
+use crate::posing::{self, Handle, Posing};
 use crate::robot::{BACKGROUND, FLOOR, parts_3d};
 use crate::scene3d::{self, Camera, Floor, Scene, Vec3};
 use crate::style::{ERROR, GOOD, MUTED, WARNING};
@@ -35,6 +36,8 @@ const FLOOR_SIZE: f32 = 0.6;
 const GRID_STEP: f32 = 0.05;
 /// The part being placed is drawn in its colours mixed with this one.
 const GHOST: Color32 = Color32::from_rgb(120, 230, 150);
+/// The axis of the joint of the part selected.
+const JOINT: Color32 = Color32::from_rgb(90, 170, 255);
 
 /// What is dragged from the library.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +161,13 @@ enum Action {
     },
     /// Start moving this part: the pointer pressed on it is dragged.
     Grab(String),
+    /// The joint of this part, of this kind, moved by the pointer: its
+    /// motions are now at these values.
+    Pose {
+        key: String,
+        kind: JointKind,
+        values: Vec<f64>,
+    },
     /// The part moved was let go: its entry where it goes (boxed: an
     /// entry is large), or why it cannot go there.
     Moved {
@@ -189,6 +199,8 @@ pub struct BuildTab {
     carried: Option<Carried>,
     /// The part being moved, dragged with the pointer.
     moving: Option<String>,
+    /// The joint being moved, its part dragged with the pointer.
+    posing: Option<Posing>,
 }
 
 impl BuildTab {
@@ -243,6 +255,7 @@ impl BuildTab {
             draft,
             carried,
             moving,
+            posing,
         } = self;
         let library = built.as_ref().map(|built| &built.library);
         egui::Panel::left("build_library")
@@ -316,7 +329,7 @@ impl BuildTab {
             moving: moving.as_deref(),
         };
         let asked = egui::CentralPanel::no_frame()
-            .show(ui, |ui| scene(ui, camera, edit, library, view))
+            .show(ui, |ui| scene(ui, camera, posing, edit, library, view))
             .inner;
         actions.extend(asked);
         for action in actions {
@@ -332,7 +345,7 @@ impl BuildTab {
             ui.input(|input| input.key_pressed(key) && input.modifiers == modifiers)
         };
         if pressed(Key::Escape, Modifiers::NONE) {
-            let busy = self.carried.is_some() || self.moving.is_some();
+            let busy = self.carried.is_some() || self.moving.is_some() || self.posing.is_some();
             actions.push(if busy {
                 Action::Cancel
             } else {
@@ -391,8 +404,21 @@ impl BuildTab {
         };
         match action {
             Action::Select(key) => self.selected = key,
-            Action::Cancel => (self.carried, self.moving) = (None, None),
+            Action::Cancel => {
+                (self.carried, self.moving) = (None, None);
+                // The joint goes back where robot.yaml has it.
+                if self.posing.take().is_some()
+                    && let Some(draft) = &mut self.draft
+                {
+                    draft.entry.joint = draft.from.joint.clone();
+                }
+            }
             Action::Grab(key) => self.moving = Some(key),
+            Action::Pose { key, kind, values } => {
+                if let Some(draft) = self.draft.as_mut().filter(|draft| draft.key == key) {
+                    draft.entry = posing::posed(&draft.entry, kind, &values);
+                }
+            }
             Action::Moved { key, entry } => {
                 self.moving = None;
                 let entry = match entry {
@@ -451,7 +477,7 @@ impl BuildTab {
                 self.carried = Some(Carried {
                     entries,
                     part: placed.part.clone(),
-                    frame: placed.frame,
+                    frame: placed.rest,
                 });
             }
             Action::Mirror(key) => {
@@ -697,6 +723,7 @@ fn owners(robot: &Assembly) -> Vec<&str> {
 fn scene(
     ui: &mut egui::Ui,
     camera: &mut Option<Camera>,
+    posing: &mut Option<Posing>,
     edit: &ProjectGraph,
     library: Option<&Library>,
     view: View,
@@ -721,10 +748,17 @@ fn scene(
     if response.double_clicked() {
         *camera = fit();
     }
-    // A drag that starts on the part selected moves it; elsewhere it
-    // turns the view.
-    let grab = grabbed(ui, &response, camera, &pose, &view);
-    if grab.is_none() && view.moving.is_none() {
+    // A drag that starts on the part selected moves its joint, or moves
+    // it (Ctrl, or when it has no joint); elsewhere it turns the view.
+    let grab = match grabbed(ui, &response, camera, &pose, &view) {
+        Some(Grip::Pose(started)) => {
+            *posing = Some(started);
+            None
+        }
+        Some(Grip::Move(key)) => Some(key),
+        None => None,
+    };
+    if grab.is_none() && view.moving.is_none() && posing.is_none() {
         camera.steer(ui, &response);
     }
     let camera = *camera;
@@ -809,7 +843,7 @@ fn scene(
             let placed = robot.placed(key)?;
             let first = robot.entries.get(key)?;
             let target = Target {
-                was: Some(placed.frame),
+                was: Some(placed.rest),
                 ..target
             };
             Some(
@@ -873,6 +907,41 @@ fn scene(
         scene.dots.push((at, 3.5, GOOD));
     }
 
+    // The joint of the part selected: its axis, or its plane.
+    let joint = view
+        .selected
+        .and_then(|key| view.shown?.joints.iter().find(|joint| joint.key == key));
+    if let Some(joint) = joint.filter(|_| ghost.is_none()) {
+        let at = |point: [f64; 3]| {
+            Vec3::new(
+                (point[0] + middle) as f32,
+                (point[1] + middle) as f32,
+                point[2] as f32,
+            )
+        };
+        let frame = &joint.frame;
+        let axes: &[[f64; 3]] = match Handle::of(joint.kind) {
+            Some(Handle::Plane { .. }) => &[frame.x, frame.y],
+            Some(Handle::Turn { axis, .. } | Handle::Slide { axis, .. }) => {
+                &[[frame.x, frame.y, frame.z][axis]]
+            }
+            None => &[],
+        };
+        for axis in axes {
+            let end = |sign: f64| {
+                at(std::array::from_fn(|i| {
+                    frame.origin[i] + sign * 0.03 * axis[i]
+                }))
+            };
+            scene
+                .lines
+                .push((end(-1.0), end(1.0), Stroke::new(2.0, JOINT)));
+        }
+        if !axes.is_empty() {
+            scene.dots.push((at(frame.origin), 3.0, JOINT));
+        }
+    }
+
     painter.rect_filled(screen, 0.0, BACKGROUND);
     let pointed = response
         .hover_pos()
@@ -889,7 +958,11 @@ fn scene(
             MUTED,
         );
     }
-    let help = if view.selected.is_some() {
+    let help = if joint.is_some_and(|joint| Handle::of(joint.kind).is_some()) {
+        "drag the part: move its joint · Ctrl+drag: move it onto any face · X: remove · R: turn \
+         (Shift+R: 15°) · Shift+D: copy · M: mirror · Esc: done · drag around it: turn the view · \
+         wheel: zoom · Ctrl+Z: undo"
+    } else if view.selected.is_some() {
         "drag the part: move it onto any face · X: remove · R: turn (Shift+R: 15°) · Shift+D: \
          copy · M: mirror · Esc: done · drag around it: turn the view · wheel: zoom · Ctrl+Z: undo"
     } else {
@@ -932,6 +1005,32 @@ fn scene(
 
     if let Some(key) = grab {
         return Some(Action::Grab(key));
+    }
+    if let Some(joint) = posing {
+        if response.drag_stopped() {
+            *posing = None;
+            return Some(Action::Commit);
+        }
+        if !response.dragged() {
+            *posing = None;
+            return Some(Action::Cancel);
+        }
+        let (eye, dir) = scene3d::ray(&camera, screen, pointer?);
+        let eye = [
+            f64::from(eye.x) - pose.position.x,
+            f64::from(eye.y) - pose.position.y,
+            f64::from(eye.z),
+        ];
+        let dir = [dir.x, dir.y, dir.z].map(f64::from);
+        if joint.follow(eye, dir) {
+            ui.ctx().request_repaint();
+            return Some(Action::Pose {
+                key: joint.key.clone(),
+                kind: joint.kind,
+                values: joint.values.clone(),
+            });
+        }
+        return None;
     }
     if let Some(key) = moving {
         if response.drag_stopped() {
@@ -988,17 +1087,27 @@ fn scene(
     None
 }
 
-/// The part selected, when a drag with the left button (without Shift)
-/// starts on it: it is moved. Not the reference, the robot's frame.
+/// What a drag started on the part selected does.
+enum Grip {
+    /// Moves its joint.
+    Pose(Posing),
+    /// Moves it onto another face.
+    Move(String),
+}
+
+/// What a drag with the left button (without Shift) started on the part
+/// selected does: it moves its joint, or, with Ctrl or when it has no
+/// joint, the part itself. The reference, the robot's frame, stays.
 fn grabbed(
     ui: &egui::Ui,
     response: &egui::Response,
     camera: &Camera,
     pose: &Pose,
     view: &View,
-) -> Option<String> {
+) -> Option<Grip> {
+    let (shift, ctrl) = ui.input(|input| (input.modifiers.shift, input.modifiers.command));
     let starts = response.drag_started_by(egui::PointerButton::Primary)
-        && !ui.input(|input| input.modifiers.shift)
+        && !shift
         && view.carried.is_none()
         && view.moving.is_none();
     if !starts {
@@ -1013,7 +1122,23 @@ fn grabbed(
     let mut scene = Scene::default();
     parts_3d(&mut scene, pose, &shown.look());
     let index = scene3d::pick(camera, &scene, response.rect, pressed)?;
-    (owners(shown).get(index) == Some(&selected)).then(|| selected.to_owned())
+    if owners(shown).get(index) != Some(&selected) {
+        return None;
+    }
+    let joint = shown.joints.iter().find(|joint| joint.key == selected);
+    if let Some(joint) = joint.filter(|_| !ctrl) {
+        let (eye, dir) = scene3d::ray(camera, response.rect, pressed);
+        let eye = [
+            f64::from(eye.x) - pose.position.x,
+            f64::from(eye.y) - pose.position.y,
+            f64::from(eye.z),
+        ];
+        let dir = [dir.x, dir.y, dir.z].map(f64::from);
+        if let Some(posing) = Posing::start(joint, eye, dir) {
+            return Some(Grip::Pose(posing));
+        }
+    }
+    Some(Grip::Move(selected.to_owned()))
 }
 
 /// The face under `at`, a point of `screen`, on a part of `robot` but
@@ -1866,5 +1991,103 @@ nodes:
         window.drag(&mut edit, beside, beside + vec2(60.0, 0.0));
         assert_ne!(window.tab.camera, camera);
         assert_eq!(robot_yaml(&tmp), HALF);
+    }
+
+    /// An arm on a plate, turning around its back end.
+    const ARM: &str = "name: arm
+parts:
+  plate: { shape: box, size: [0.2, 0.15, 0.003] }
+  arm: { shape: box, size: [0.1, 0.02, 0.01], at: [0.05, 0], joint: { at: [-0.05, 0, 0] } }
+nodes:
+  brain:
+    use: avoid
+";
+
+    /// Where the arm's joint is, in robot.yaml.
+    fn start(edit: &ProjectGraph) -> Option<f64> {
+        let joint = assembly(edit).entries["arm"].joint.clone()?;
+        match joint.start? {
+            kodora_parts::Numbers::One(value) => Some(value),
+            kodora_parts::Numbers::Each(_) => None,
+        }
+    }
+
+    #[test]
+    fn a_part_with_a_joint_dragged_moves_its_joint() {
+        let (tmp, mut edit) = project(ARM);
+        let mut window = Window::new(&mut edit);
+        window.tab.selected = Some("arm".to_owned());
+        window.settle(&mut edit);
+        let camera = window.tab.camera;
+
+        // From the arm's end, a quarter around its joint: it turns, the
+        // view does not, and robot.yaml says where it is once let go.
+        let robot = assembly(&edit);
+        let joint = robot.joints[0].frame.origin;
+        assert!(joint[0].abs() < 1e-9, "{joint:?}");
+        let end = window.on_screen([0.09, 0.0, joint[2] + 0.01]);
+        let left = window.on_screen([0.0, 0.09, joint[2]]);
+        window.drag(&mut edit, end, left);
+        reread(&tmp, &mut edit);
+        let turned = start(&edit).expect("a joint moved");
+        assert!((80.0..100.0).contains(&turned), "{turned}");
+        assert_eq!(edit.message, Some(Ok("changed `arm`".to_owned())));
+        assert_eq!(window.tab.camera, camera);
+        assert_eq!(window.tab.posing, None);
+        // Placed where it was: only its joint moved.
+        let entry = &assembly(&edit).entries["arm"];
+        assert_eq!(entry.at, Some(At::Point(vec![0.05, 0.0])));
+        let arm = assembly(&edit).placed("arm").unwrap().frame;
+        assert!(arm.origin[1] > 0.04, "{arm:?}");
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        assert_eq!(robot_yaml(&tmp), ARM);
+        reread(&tmp, &mut edit);
+
+        // With Ctrl, the part itself moves, its joint as it was.
+        let middle = window.on_screen([0.05, 0.0, joint[2] + 0.01]);
+        let back = window.on_top(&edit, [-0.06, -0.04]);
+        window.modifiers = Modifiers::COMMAND;
+        window.drag(&mut edit, middle, back);
+        window.modifiers = Modifiers::NONE;
+        reread(&tmp, &mut edit);
+        let entry = assembly(&edit).entries["arm"].clone();
+        assert_ne!(entry.at, Some(At::Point(vec![0.05, 0.0])), "{entry:?}");
+        let hinge = kodora_parts::JointSpec {
+            at: Some(vec![-0.05, 0.0, 0.0]),
+            ..Default::default()
+        };
+        assert_eq!(entry.joint, Some(hinge));
+        assert_eq!(edit.message, Some(Ok("moved `arm`".to_owned())));
+    }
+
+    #[test]
+    fn a_joint_is_moved_with_its_slider_on_the_card() {
+        let (tmp, mut edit) = project(ARM);
+        let mut window = Window::new(&mut edit);
+        window.tab.selected = Some("arm".to_owned());
+        window.settle(&mut edit);
+        let rail = window
+            .ctx
+            .read_response(build_card::field_id("joint.turn z"))
+            .expect("the joint's slider")
+            .rect;
+        let from = rail.left_center() + vec2(8.0, 0.0);
+        let to = rail.left_center() + vec2(90.0, 0.0);
+        window.frame(&mut edit, vec![egui::Event::PointerMoved(from)]);
+        window.frame(&mut edit, vec![Window::button(from, true)]);
+        for step in 1..=10 {
+            let at = from + (to - from) * (step as f32 / 10.0);
+            window.frame(&mut edit, vec![egui::Event::PointerMoved(at)]);
+        }
+        // The robot follows the slider; robot.yaml waits for it to be let
+        // go.
+        assert_eq!(robot_yaml(&tmp), ARM);
+        let draft = window.tab.draft.as_ref().unwrap().entry.clone();
+        assert!(draft.joint.as_ref().unwrap().start.is_some(), "{draft:?}");
+        window.frame(&mut edit, vec![Window::button(to, false)]);
+        window.settle(&mut edit);
+        reread(&tmp, &mut edit);
+        let turned = start(&edit).expect("written");
+        assert!(turned > 0.0 && turned <= 180.0, "{turned}");
     }
 }

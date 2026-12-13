@@ -21,13 +21,17 @@
 
 mod assembly;
 mod error;
+mod joint;
 mod library;
+mod mechanism;
 mod part;
 mod shape;
 
 pub use assembly::{Assembly, At, Drive, Entry, Lidar, PartNode, Placed};
 pub use error::PartError;
+pub use joint::{JointKind, JointSpec, Motion, Numbers, PITCH, SLIDE, TURN, axes_along};
 pub use library::{Library, Origin, PROJECT_FOLDER, parse};
+pub use mechanism::Joint;
 pub use part::{
     Axis, Block, CATEGORIES, Color, Interface, Kind, Mount, OUTPUT, Part, Ports, SPECS, Spec,
     SpecInfo, Turn,
