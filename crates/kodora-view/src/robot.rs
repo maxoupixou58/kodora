@@ -10,11 +10,11 @@ use eframe::egui::{
 };
 use kodora_core::msgs::{LaserScan, Pose};
 use kodora_sim::geometry::{Point, Segment};
-use kodora_sim::{Block3, Grid, RobotLook, Shape3, SimInfo, World};
+use kodora_sim::{Block3, Form3, Grid, RobotLook, SimInfo, World};
 use std::time::Duration;
 
 use crate::link::Latest;
-use crate::scene3d::{self, Block, Camera, Cost, Floor, Scene, Solid, Vec3};
+use crate::scene3d::{self, Block, Camera, Cost, Floor, Form, Place, Scene, Solid, Vec3};
 use crate::style::{GOOD, MUTED};
 use crate::transform::View;
 
@@ -345,9 +345,10 @@ fn draw_robot(
 /// last, and its outline.
 fn draw_parts(painter: &Painter, view: &View, pose: &Pose, look: &RobotLook) {
     let mut blocks: Vec<&Block3> = look.blocks.iter().collect();
-    blocks.sort_by(|a, b| block_top(a).total_cmp(&block_top(b)));
+    blocks.sort_by(|a, b| a.top().total_cmp(&b.top()));
     for block in blocks {
-        let points: Vec<Pos2> = block_outline(block)
+        let points: Vec<Pos2> = block
+            .outline()
             .into_iter()
             .map(|point| view.to_screen(on_robot(pose, point)))
             .collect();
@@ -393,60 +394,6 @@ fn scan_origin(sim: &SimInfo, index: usize, pose: &Pose) -> (Point, f64) {
     }
 }
 
-/// The highest point of a block.
-fn block_top(block: &Block3) -> f64 {
-    match &block.shape {
-        Shape3::Box { center, size, .. } => center[2] + size[2] / 2.0,
-        Shape3::Cylinder {
-            center,
-            radius,
-            length,
-            axis,
-        } => {
-            let upright = axis[2].abs();
-            center[2] + upright * length / 2.0 + (1.0 - upright * upright).max(0.0).sqrt() * radius
-        }
-    }
-}
-
-/// A block seen from above, in the robot's frame.
-fn block_outline(block: &Block3) -> Vec<Point> {
-    match &block.shape {
-        Shape3::Box { center, size, yaw } => {
-            let (w, h) = (size[0] / 2.0, size[1] / 2.0);
-            [(-w, -h), (w, -h), (w, h), (-w, h)]
-                .into_iter()
-                .map(|(x, y)| Point::new(center[0], center[1]) + Point::new(x, y).rotated(*yaw))
-                .collect()
-        }
-        Shape3::Cylinder {
-            center,
-            radius,
-            length,
-            axis,
-        } => {
-            let middle = Point::new(center[0], center[1]);
-            if axis[2].abs() > 0.7 {
-                (0..16)
-                    .map(|k| {
-                        middle
-                            + Point::from_angle(k as f64 * std::f64::consts::TAU / 16.0) * *radius
-                    })
-                    .collect()
-            } else {
-                let along = Point::new(axis[0], axis[1]) * (length / 2.0);
-                let across = Point::new(-axis[1], axis[0]) * *radius;
-                vec![
-                    middle - along - across,
-                    middle + along - across,
-                    middle + along + across,
-                    middle - along + across,
-                ]
-            }
-        }
-    }
-}
-
 fn draw_scan(painter: &Painter, view: &View, origin: Point, yaw: f64, scan: &LaserScan) {
     let start = view.to_screen(origin);
     for (index, range) in scan.ranges.iter().enumerate() {
@@ -469,23 +416,23 @@ fn world_blocks(world: &World) -> Vec<Block> {
     }
     for rect in &world.boxes {
         blocks.push(Block {
-            solid: Solid::Cuboid {
-                base: on_floor(rect.center),
-                size: Vec3::new(rect.width as f32, rect.height as f32, OBSTACLE_HEIGHT),
-                yaw: rect.angle as f32,
-            },
+            solid: Solid::cuboid(
+                on_floor(rect.center),
+                Vec3::new(rect.width as f32, rect.height as f32, OBSTACLE_HEIGHT),
+                rect.angle as f32,
+            ),
             color: OBSTACLE,
             name: format!("box, {:.2} × {:.2} m", rect.width, rect.height),
         });
     }
     for cylinder in &world.cylinders {
         blocks.push(Block {
-            solid: Solid::Cylinder {
-                base: on_floor(cylinder.center),
-                radius: cylinder.radius as f32,
-                height: OBSTACLE_HEIGHT,
-                axis: Vec3::UP,
-            },
+            solid: Solid::cylinder(
+                on_floor(cylinder.center),
+                cylinder.radius as f32,
+                OBSTACLE_HEIGHT,
+                Vec3::UP,
+            ),
             color: OBSTACLE,
             name: format!("cylinder, radius {:.2} m", cylinder.radius),
         });
@@ -496,15 +443,15 @@ fn world_blocks(world: &World) -> Vec<Block> {
             let x = (area.column as f32 + area.columns as f32 / 2.0) * cell;
             let y = (area.row as f32 + area.rows as f32 / 2.0) * cell;
             blocks.push(Block {
-                solid: Solid::Cuboid {
-                    base: Vec3::new(x, y, 0.0),
-                    size: Vec3::new(
+                solid: Solid::cuboid(
+                    Vec3::new(x, y, 0.0),
+                    Vec3::new(
                         area.columns as f32 * cell,
                         area.rows as f32 * cell,
                         OBSTACLE_HEIGHT,
                     ),
-                    yaw: 0.0,
-                },
+                    0.0,
+                ),
                 color: OBSTACLE,
                 name: "an obstacle of the map image".to_owned(),
             });
@@ -518,11 +465,11 @@ fn wall(segment: &Segment) -> Block {
     let (a, b) = (segment.a, segment.b);
     let length = (b - a).length() as f32;
     Block {
-        solid: Solid::Cuboid {
-            base: on_floor((a + b) * 0.5),
-            size: Vec3::new(length + WALL_THICKNESS, WALL_THICKNESS, OBSTACLE_HEIGHT),
-            yaw: (b.y - a.y).atan2(b.x - a.x) as f32,
-        },
+        solid: Solid::cuboid(
+            on_floor((a + b) * 0.5),
+            Vec3::new(length + WALL_THICKNESS, WALL_THICKNESS, OBSTACLE_HEIGHT),
+            (b.y - a.y).atan2(b.x - a.x) as f32,
+        ),
         color: WALL,
         name: format!("wall, {length:.2} m"),
     }
@@ -661,43 +608,8 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
 
 /// The blocks of a robot made of parts, for a robot at `pose`.
 pub(crate) fn parts_3d(scene: &mut Scene, pose: &Pose, look: &RobotLook) {
-    let yaw = pose.yaw();
-    let place = |[x, y, z]: [f64; 3]| {
-        let point = on_robot(pose, Point::new(x, y));
-        Vec3::new(point.x as f32, point.y as f32, z as f32)
-    };
     for block in &look.blocks {
-        let solid = match &block.shape {
-            Shape3::Box {
-                center,
-                size,
-                yaw: turn,
-            } => Solid::Cuboid {
-                base: place([center[0], center[1], center[2] - size[2] / 2.0]),
-                size: Vec3::new(size[0] as f32, size[1] as f32, size[2] as f32),
-                yaw: (yaw + turn) as f32,
-            },
-            Shape3::Cylinder {
-                center,
-                radius,
-                length,
-                axis,
-            } => {
-                let half = length / 2.0;
-                let base = [
-                    center[0] - axis[0] * half,
-                    center[1] - axis[1] * half,
-                    center[2] - axis[2] * half,
-                ];
-                let turned = Point::new(axis[0], axis[1]).rotated(yaw);
-                Solid::Cylinder {
-                    base: place(base),
-                    radius: *radius as f32,
-                    height: *length as f32,
-                    axis: Vec3::new(turned.x as f32, turned.y as f32, axis[2] as f32),
-                }
-            }
-        };
+        let solid = solid(block, pose);
         let [r, g, b] = block.color;
         scene.blocks.push(Block {
             solid,
@@ -705,6 +617,44 @@ pub(crate) fn parts_3d(scene: &mut Scene, pose: &Pose, look: &RobotLook) {
             name: block.name.clone(),
         });
     }
+}
+
+/// A block of a robot made of parts, for a robot at `pose`.
+fn solid(block: &Block3, pose: &Pose) -> Solid {
+    let vec3 = |[x, y, z]: [f64; 3]| Vec3::new(x as f32, y as f32, z as f32);
+    // Turned with the robot, then moved where it is.
+    let turn = |[x, y, z]: [f64; 3]| {
+        let turned = Point::new(x, y).rotated(pose.yaw());
+        vec3([turned.x, turned.y, z])
+    };
+    let frame = &block.frame;
+    let origin = on_robot(pose, Point::new(frame.origin[0], frame.origin[1]));
+    let place = Place {
+        origin: vec3([origin.x, origin.y, frame.origin[2]]),
+        x: turn(frame.x),
+        y: turn(frame.y),
+        z: turn(frame.z),
+    };
+    let form = match block.form {
+        Form3::Box { size } => Form::Box { size: vec3(size) },
+        Form3::Cylinder { radius, height } => Form::Cylinder {
+            radius: radius as f32,
+            height: height as f32,
+        },
+        Form3::Sphere { radius } => Form::Sphere {
+            radius: radius as f32,
+        },
+        Form3::Torus { radius, tube } => Form::Torus {
+            radius: radius as f32,
+            tube: tube as f32,
+        },
+        Form3::Pyramid { size } => Form::Pyramid { size: vec3(size) },
+        Form3::Cone { radius, height } => Form::Cone {
+            radius: radius as f32,
+            height: height as f32,
+        },
+    };
+    Solid { form, place }
 }
 
 /// The robot of a project without parts: a disc with two wheels, a mark at
@@ -730,51 +680,41 @@ fn disc_3d(scene: &mut Scene, pose: &Pose, radius: f32, color: Color32) {
     let wheel = radius * 0.45;
     for side in [1.0, -1.0] {
         scene.blocks.push(part(
-            Solid::Cuboid {
-                base: at(0.0, side * (radius + 0.012), 0.0),
-                size: Vec3::new(wheel, 0.022, wheel),
+            Solid::cuboid(
+                at(0.0, side * (radius + 0.012), 0.0),
+                Vec3::new(wheel, 0.022, wheel),
                 yaw,
-            },
+            ),
             WHEEL,
             "a wheel",
         ));
     }
     scene.blocks.push(part(
-        Solid::Cylinder {
-            base: at(0.0, 0.0, 0.01),
-            radius,
-            height: body_height - 0.01,
-            axis: Vec3::UP,
-        },
+        Solid::cylinder(at(0.0, 0.0, 0.01), radius, body_height - 0.01, Vec3::UP),
         color,
         "the robot",
     ));
     // Shows where it heads.
     scene.blocks.push(part(
-        Solid::Cuboid {
-            base: at(radius * 0.62, 0.0, body_height),
-            size: Vec3::new(radius * 0.5, radius * 0.22, 0.008),
+        Solid::cuboid(
+            at(radius * 0.62, 0.0, body_height),
+            Vec3::new(radius * 0.5, radius * 0.22, 0.008),
             yaw,
-        },
+        ),
         Color32::WHITE,
         "the front of the robot",
     ));
     scene.blocks.push(part(
-        Solid::Cylinder {
-            base: at(0.0, 0.0, body_height + 0.01),
-            radius: lidar.0,
-            height: lidar.1,
-            axis: Vec3::UP,
-        },
+        Solid::cylinder(at(0.0, 0.0, body_height + 0.01), lidar.0, lidar.1, Vec3::UP),
         LIDAR_BODY,
         "the lidar",
     ));
     scene.blocks.push(part(
-        Solid::Cuboid {
-            base: at(0.0, 0.0, body_height),
-            size: Vec3::new(lidar.0, lidar.0, 0.01),
+        Solid::cuboid(
+            at(0.0, 0.0, body_height),
+            Vec3::new(lidar.0, lidar.0, 0.01),
             yaw,
-        },
+        ),
         LIDAR_BODY,
         "the lidar",
     ));
@@ -869,12 +809,9 @@ mod tests {
                 "cylinder, radius 0.40 m"
             ]
         );
-        let Solid::Cuboid { base, size, yaw } = blocks[5].solid else {
-            panic!("{:?}", blocks[5]);
-        };
         assert_eq!(
-            (base, size, yaw),
-            (
+            blocks[5].solid,
+            Solid::cuboid(
                 Vec3::new(3.0, 2.0, 0.0),
                 Vec3::new(1.0, 0.5, OBSTACLE_HEIGHT),
                 0.5
@@ -909,9 +846,11 @@ mod tests {
             std::path::Path::new("."),
         )
         .unwrap();
-        let block = |name: &str, shape| Block3 {
+        use kodora_sim::Frame3;
+        let block = |name: &str, form, frame| Block3 {
             name: name.to_owned(),
-            shape,
+            form,
+            frame,
             color: [10, 20, 30],
         };
         let sim = SimInfo {
@@ -927,20 +866,18 @@ mod tests {
                 blocks: vec![
                     block(
                         "plate",
-                        Shape3::Box {
-                            center: [0.1, 0.0, 0.05],
+                        Form3::Box {
                             size: [0.2, 0.1, 0.02],
-                            yaw: 0.0,
                         },
+                        Frame3::standing([0.1, 0.0, 0.04], 0.0),
                     ),
                     block(
                         "wheel",
-                        Shape3::Cylinder {
-                            center: [0.0, 0.1, 0.03],
+                        Form3::Cylinder {
                             radius: 0.03,
-                            length: 0.02,
-                            axis: [0.0, 1.0, 0.0],
+                            height: 0.02,
                         },
+                        Frame3::along([0.0, 0.09, 0.03], [0.0, 1.0, 0.0]),
                     ),
                 ],
             }),
@@ -974,19 +911,27 @@ mod tests {
 
         let names: Vec<&str> = scene.blocks.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["plate", "wheel"]);
-        let Solid::Cuboid { base, size, yaw } = scene.blocks[0].solid else {
-            panic!("{:?}", scene.blocks[0]);
-        };
-        assert!(close(base, Vec3::new(2.0, 3.1, 0.04)), "{base:?}");
-        assert_eq!(size, Vec3::new(0.2, 0.1, 0.02));
-        assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        let plate = scene.blocks[0].solid;
+        assert_eq!(
+            plate.form,
+            Form::Box {
+                size: Vec3::new(0.2, 0.1, 0.02)
+            }
+        );
+        assert!(
+            close(plate.place.origin, Vec3::new(2.0, 3.1, 0.04)),
+            "{plate:?}"
+        );
+        // Its front points where the robot heads.
+        assert!(close(plate.place.x, Vec3::new(0.0, 1.0, 0.0)), "{plate:?}");
         // The wheel's axle turns with the robot: along -x, its base on the
         // inner side.
-        let Solid::Cylinder { base, axis, .. } = scene.blocks[1].solid else {
-            panic!("{:?}", scene.blocks[1]);
-        };
-        assert!(close(axis, Vec3::new(-1.0, 0.0, 0.0)), "{axis:?}");
-        assert!(close(base, Vec3::new(1.91, 3.0, 0.03)), "{base:?}");
+        let wheel = scene.blocks[1].solid;
+        assert!(close(wheel.place.z, Vec3::new(-1.0, 0.0, 0.0)), "{wheel:?}");
+        assert!(
+            close(wheel.place.origin, Vec3::new(1.91, 3.0, 0.03)),
+            "{wheel:?}"
+        );
 
         // The rays start at the lidar, in its plane; a ray that saw nothing
         // is not drawn.

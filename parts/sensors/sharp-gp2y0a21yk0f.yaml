@@ -1,6 +1,6 @@
 id: sharp-gp2y0a21yk0f
 name: Sharp GP2Y0A21YK0F infrared distance sensor
-category: [Sensors, Distance]
+category: [Sensors, Distance sensors]
 kind: distance
 maker: Sharp
 summary: Measures 10 to 80 cm with infrared light; it gives an analog voltage, so it needs an analog input.

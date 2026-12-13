@@ -1,6 +1,6 @@
 id: vl53l0x
 name: VL53L0X time-of-flight distance sensor
-category: [Sensors, Distance]
+category: [Sensors, Distance sensors]
 kind: distance
 maker: STMicroelectronics
 summary: A tiny laser distance sensor on I²C, on a breakout board; every one starts at address 0x29.

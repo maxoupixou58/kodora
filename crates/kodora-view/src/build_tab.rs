@@ -4,10 +4,11 @@
 //! (Ctrl+Z undoes it). The robot shown is the one `kd run` builds from
 //! robot.yaml, so what is seen here is what is simulated.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use eframe::egui::{
-    self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, text::LayoutJob,
+    self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, text::LayoutJob, vec2,
 };
 use kodora_core::msgs::Pose;
 use kodora_parts::{Assembly, At, CATEGORIES, Entry, Kind, Library, Part};
@@ -195,6 +196,8 @@ pub struct BuildTab {
     camera: Option<Camera>,
     /// The text typed in the library's search field.
     search: String,
+    /// The types of parts opened in the library: `Sensors/Lidars`.
+    open: BTreeSet<String>,
     /// The library, read again when robot.yaml changes.
     built: Option<Built>,
 }
@@ -239,6 +242,7 @@ impl BuildTab {
         let Self {
             camera,
             search,
+            open,
             built,
         } = self;
         let library = built.as_ref().map(|built| &built.library);
@@ -247,7 +251,7 @@ impl BuildTab {
             .default_size(250.0)
             .min_size(200.0)
             .show(ui, |ui| match library {
-                Some(Ok(library)) => library_panel(ui, search, library),
+                Some(Ok(library)) => library_panel(ui, search, open, library),
                 Some(Err(why)) => {
                     ui.colored_label(ERROR, why);
                 }
@@ -260,9 +264,17 @@ impl BuildTab {
     }
 }
 
-/// The search field and the parts, by category. Each part can be
-/// dragged onto the robot.
-fn library_panel(ui: &mut egui::Ui, search: &mut String, library: &Library) {
+/// The search field, then the library: its categories, the types of
+/// parts of each (Lidars, Servos…) with how many models it has, and the
+/// models of the types opened, by their names. A click opens or closes a
+/// type; a search opens every type it finds. A model can be dragged onto
+/// the robot.
+fn library_panel(
+    ui: &mut egui::Ui,
+    search: &mut String,
+    open: &mut BTreeSet<String>,
+    library: &Library,
+) {
     ui.add_space(4.0);
     ui.add(
         egui::TextEdit::singleline(search)
@@ -271,33 +283,104 @@ fn library_panel(ui: &mut egui::Ui, search: &mut String, library: &Library) {
     );
     ui.colored_label(MUTED, "Drag a part onto the robot.");
     ui.separator();
-    let found: Vec<&Part> = if search.trim().is_empty() {
-        library.parts().iter().collect()
-    } else {
+    let searching = !search.trim().is_empty();
+    let found: Vec<&Part> = if searching {
         library.search(search)
+    } else {
+        library.parts().iter().collect()
     };
     egui::ScrollArea::vertical().show(ui, |ui| {
         if found.is_empty() {
             ui.colored_label(MUTED, "No part matches.");
         }
         for category in CATEGORIES {
-            let parts: Vec<&Part> = found
+            let in_category: Vec<&Part> = found
                 .iter()
                 .copied()
                 .filter(|part| part.category.first().map(String::as_str) == Some(category))
                 .collect();
-            if parts.is_empty() {
+            if in_category.is_empty() {
                 continue;
             }
-            egui::CollapsingHeader::new(*category)
-                .default_open(true)
-                .show(ui, |ui| {
-                    for part in parts {
-                        part_row(ui, part);
-                    }
-                });
+            ui.add_space(6.0);
+            ui.label(RichText::new(category.to_uppercase()).small().color(MUTED));
+            // The types in the library's order (parts are sorted by them).
+            let mut kinds: Vec<&str> = Vec::new();
+            for part in &in_category {
+                let kind = part_type(part);
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            for kind in kinds {
+                let models: Vec<&Part> = in_category
+                    .iter()
+                    .copied()
+                    .filter(|part| part_type(part) == kind)
+                    .collect();
+                let key = format!("{category}/{kind}");
+                let shown = searching || open.contains(&key);
+                let row = type_row(ui, &key, kind, models.len(), shown);
+                if row.clicked() && !searching && !open.remove(&key) {
+                    open.insert(key.clone());
+                }
+                if shown {
+                    ui.indent(&key, |ui| {
+                        for part in models {
+                            part_row(ui, part);
+                        }
+                    });
+                }
+            }
         }
     });
+}
+
+/// The type of a part, the second level of its category: `Lidars`.
+fn part_type(part: &Part) -> &str {
+    part.category.get(1).map_or("Other", String::as_str)
+}
+
+/// A type of parts in the library, with how many models it has: a click
+/// opens or closes it.
+fn type_row(ui: &mut egui::Ui, key: &str, kind: &str, count: usize, open: bool) -> egui::Response {
+    let height = ui.spacing().interact_size.y;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let response = ui.interact(rect, type_id(key), Sense::click());
+    let visuals = ui.style().interact(&response);
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 3.0, visuals.weak_bg_fill);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    // A small triangle: to the right when closed, down when open.
+    let middle = rect.left_center() + vec2(9.0, 0.0);
+    let corners = if open {
+        [vec2(-4.0, -2.5), vec2(4.0, -2.5), vec2(0.0, 3.5)]
+    } else {
+        [vec2(-2.5, -4.0), vec2(3.5, 0.0), vec2(-2.5, 4.0)]
+    };
+    painter.add(egui::Shape::convex_polygon(
+        corners.iter().map(|corner| middle + *corner).collect(),
+        visuals.fg_stroke.color,
+        Stroke::NONE,
+    ));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    painter.text(
+        rect.left_center() + vec2(20.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        kind,
+        font.clone(),
+        visuals.text_color(),
+    );
+    painter.text(
+        rect.right_center() - vec2(6.0, 0.0),
+        egui::Align2::RIGHT_CENTER,
+        count.to_string(),
+        font,
+        MUTED,
+    );
+    response
 }
 
 /// The robot in 3D on a small floor, where parts are dropped. A drag
@@ -474,6 +557,11 @@ fn scene_id() -> egui::Id {
     egui::Id::unique("kodora_build_scene")
 }
 
+/// The id of the type `key` (`Sensors/Lidars`) in the library.
+fn type_id(key: &str) -> egui::Id {
+    egui::Id::unique(("kodora_build_type", key))
+}
+
 /// The id of the part `id` in the library, dragged onto the robot.
 fn part_id(id: &str) -> egui::Id {
     egui::Id::unique(("kodora_build_part", id))
@@ -505,11 +593,14 @@ fn part_row(ui: &mut egui::Ui, part: &Part) {
         0.0,
         egui::TextFormat::simple(font.clone(), style.visuals.text_color()),
     );
-    job.append(
-        &format!("  {}", part.kind.label()),
-        0.0,
-        egui::TextFormat::simple(font, MUTED),
-    );
+    // Its type is the row above it: its price says more.
+    if let Some(price) = part.price.typical() {
+        job.append(
+            &format!("  ~{price:.0} €"),
+            0.0,
+            egui::TextFormat::simple(font, MUTED),
+        );
+    }
     let label = ui.add(egui::Label::new(job).selectable(false).truncate());
     let response = ui.interact(label.rect, part_id(&part.id), Sense::drag());
     response.dnd_set_drag_payload(Dragged(part.id.clone()));
@@ -750,11 +841,32 @@ nodes:
             self.frame(edit, Vec::new());
         }
 
-        /// The middle of the part `id` in the library, as egui last placed
-        /// it (a frame late: draw two frames after a change).
-        fn row(&self, id: &str) -> Pos2 {
-            let row = self.ctx.read_response(part_id(id)).expect(id);
-            row.rect.center()
+        /// Draws two frames: egui tells where a widget is a frame late.
+        fn settle(&mut self, edit: &mut ProjectGraph) {
+            self.frame(edit, Vec::new());
+            self.frame(edit, Vec::new());
+        }
+
+        /// The middle of the widget `id`, if it was drawn.
+        fn place(&self, id: egui::Id) -> Option<Pos2> {
+            self.ctx.read_response(id).map(|row| row.rect.center())
+        }
+
+        /// The middle of the part `id` in the library, found by searching
+        /// for it (types are closed, and the library is longer than the
+        /// window).
+        fn row(&mut self, edit: &mut ProjectGraph, id: &str) -> Pos2 {
+            self.tab.search = id.to_owned();
+            self.settle(edit);
+            self.place(part_id(id)).expect(id)
+        }
+
+        /// Clicks at `at`.
+        fn click(&mut self, edit: &mut ProjectGraph, at: Pos2) {
+            self.frame(edit, vec![egui::Event::PointerMoved(at)]);
+            self.frame(edit, vec![Self::button(at, true)]);
+            self.frame(edit, vec![Self::button(at, false)]);
+            self.settle(edit);
         }
 
         /// The 3D view.
@@ -780,11 +892,40 @@ nodes:
     }
 
     #[test]
+    fn the_library_shows_types_then_their_models() {
+        let (_tmp, mut edit) = project(ROVER);
+        let mut window = Window::new(&mut edit);
+        window.settle(&mut edit);
+        // Types, closed: no model yet.
+        let lidars = window.place(type_id("Sensors/Lidars")).expect("Lidars");
+        assert!(window.place(type_id("Motors/Servos")).is_some());
+        assert_eq!(window.place(part_id("rplidar-a1")), None);
+        // A click shows the lidars, by their names; another hides them.
+        window.click(&mut edit, lidars);
+        assert!(window.place(part_id("rplidar-a1")).is_some());
+        assert!(window.place(part_id("ld19")).is_some());
+        assert_eq!(window.place(part_id("mpu-6050")), None);
+        window.click(&mut edit, lidars);
+        assert_eq!(window.place(part_id("rplidar-a1")), None);
+        // A search opens the types it finds.
+        window.tab.search = "accelerometer".to_owned();
+        window.settle(&mut edit);
+        assert!(window.place(part_id("mpu-6050")).is_some());
+        assert!(window.place(part_id("bno055")).is_some());
+        assert_eq!(window.place(type_id("Sensors/Lidars")), None);
+        // Cleared: the types are as they were.
+        window.tab.search.clear();
+        window.settle(&mut edit);
+        assert_eq!(window.place(part_id("mpu-6050")), None);
+    }
+
+    #[test]
     fn a_part_dropped_on_the_chassis_is_written_where_it_was_dropped() {
         let (tmp, mut edit) = project(ROVER);
         let mut window = Window::new(&mut edit);
         let target = window.on_top(&edit, [0.04, 0.0]);
-        window.drag(&mut edit, window.row("rplidar-a1"), target);
+        let row = window.row(&mut edit, "rplidar-a1");
+        window.drag(&mut edit, row, target);
 
         let yaml = robot_yaml(&tmp);
         assert!(
@@ -813,7 +954,8 @@ nodes:
         let mut window = Window::new(&mut edit);
         // A corner of the floor, far from the robot.
         let corner = window.on_screen([0.25, 0.25, 0.0]);
-        window.drag(&mut edit, window.row("rplidar-a1"), corner);
+        let row = window.row(&mut edit, "rplidar-a1");
+        window.drag(&mut edit, row, corner);
         assert_eq!(robot_yaml(&tmp), ROVER);
         assert_eq!(edit.message, Some(Err("drop it on the chassis".to_owned())));
     }
@@ -823,7 +965,8 @@ nodes:
         let (tmp, mut edit) = project(NO_PARTS);
         let mut window = Window::new(&mut edit);
         let middle = window.screen().center();
-        window.drag(&mut edit, window.row("rplidar-a1"), middle);
+        let row = window.row(&mut edit, "rplidar-a1");
+        window.drag(&mut edit, row, middle);
         assert_eq!(robot_yaml(&tmp), NO_PARTS);
         assert!(
             matches!(&edit.message, Some(Err(why)) if why.starts_with("start with a chassis")),
@@ -831,12 +974,9 @@ nodes:
             edit.message
         );
 
-        // The chassis, found by searching (the library is longer than the
-        // window).
-        window.tab.search = "chassis-2wd".to_owned();
-        window.frame(&mut edit, Vec::new());
-        window.frame(&mut edit, Vec::new());
-        window.drag(&mut edit, window.row("chassis-2wd-acrylic"), middle);
+        // The chassis.
+        let row = window.row(&mut edit, "chassis-2wd-acrylic");
+        window.drag(&mut edit, row, middle);
         let yaml = robot_yaml(&tmp);
         assert!(
             yaml.starts_with("name: rover\nparts:\n  chassis: { part: chassis-2wd-acrylic }\n"),
@@ -914,7 +1054,8 @@ nodes:
         // `brain` is a node, `base` the drive: a second lidar is `lidar_2`.
         for at in [[0.04, 0.0], [-0.04, 0.0]] {
             let target = window.on_top(&edit, at);
-            window.drag(&mut edit, window.row("rplidar-a1"), target);
+            let row = window.row(&mut edit, "rplidar-a1");
+            window.drag(&mut edit, row, target);
             reread(&tmp, &mut edit);
         }
         let yaml = robot_yaml(&tmp);

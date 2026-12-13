@@ -37,7 +37,7 @@ def test_a_project_adds_its_own_parts(tmp_path: Path) -> None:
     own = (
         "id: my-lidar\n"
         "name: My lidar\n"
-        "category: [Sensors, Lidar]\n"
+        "category: [Sensors, Lidars]\n"
         "kind: lidar\n"
         "summary: The lidar of our club.\n"
         "price: { value: 50, unit: EUR, estimated: true }\n"

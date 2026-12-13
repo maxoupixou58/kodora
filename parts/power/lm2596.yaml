@@ -1,6 +1,6 @@
 id: lm2596
 name: LM2596 step-down converter (board)
-category: [Power, Converters]
+category: [Power, Voltage regulators]
 kind: regulator
 maker: Texas Instruments
 summary: Lowers the battery's voltage to 5 V for a computer board; set its output with the screw before connecting anything.

@@ -1,6 +1,6 @@
 id: mpu-6050
 name: MPU-6050 IMU (GY-521 board)
-category: [Sensors, Motion]
+category: [Sensors, Accelerometers (IMU)]
 kind: imu
 maker: TDK InvenSense
 summary: Measures turns and accelerations on 3 axes, on I²C; the chip is no longer made but still sold everywhere.

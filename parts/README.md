@@ -13,7 +13,7 @@ breaks a rule below fails the CI, with a message that names the problem.
 ```yaml
 id: rplidar-a1                    # the file's name; robot.yaml writes `part: rplidar-a1`
 name: Slamtec RPLIDAR A1
-category: [Sensors, Lidar]        # first level: one of the categories below
+category: [Sensors, Lidars]       # a category below, then a type (plural)
 kind: lidar                       # what the simulator does with it
 maker: Slamtec                    # optional
 summary: A 360° laser scanner that turns about 5.5 times a second.
@@ -48,8 +48,11 @@ shape:                            # coloured blocks, our own: no manufacturer mo
   datasheet. The window and `kd parts` say so.
 - Notes and summaries that contain `: ` or `, ` are written in quotes.
 
-Categories: Computer boards, I/O boards, Sensors, Motors, Servos, Drivers,
-Power, Mechanics.
+Categories: Computers, Sensors, Motors, Drivers, Power, Mechanics. The
+second level is a generic type, the word a student looks for, in the
+plural: `Lidars`, `Accelerometers (IMU)`, `Servos`, `Motor drivers`. The
+window lists the types of each category, then the models of a type by
+their names. Files are in the folder of their category.
 
 Kinds: `computer`, `microcontroller`, `lidar`, `distance`, `imu`, `line`,
 `bumper`, `camera`, `motor`, `servo`, `driver`, `servo_driver`, `battery`,
@@ -66,8 +69,12 @@ part's origin:
 - wheels: their center;
 - casters: where the ball touches the floor.
 
-A box can turn around z (`yaw`, degrees); a cylinder stands up (`axis: z`)
-or lies along `x` or `y`. Colours: `green`, `blue`, `black`, `dark`, `gray`,
+Blocks are boxes (`size`), cylinders (`radius`, `height`), spheres
+(`radius`), tori (`radius` to the middle of the tube, `tube`), pyramids
+(`size`, the tip up) and cones (`radius`, `height`). A box or a pyramid can
+turn around z (`yaw`, degrees); a cylinder, a torus or a cone stands up
+(`axis: z`) or lies along `x` or `y` (a cone's tip toward the axis's end).
+Colours: `green`, `blue`, `black`, `dark`, `gray`,
 `silver`, `white`, `red`, `yellow`, `orange`, `purple`, `gold`, `clear`.
 
 A chassis gives its `mounts`: `top` (where parts go), at least two

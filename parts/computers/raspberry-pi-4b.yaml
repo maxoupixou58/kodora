@@ -1,6 +1,6 @@
 id: raspberry-pi-4b
 name: Raspberry Pi 4 Model B
-category: [Computer boards, Raspberry Pi]
+category: [Computers, Single-board computers]
 kind: computer
 maker: Raspberry Pi Ltd
 summary: A small Linux computer with a 40-pin header; it runs the robot's nodes.

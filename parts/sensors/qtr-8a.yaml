@@ -1,6 +1,6 @@
 id: qtr-8a
 name: Pololu QTR-8A line sensor array
-category: [Sensors, Ground and contact]
+category: [Sensors, Line sensors]
 kind: line
 maker: Pololu
 summary: Eight infrared sensors in a row that see a dark line on a light floor; eight analog outputs.

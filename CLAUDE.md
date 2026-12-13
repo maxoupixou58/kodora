@@ -32,7 +32,8 @@ crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      odometry from encoders), lidar.rs (several, each where
                      it is mounted), geometry.rs (the robot's outline: a
                      disc or a convex polygon), look.rs (the robot's blocks
-                     and topics, for the window), rng.rs
+                     of six forms, each with its own axes, and its topics,
+                     for the window), rng.rs
 crates/kodora-parts  The parts library, pure library (no network): part.rs
                      (a part: kind, specifications with unit and source,
                      ports, shape; its rules), library.rs (built-in parts
@@ -172,8 +173,11 @@ Key decisions:
   source, or is marked `estimated`; `checked: false` until a person has
   compared the values with the datasheet, and the tools say so. A test
   checks every file. A project's own `parts/` folder adds parts or replaces
-  the library's (same `id`). Shapes are our own coloured blocks, never a
-  maker's 3D model.
+  the library's (same `id`). Shapes are our own coloured blocks (box,
+  cylinder, sphere, torus, pyramid, cone), never a maker's 3D model. A
+  part's `category` has two levels, a category (`CATEGORIES`) and a
+  generic type in the plural, the word a student looks for (`[Sensors,
+  Lidars]`); its file is in the folder of its category.
 - A robot made of parts (`parts:` in robot.yaml, `kodora-parts/src/
   assembly.rs`, format in parts/README.md): the simulator follows the
   hardware. The outline holds every part; the top speed comes from the
@@ -214,23 +218,25 @@ Key decisions:
   refused once the file changed elsewhere; undoing a live parameter sets
   the old value in the node. Where the nodes are and which are folded is
   kept in `.kodora/graph.json` once the user moves or folds one.
-- The Build tab (`kodora-view/src/build_tab.rs`, shown when the window
-  has the project folder) builds the robot from robot.yaml as `kd run`
-  does, and draws it in 3D with the library of parts beside it. A part
+- The Build tab (`kodora-view/src/build_tab.rs`, shown when the window has
+  the project folder) builds the robot from robot.yaml as `kd run` does,
+  and draws it in 3D with the library of parts beside it: its categories,
+  their types with how many models each has (closed until clicked; a
+  search opens the types it finds), then the models by their names. A part
   is dragged with egui's drag and drop; over the chassis, the robot is
-  built again with it (drawn tinted) and, once dropped, a line is added
-  to `parts:` (`Change::AddPart`, `at` from the middle of the chassis's
-  top on a grid of 5 mm, a key no node or part has). Its changes share
-  the graph's undo stack (`ProjectGraph`).
-- The 3D view (Robot tab, 3D; the Build tab) is a small
-  renderer of our own on egui's painter (`kodora-view/src/scene3d.rs`):
-  boxes and cylinders (standing, or lying along an axle), flat shading,
-  faces turned away dropped and the others drawn from the farthest (no
-  depth buffer; a line by its farther end), an orbit camera, picking by
-  ray. Faces seen almost edge-on are drawn without egui's smoothing, which
-  would turn their sharp corners into spikes. No game engine, no GPU code,
-  no dependency. The simulation stays 2D: obstacles get a height only to
-  be shown.
+  built again with it (drawn tinted) and, once dropped, a line is added to
+  `parts:` (`Change::AddPart`, `at` from the middle of the chassis's top
+  on a grid of 5 mm, a key no node or part has). Its changes share the
+  graph's undo stack (`ProjectGraph`).
+- The 3D view (Robot tab, 3D; the Build tab) is a small renderer of our
+  own on egui's painter (`kodora-view/src/scene3d.rs`): boxes, cylinders,
+  spheres, tori, pyramids and cones, each turned freely (a solid is a form
+  on its own axes, `Place`), flat shading, faces turned away dropped and
+  the others drawn from the farthest (no depth buffer; a line by its
+  farther end), an orbit camera, picking by ray. Faces seen almost edge-on
+  are drawn without egui's smoothing, which would turn their sharp corners
+  into spikes. No game engine, no GPU code, no dependency. The simulation
+  stays 2D: obstacles get a height only to be shown.
 - When `kd run` starts a node, the name of robot.yaml wins over the one in
   the code (`KODORA_NODE_NAME`): the same code can run as two nodes.
 - A project's environment uses the Python where Kodora is installed:

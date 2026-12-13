@@ -1,6 +1,6 @@
 id: pi-camera-3
 name: Raspberry Pi Camera Module 3
-category: [Sensors, Camera]
+category: [Sensors, Cameras]
 kind: camera
 maker: Raspberry Pi Ltd
 summary: A 12 megapixel camera with autofocus, connected to the Raspberry Pi's camera connector.

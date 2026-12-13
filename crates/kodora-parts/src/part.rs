@@ -4,15 +4,17 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
+use kodora_sim::{Form3, Frame3};
+
 use crate::library::Origin;
 
-/// The first level of the library's tree, in the order it is shown.
+/// The first level of the library's tree, in the order it is shown. The
+/// second level is a generic type, plural (`Lidars`, `Servos`), where the
+/// models are listed by their names.
 pub const CATEGORIES: &[&str] = &[
-    "Computer boards",
-    "I/O boards",
+    "Computers",
     "Sensors",
     "Motors",
-    "Servos",
     "Drivers",
     "Power",
     "Mechanics",
@@ -329,6 +331,17 @@ pub enum Axis {
     Z,
 }
 
+impl Axis {
+    /// The direction of the axis, of length 1.
+    pub fn direction(self) -> [f64; 3] {
+        match self {
+            Axis::X => [1.0, 0.0, 0.0],
+            Axis::Y => [0.0, 1.0, 0.0],
+            Axis::Z => [0.0, 0.0, 1.0],
+        }
+    }
+}
+
 /// A block of a part's shape. `at` is the block's center, in meters, from
 /// the part's origin: the middle of its base, x forward, z up.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -352,6 +365,111 @@ pub enum Block {
         axis: Axis,
         color: Color,
     },
+    /// A ball.
+    Sphere {
+        radius: f64,
+        #[serde(default)]
+        at: [f64; 3],
+        color: Color,
+    },
+    /// A ring around `axis`: `radius` from its center to the middle of its
+    /// tube, whose radius is `tube`.
+    Torus {
+        radius: f64,
+        tube: f64,
+        #[serde(default)]
+        at: [f64; 3],
+        #[serde(default)]
+        axis: Axis,
+        color: Color,
+    },
+    /// A pyramid on a rectangle of `size[0]` × `size[1]`, its tip `size[2]`
+    /// above.
+    Pyramid {
+        size: [f64; 3],
+        #[serde(default)]
+        at: [f64; 3],
+        /// Turn around the vertical axis, in degrees.
+        #[serde(default)]
+        yaw: f64,
+        color: Color,
+    },
+    /// A cone along `axis`, its tip toward the axis's end.
+    Cone {
+        radius: f64,
+        height: f64,
+        #[serde(default)]
+        at: [f64; 3],
+        #[serde(default)]
+        axis: Axis,
+        color: Color,
+    },
+}
+
+impl Block {
+    /// Its form, and where it is in the part's frame.
+    pub fn solid(&self) -> (Form3, Frame3) {
+        // The middle of its base, `half` below its center along `axis`.
+        let base = |at: &[f64; 3], axis: [f64; 3], half: f64| {
+            std::array::from_fn(|i| at[i] - axis[i] * half)
+        };
+        let up = Axis::Z.direction();
+        match *self {
+            Block::Box { size, at, yaw, .. } => (
+                Form3::Box { size },
+                Frame3::standing(base(&at, up, size[2] / 2.0), yaw.to_radians()),
+            ),
+            Block::Pyramid { size, at, yaw, .. } => (
+                Form3::Pyramid { size },
+                Frame3::standing(base(&at, up, size[2] / 2.0), yaw.to_radians()),
+            ),
+            Block::Cylinder {
+                radius,
+                height,
+                at,
+                axis,
+                ..
+            } => (
+                Form3::Cylinder { radius, height },
+                Frame3::along(base(&at, axis.direction(), height / 2.0), axis.direction()),
+            ),
+            Block::Cone {
+                radius,
+                height,
+                at,
+                axis,
+                ..
+            } => (
+                Form3::Cone { radius, height },
+                Frame3::along(base(&at, axis.direction(), height / 2.0), axis.direction()),
+            ),
+            Block::Sphere { radius, at, .. } => (
+                Form3::Sphere { radius },
+                Frame3::standing(base(&at, up, radius), 0.0),
+            ),
+            Block::Torus {
+                radius,
+                tube,
+                at,
+                axis,
+                ..
+            } => (
+                Form3::Torus { radius, tube },
+                Frame3::along(base(&at, axis.direction(), tube), axis.direction()),
+            ),
+        }
+    }
+
+    pub fn color(&self) -> Color {
+        match *self {
+            Block::Box { color, .. }
+            | Block::Cylinder { color, .. }
+            | Block::Sphere { color, .. }
+            | Block::Torus { color, .. }
+            | Block::Pyramid { color, .. }
+            | Block::Cone { color, .. } => color,
+        }
+    }
 }
 
 /// A part of the library or of a project.
@@ -361,7 +479,8 @@ pub struct Part {
     /// What robot.yaml writes after `part:`; also the file's name.
     pub id: String,
     pub name: String,
-    /// Its place in the library: `[Sensors, Lidar]`.
+    /// Its place in the library: a category and a type, `[Sensors,
+    /// Lidars]`.
     pub category: Vec<String>,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -425,13 +544,21 @@ impl Part {
         if self.summary.trim().is_empty() {
             problems.push(String::from("the summary is empty"));
         }
-        match self.category.first() {
-            None => problems.push(String::from("the category is empty")),
-            Some(first) if !CATEGORIES.contains(&first.as_str()) => problems.push(format!(
-                "category `{first}`: the first level is one of {}",
-                CATEGORIES.join(", ")
+        match self.category.as_slice() {
+            [first, kind] => {
+                if !CATEGORIES.contains(&first.as_str()) {
+                    problems.push(format!(
+                        "category `{first}`: the first level is one of {}",
+                        CATEGORIES.join(", ")
+                    ));
+                }
+                if kind.trim().is_empty() {
+                    problems.push(String::from("the category's type is empty"));
+                }
+            }
+            _ => problems.push(String::from(
+                "the category has two levels, a category and a type: `[Sensors, Lidars]`",
             )),
-            Some(_) => {}
         }
         for (name, link) in &self.sources {
             if !link.starts_with("https://") {
@@ -485,11 +612,13 @@ impl Part {
             problems.push(String::from("the shape has no block"));
         }
         for (index, block) in self.shape.iter().enumerate() {
-            let sizes: Vec<f64> = match block {
-                Block::Box { size, .. } => size.to_vec(),
-                Block::Cylinder { radius, height, .. } => vec![*radius, *height],
-            };
-            if sizes.iter().any(|size| !size.is_finite() || *size <= 0.0) {
+            if block
+                .solid()
+                .0
+                .sizes()
+                .iter()
+                .any(|size| !size.is_finite() || *size <= 0.0)
+            {
                 problems.push(format!("block {}: sizes are above 0", index + 1));
             }
         }

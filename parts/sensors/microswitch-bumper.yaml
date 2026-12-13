@@ -1,6 +1,6 @@
 id: microswitch-bumper
 name: Microswitch with a roller lever (bumper)
-category: [Sensors, Ground and contact]
+category: [Sensors, Bumpers]
 kind: bumper
 summary: A switch that closes when the robot touches something; one pin per switch.
 price: { value: 2, unit: EUR, estimated: true, note: indicative }

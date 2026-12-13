@@ -1,6 +1,6 @@
 id: hc-sr04
 name: HC-SR04 ultrasonic distance sensor
-category: [Sensors, Distance]
+category: [Sensors, Distance sensors]
 kind: distance
 summary: Measures the distance to what is in front with ultrasound; its echo pin gives 5 V.
 price: { value: 3, unit: EUR, estimated: true, note: indicative }

@@ -24,7 +24,7 @@ mod world;
 pub use error::SimError;
 pub use geometry::Footprint;
 pub use lidar::{LidarConfig, LidarMount};
-pub use look::{Block3, RobotLook, RobotTopics, ScanTopic, Shape3};
+pub use look::{Block3, Form3, Frame3, RobotLook, RobotTopics, ScanTopic};
 pub use rng::Rng;
 pub use sim::{Encoders, RobotConfig, SimConfig, Simulation};
 pub use world::{Grid, World};

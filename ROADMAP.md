@@ -187,8 +187,35 @@ middle. A part dragged from the library is shown where it would go, and
 dropped on the chassis it is written in robot.yaml's `parts:` (on a grid of
 5 mm, with a name no node or part has); Ctrl+Z undoes it. A caster goes on
 the chassis's caster mount; motors and wheels still come with the drive,
-written by hand. Next in this tab: selecting, moving, turning and removing
-a part, its card, and the drive; then `main.py` and the `robot` object.
+written by hand.
+
+**Revised plan: any robot, prototyped in 10 minutes.** Building only cars
+was too narrow: the builder must make any robot, an arm or something
+stranger. The blocks that remain become:
+
+- **R1, done.** The library by generic type (Sensors › Accelerometers
+  (IMU), then the models by their technical names), and the basic forms
+  in the 3D view: boxes, cylinders, spheres, tori, pyramids and cones,
+  each turned freely in 3D and found by the pointer.
+- **R2.** A new `parts:` format. No chassis is required: the first part is
+  the reference, as the fixed part of a CAD assembly. Each part says what
+  it is fixed `on:` (the reference by default), `at:` and `turn:` (degrees,
+  in 3D). Being on a motor or a servo is being on its output: these are
+  the robot's joints. Basic shapes (`shape: box`, with their sizes and a
+  material that gives their mass) stand beside the parts. `drive:` goes:
+  the drive is found from wheels on motors, left and right, touching the
+  floor.
+- **R3.** The Build tab starts empty; a part dropped on any face of
+  another is fixed on it, turned to that face; a part is selected, moved,
+  turned (R), removed (X) and duplicated (Shift+D, also mirrored), and
+  its card edits its sizes.
+- **R4.** `main.py` and the `robot` object; the mobile robot template
+  becomes a robot of parts, and a new project can start empty.
+- **R5.** The checks and the shopping list, with the servos' torque (each
+  holds what it carries, at its distance) and the masses of the materials.
+- **R6.** Servos moved in the simulator (kinematic joints: no gravity, no
+  forces, no 3D collisions), a turret and a gripper, the world editor,
+  more sensors.
 
 **Goal**: a student builds their robot from real parts with industry
 references, in a simplified 3D digital twin made of coloured blocks, then
@@ -197,10 +224,11 @@ simulated model, its topics and its nodes. See VISION.md §4.
 
 What the student does:
 
-1. Picks a chassis: a real kit, or their own made of plates, standoffs and
-   brackets of adjustable size.
-2. Browses the library by category (Sensors › Distance › Lidar › RPLIDAR A1),
-   or searches it. Each part has a card: its shape, its key specifications
+1. Starts from nothing: the first part placed (a chassis kit, or a basic
+   shape of adjustable size: a plate, a bar, a cylinder) is the reference
+   the others are fixed on, directly or through motors and servos.
+2. Browses the library by type (Sensors › Lidars › RPLIDAR A1), or
+   searches it. Each part has a card: its shape, its key specifications
    (with units and sources) and an indicative price.
 3. Places the parts on the chassis in a 3D view (move, rotate, snap to
    mounting points).
@@ -243,8 +271,8 @@ Scope:
   and edit" from the library).
 - Robots: two wheels and a caster (differential drive), four driven wheels
   (skid steer, with slip in turns), servos (a gripper, a sensor turret).
-- A 3D view of coloured blocks in the window: boxes, cylinders, flat shading,
-  an orbit camera, picking. A small renderer of our own, no game engine. The
+- A 3D view of coloured blocks in the window: boxes, cylinders, spheres,
+  tori, pyramids and cones, flat shading, an orbit camera, picking. A small renderer of our own, no game engine. The
   same editor places obstacles in the world (the world editor moved from
   v0.4).
 - The simulation stays 2D (a flat floor, a lidar in a plane); the robot and
@@ -259,17 +287,17 @@ Scope:
 
 First library (draft, about 30 of the parts students buy most):
 
-| Category | Parts |
+| Category › Type | Parts |
 |---|---|
-| Computer boards | Raspberry Pi 4 Model B, Raspberry Pi 5 |
-| I/O boards | Arduino Uno R3, ESP32 DevKitC |
-| Distance | HC-SR04 ultrasonic, VL53L0X time of flight, Sharp GP2Y0A21YK0F infrared |
-| Lidar | Slamtec RPLIDAR A1, LDRobot LD19 |
-| Motion | MPU-6050 IMU, BNO055 IMU |
-| Ground and contact | Pololu QTR-8A line sensor array, microswitch bumper |
-| Camera | Raspberry Pi Camera Module 3 (an image rendered from the 3D view, if time allows) |
-| Motors | TT gear motor 1:48, N20 gear motor with encoder, JGA25-370 gear motor with encoder |
-| Servos | SG90, MG996R |
+| Computers › Single-board computers | Raspberry Pi 4 Model B, Raspberry Pi 5 |
+| Computers › Microcontroller boards | Arduino Uno R3, ESP32 DevKitC |
+| Sensors › Distance sensors | HC-SR04 ultrasonic, VL53L0X time of flight, Sharp GP2Y0A21YK0F infrared |
+| Sensors › Lidars | Slamtec RPLIDAR A1, LDRobot LD19 |
+| Sensors › Accelerometers (IMU) | MPU-6050 IMU, BNO055 IMU |
+| Sensors › Line sensors, Bumpers | Pololu QTR-8A line sensor array, microswitch bumper |
+| Sensors › Cameras | Raspberry Pi Camera Module 3 (an image rendered from the 3D view, if time allows) |
+| Motors › Gear motors | TT gear motor 1:48, N20 gear motor with encoder, JGA25-370 gear motor with encoder |
+| Motors › Servos | SG90, MG996R |
 | Drivers | L298N, TB6612FNG, PCA9685 (servos) |
 | Power | 4×AA holder, 2×18650 holder, 2S LiPo 2200 mAh, LM2596 step-down converter |
 | Mechanics | 2WD acrylic chassis kit, 4WD chassis kit, 65 mm wheel, ball caster |
@@ -277,11 +305,12 @@ First library (draft, about 30 of the parts students buy most):
 First step of the milestone: a prototype of the 3D view, to measure its cost
 before the rest is planned in detail.
 
-**Done when**: a student builds the template's two-wheel robot from parts
-(kit, motors, driver, lidar, Raspberry Pi, battery), gets an explained
-warning for a wrong assembly, codes it in `main.py` with `robot.lidar` and
-`robot.base`, and the simulated robot behaves like its parts (top speed,
-lidar range and rate), all without a terminal.
+**Done when**: without a terminal, in 10 minutes, a student builds from
+nothing a two-wheel robot with a lidar and a Raspberry Pi that drives, and
+an arm of three servos whose joints move in 3D; gets an explained warning
+for a wrong assembly (a servo too weak, a current too high); codes the
+first in `main.py` with `robot.lidar` and `robot.base`; and the simulated
+robot behaves like its parts (top speed, lidar range and rate).
 
 ---
 

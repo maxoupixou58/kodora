@@ -11,7 +11,7 @@
 //! the wrong order, which blocks standing on a floor rarely do. No game
 //! engine and no GPU code: [`paint`] measures what a frame costs.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::{Add, Mul, Neg, Sub};
 use std::time::{Duration, Instant};
 
@@ -19,8 +19,10 @@ use eframe::egui::{
     self, Color32, Mesh, Painter, PointerButton, Pos2, Rect, Shape, Stroke, Vec2, pos2,
 };
 
-/// Faces around a cylinder.
+/// Faces around a cylinder, a cone, a ball or a ring.
 const SEGMENTS: usize = 24;
+/// Faces from the bottom to the top of a ball, and around a ring's tube.
+const RINGS: usize = 12;
 /// Nothing closer to the camera than this is drawn, in meters.
 const NEAR: f32 = 0.01;
 /// Vertical field of view of the camera, in radians (about 46°).
@@ -321,22 +323,50 @@ impl Lens {
     }
 }
 
-/// The shape of a block. Blocks stand on their base: a part is placed by
-/// the center of its bottom face.
+/// Where a solid is and how it is turned: the middle of its base, and its
+/// own axes (of length 1, square to each other, x then y then z turning as
+/// on the floor). A solid stands on its base, along its own z.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Solid {
-    /// A box: the center of its base, its size along its own axes, and its
-    /// heading around the vertical, in radians.
-    Cuboid { base: Vec3, size: Vec3, yaw: f32 },
-    /// A cylinder: the center of its base, its radius and height, and the
-    /// direction of its axis (of length 1: [`Vec3::UP`] stands up, a wheel
-    /// lies along y).
-    Cylinder {
-        base: Vec3,
-        radius: f32,
-        height: f32,
-        axis: Vec3,
-    },
+pub struct Place {
+    pub origin: Vec3,
+    pub x: Vec3,
+    pub y: Vec3,
+    pub z: Vec3,
+}
+
+impl Place {
+    /// Standing at `origin`, turned by `yaw` radians around the vertical.
+    pub fn standing(origin: Vec3, yaw: f32) -> Self {
+        let (sin, cos) = yaw.sin_cos();
+        Self {
+            origin,
+            x: Vec3::new(cos, sin, 0.0),
+            y: Vec3::new(-sin, cos, 0.0),
+            z: Vec3::UP,
+        }
+    }
+
+    /// At `origin`, its own z along `axis` (of length 1): a cylinder
+    /// lying along an axle.
+    pub fn along(origin: Vec3, axis: Vec3) -> Self {
+        let (x, y) = across(axis);
+        Self {
+            origin,
+            x,
+            y,
+            z: axis,
+        }
+    }
+
+    /// The point `local`, given along the solid's own axes.
+    pub fn point(&self, local: Vec3) -> Vec3 {
+        self.origin + self.x * local.x + self.y * local.y + self.z * local.z
+    }
+
+    /// The direction `world`, along the solid's own axes.
+    fn direction_in(&self, world: Vec3) -> Vec3 {
+        Vec3::new(world.dot(self.x), world.dot(self.y), world.dot(self.z))
+    }
 }
 
 /// Two directions across `axis` (of length 1), so that they and `axis`
@@ -352,20 +382,55 @@ fn across(axis: Vec3) -> (Vec3, Vec3) {
     (u, axis.cross(u))
 }
 
-impl Solid {
-    /// Calls `face` with the corners of each face, counterclockwise seen
-    /// from outside, and whether it is part of a round surface (its edges
-    /// are not drawn).
+/// The shape of a solid along its own axes, standing on its base: the
+/// middle of its base at the origin, its height along z.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Form {
+    /// A box of `size` along x, y and z.
+    Box {
+        size: Vec3,
+    },
+    Cylinder {
+        radius: f32,
+        height: f32,
+    },
+    /// A ball: its middle is `radius` above its base.
+    Sphere {
+        radius: f32,
+    },
+    /// A ring lying flat: `radius` from its middle to the middle of its
+    /// tube, whose radius is `tube`.
+    Torus {
+        radius: f32,
+        tube: f32,
+    },
+    /// A pyramid on a rectangle of `size.x` × `size.y`, `size.z` high.
+    Pyramid {
+        size: Vec3,
+    },
+    Cone {
+        radius: f32,
+        height: f32,
+    },
+}
+
+impl Form {
+    /// Calls `face` with the corners of each face along the solid's own
+    /// axes, counterclockwise seen from outside, and whether it is part
+    /// of a round surface (its edges are not drawn).
     fn faces(&self, mut face: impl FnMut(&[Vec3], bool)) {
+        let around = |k: usize| {
+            let angle = k as f32 * TAU / SEGMENTS as f32;
+            (angle.cos(), angle.sin())
+        };
         match *self {
-            Solid::Cuboid { base, size, yaw } => {
-                let (sin, cos) = yaw.sin_cos();
+            Form::Box { size } => {
                 // Corner `i`: bit 1 is +x, bit 2 is +y, bit 4 is the top.
                 let corners: [Vec3; 8] = std::array::from_fn(|i| {
                     let x = if i & 1 == 0 { -0.5 } else { 0.5 } * size.x;
                     let y = if i & 2 == 0 { -0.5 } else { 0.5 } * size.y;
                     let z = if i & 4 == 0 { 0.0 } else { size.z };
-                    base + Vec3::new(x * cos - y * sin, x * sin + y * cos, z)
+                    Vec3::new(x, y, z)
                 });
                 // Bottom, top, -y, +y, -x, +x.
                 let sides = [
@@ -380,16 +445,10 @@ impl Solid {
                     face(&side.map(|i| corners[i]), false);
                 }
             }
-            Solid::Cylinder {
-                base,
-                radius,
-                height,
-                axis,
-            } => {
-                let (u, v) = across(axis);
+            Form::Cylinder { radius, height } => {
                 let ring = |k: usize, z: f32| {
-                    let angle = k as f32 * TAU / SEGMENTS as f32;
-                    base + axis * z + (u * angle.cos() + v * angle.sin()) * radius
+                    let (cos, sin) = around(k);
+                    Vec3::new(cos * radius, sin * radius, z)
                 };
                 for k in 0..SEGMENTS {
                     let side = [
@@ -405,19 +464,88 @@ impl Solid {
                 let bottom: [Vec3; SEGMENTS] = std::array::from_fn(|k| ring(SEGMENTS - k, 0.0));
                 face(&bottom, false);
             }
+            Form::Sphere { radius } => {
+                // Meridians and parallels, from the bottom up.
+                let point = |k: usize, ring: usize| {
+                    let (cos, sin) = around(k);
+                    let latitude = -FRAC_PI_2 + ring as f32 * PI / RINGS as f32;
+                    let flat = radius * latitude.cos();
+                    Vec3::new(flat * cos, flat * sin, radius + radius * latitude.sin())
+                };
+                for ring in 0..RINGS {
+                    for k in 0..SEGMENTS {
+                        let corners = [
+                            point(k, ring),
+                            point(k + 1, ring),
+                            point(k + 1, ring + 1),
+                            point(k, ring + 1),
+                        ];
+                        // At the poles, two corners are one: a triangle.
+                        if ring == 0 {
+                            face(&[corners[0], corners[2], corners[3]], true);
+                        } else if ring == RINGS - 1 {
+                            face(&corners[..3], true);
+                        } else {
+                            face(&corners, true);
+                        }
+                    }
+                }
+            }
+            Form::Torus { radius, tube } => {
+                // Around the ring (k), and around the tube (j).
+                let point = |k: usize, j: usize| {
+                    let (cos, sin) = around(k);
+                    let angle = j as f32 * TAU / RINGS as f32;
+                    let flat = radius + tube * angle.cos();
+                    Vec3::new(flat * cos, flat * sin, tube + tube * angle.sin())
+                };
+                for j in 0..RINGS {
+                    for k in 0..SEGMENTS {
+                        let corners = [
+                            point(k, j),
+                            point(k + 1, j),
+                            point(k + 1, j + 1),
+                            point(k, j + 1),
+                        ];
+                        face(&corners, true);
+                    }
+                }
+            }
+            Form::Pyramid { size } => {
+                let (x, y) = (size.x / 2.0, size.y / 2.0);
+                let base = [
+                    Vec3::new(-x, -y, 0.0),
+                    Vec3::new(x, -y, 0.0),
+                    Vec3::new(x, y, 0.0),
+                    Vec3::new(-x, y, 0.0),
+                ];
+                let apex = Vec3::new(0.0, 0.0, size.z);
+                for k in 0..4 {
+                    face(&[base[k], base[(k + 1) % 4], apex], false);
+                }
+                face(&[base[0], base[3], base[2], base[1]], false);
+            }
+            Form::Cone { radius, height } => {
+                let ring = |k: usize| {
+                    let (cos, sin) = around(k);
+                    Vec3::new(cos * radius, sin * radius, 0.0)
+                };
+                let apex = Vec3::new(0.0, 0.0, height);
+                for k in 0..SEGMENTS {
+                    face(&[ring(k), ring(k + 1), apex], true);
+                }
+                let bottom: [Vec3; SEGMENTS] = std::array::from_fn(|k| ring(SEGMENTS - k));
+                face(&bottom, false);
+            }
         }
     }
 
-    /// How far the ray from `origin` in the direction `dir` (of length 1)
-    /// goes before it meets the solid, if it does.
-    fn hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+    /// How far the ray from `from` in the direction `dir` (of length 1),
+    /// both along the solid's own axes, goes before it meets the solid.
+    fn hit(&self, from: Vec3, dir: Vec3) -> Option<f32> {
         match *self {
-            Solid::Cuboid { base, size, yaw } => {
-                // In the box's own frame: centered, its sides along the axes.
-                let (sin, cos) = (-yaw).sin_cos();
-                let turn = |v: Vec3| Vec3::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos, v.z);
-                let center = base + Vec3::UP * (size.z / 2.0);
-                let (from, dir) = (turn(origin - center), turn(dir));
+            Form::Box { size } => {
+                let from = from - Vec3::UP * (size.z / 2.0);
                 let half = size * 0.5;
                 // The slabs between the faces of each axis: the ray is in
                 // the box where it is in all three.
@@ -439,24 +567,15 @@ impl Solid {
                 }
                 (enter <= leave).then_some(enter)
             }
-            Solid::Cylinder {
-                base,
-                radius,
-                height,
-                axis,
-            } => {
-                // In the cylinder's own frame: its axis along z.
-                let (u, v) = across(axis);
-                let local = |p: Vec3| Vec3::new(p.dot(u), p.dot(v), p.dot(axis));
-                let (from, dir) = (local(origin - base), local(dir));
+            Form::Cylinder { radius, height } => {
                 let mut nearest: Option<f32> = None;
                 let mut keep = |t: f32| {
                     if t >= 0.0 && nearest.is_none_or(|best| t < best) {
                         nearest = Some(t);
                     }
                 };
-                // The side: where (from + t dir), seen from above, is at
-                // `radius` from the axis.
+                // The side: where (from + t dir), seen along the axis, is
+                // at `radius` from it.
                 let a = dir.x * dir.x + dir.y * dir.y;
                 let b = 2.0 * (from.x * dir.x + from.y * dir.y);
                 let c = from.x * from.x + from.y * from.y - radius * radius;
@@ -471,7 +590,7 @@ impl Solid {
                         }
                     }
                 }
-                // The top and the bottom.
+                // The two ends.
                 if dir.z.abs() > 1e-9 {
                     for z in [0.0, height] {
                         let t = (z - from.z) / dir.z;
@@ -483,7 +602,103 @@ impl Solid {
                 }
                 nearest
             }
+            Form::Sphere { radius } => {
+                // |from + t dir - middle| = radius, with |dir| = 1.
+                let offset = from - Vec3::UP * radius;
+                let b = offset.dot(dir);
+                let c = offset.dot(offset) - radius * radius;
+                let discriminant = b * b - c;
+                if discriminant < 0.0 {
+                    return None;
+                }
+                let root = discriminant.sqrt();
+                [-b - root, -b + root].into_iter().find(|t| *t >= 0.0)
+            }
+            // The others by their faces, each cut into triangles.
+            Form::Torus { .. } | Form::Pyramid { .. } | Form::Cone { .. } => {
+                let mut nearest: Option<f32> = None;
+                self.faces(|corners, _| {
+                    for k in 1..corners.len() - 1 {
+                        let triangle = [corners[0], corners[k], corners[k + 1]];
+                        if let Some(t) = triangle_hit(triangle, from, dir)
+                            && nearest.is_none_or(|best| t < best)
+                        {
+                            nearest = Some(t);
+                        }
+                    }
+                });
+                nearest
+            }
         }
+    }
+}
+
+/// How far the ray from `from` in the direction `dir` goes before it
+/// meets `triangle`, if it does (the Möller–Trumbore test).
+fn triangle_hit([a, b, c]: [Vec3; 3], from: Vec3, dir: Vec3) -> Option<f32> {
+    let (ab, ac) = (b - a, c - a);
+    let p = dir.cross(ac);
+    let det = ab.dot(p);
+    if det.abs() < 1e-12 {
+        return None; // the ray runs along the triangle
+    }
+    let to = from - a;
+    let u = to.dot(p) / det;
+    let q = to.cross(ab);
+    let v = dir.dot(q) / det;
+    if u < 0.0 || v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = ac.dot(q) / det;
+    (t >= 0.0).then_some(t)
+}
+
+/// A solid: its form, and where it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Solid {
+    pub form: Form,
+    pub place: Place,
+}
+
+impl Solid {
+    /// A box standing on the center of its base `base`, of `size` along
+    /// its own axes, turned by `yaw` radians around the vertical.
+    pub fn cuboid(base: Vec3, size: Vec3, yaw: f32) -> Self {
+        Self {
+            form: Form::Box { size },
+            place: Place::standing(base, yaw),
+        }
+    }
+
+    /// A cylinder from the center of its base `base`, along `axis` (of
+    /// length 1: [`Vec3::UP`] stands up, a wheel lies along y).
+    pub fn cylinder(base: Vec3, radius: f32, height: f32, axis: Vec3) -> Self {
+        Self {
+            form: Form::Cylinder { radius, height },
+            place: Place::along(base, axis),
+        }
+    }
+
+    /// Calls `face` with the corners of each face, counterclockwise seen
+    /// from outside, and whether it is part of a round surface (its edges
+    /// are not drawn).
+    fn faces(&self, mut face: impl FnMut(&[Vec3], bool)) {
+        // The most corners a face has: the end of a cylinder or a cone.
+        let mut placed = [Vec3::default(); SEGMENTS];
+        self.form.faces(|corners, round| {
+            for (to, corner) in placed.iter_mut().zip(corners) {
+                *to = self.place.point(*corner);
+            }
+            face(&placed[..corners.len()], round);
+        });
+    }
+
+    /// How far the ray from `origin` in the direction `dir` (of length 1)
+    /// goes before it meets the solid, if it does.
+    fn hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        // Along the solid's own axes, distances stay the same.
+        let from = self.place.direction_in(origin - self.place.origin);
+        self.form.hit(from, self.place.direction_in(dir))
     }
 }
 
@@ -711,11 +926,7 @@ mod tests {
 
     fn cube(x: f32, y: f32, side: f32) -> Block {
         Block {
-            solid: Solid::Cuboid {
-                base: Vec3::new(x, y, 0.0),
-                size: Vec3::new(side, side, side),
-                yaw: 0.0,
-            },
+            solid: Solid::cuboid(Vec3::new(x, y, 0.0), Vec3::new(side, side, side), 0.0),
             color: Color32::GRAY,
             name: format!("cube at {x}, {y}"),
         }
@@ -760,12 +971,7 @@ mod tests {
         // Thin cylinders standing, lying and leaning, seen from all around:
         // many of their faces are seen almost edge-on.
         let cylinder = |x: f32, radius: f32, axis: Vec3| Block {
-            solid: Solid::Cylinder {
-                base: Vec3::new(x, 2.0, 0.1),
-                radius,
-                height: 0.3,
-                axis: axis.normalized(),
-            },
+            solid: Solid::cylinder(Vec3::new(x, 2.0, 0.1), radius, 0.3, axis.normalized()),
             color: Color32::DARK_GRAY,
             name: "cylinder".to_owned(),
         };
@@ -775,7 +981,15 @@ mod tests {
                 cylinder(1.5, 0.03, Vec3::UP),
                 cylinder(2.0, 0.03, Vec3::new(0.0, 1.0, 0.0)),
                 cylinder(2.5, 0.01, Vec3::new(1.0, 1.0, 0.5)),
-            ],
+            ]
+            .into_iter()
+            // And every other form, small and turned.
+            .chain(every_form().into_iter().map(|(solid, _)| Block {
+                solid,
+                color: Color32::DARK_GRAY,
+                name: "form".to_owned(),
+            }))
+            .collect(),
             ..Scene::default()
         };
         let mut camera = Camera::fit(4.0, 4.0);
@@ -807,6 +1021,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every form, turned in 3D, and a point inside it.
+    fn every_form() -> Vec<(Solid, Vec3)> {
+        let tilted = |origin: Vec3| Place::along(origin, Vec3::new(0.3, -0.5, 0.8).normalized());
+        let forms = [
+            Form::Box {
+                size: Vec3::new(0.4, 0.2, 0.1),
+            },
+            Form::Cylinder {
+                radius: 0.1,
+                height: 0.3,
+            },
+            Form::Sphere { radius: 0.2 },
+            Form::Torus {
+                radius: 0.2,
+                tube: 0.05,
+            },
+            Form::Pyramid {
+                size: Vec3::new(0.3, 0.2, 0.25),
+            },
+            Form::Cone {
+                radius: 0.1,
+                height: 0.3,
+            },
+        ];
+        forms
+            .into_iter()
+            .map(|form| {
+                let place = tilted(Vec3::new(1.0, 2.0, 0.5));
+                // Inside, along its own axes: a little above the middle of
+                // its base; for the ring, in its tube.
+                let inside = match form {
+                    Form::Torus { radius, tube } => Vec3::new(radius, 0.0, tube),
+                    _ => Vec3::new(0.0, 0.0, 0.02),
+                };
+                (Solid { form, place }, place.point(inside))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_face_is_turned_outward() {
+        for (solid, inside) in every_form() {
+            let mut faces = 0;
+            solid.faces(|corners, _| {
+                faces += 1;
+                let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+                assert!(normal.length() > 1e-9, "{solid:?}: a flat face");
+                // For a ring, outward is away from the middle of its tube.
+                let from = match solid.form {
+                    Form::Torus { radius, tube } => {
+                        let local = solid.place.direction_in(corners[0] - solid.place.origin);
+                        let around = Vec3::new(local.x, local.y, 0.0).normalized() * radius;
+                        solid.place.point(Vec3::new(around.x, around.y, tube))
+                    }
+                    _ => inside,
+                };
+                assert!(
+                    normal.dot(corners[0] - from) > 0.0,
+                    "{solid:?}: a face turned inward"
+                );
+            });
+            assert!(faces >= 5, "{solid:?}");
+        }
+    }
+
+    #[test]
+    fn the_pointer_finds_every_form() {
+        for (solid, inside) in every_form() {
+            // From far away, toward a point inside: it is met before it.
+            let origin = inside + Vec3::new(3.0, 1.0, 2.0);
+            let toward = (inside - origin).normalized();
+            let hit = solid.hit(origin, toward).expect("met");
+            assert!(hit > 0.0 && hit < (inside - origin).length(), "{solid:?}");
+            // The other way: nothing.
+            assert_eq!(solid.hit(origin, -toward), None, "{solid:?}");
+        }
+        // Through the hole of a ring, nothing.
+        let ring = Solid {
+            form: Form::Torus {
+                radius: 0.2,
+                tube: 0.05,
+            },
+            place: Place::standing(Vec3::default(), 0.0),
+        };
+        assert_eq!(ring.hit(Vec3::new(0.0, 0.0, 2.0), -Vec3::UP), None);
+        let hit = ring.hit(Vec3::new(0.2, 0.0, 2.0), -Vec3::UP).unwrap();
+        assert!((hit - 1.9).abs() < 0.01, "{hit}");
+        // A ball, from above: its top, at twice its radius.
+        let ball = Solid {
+            form: Form::Sphere { radius: 0.2 },
+            place: Place::standing(Vec3::default(), 0.0),
+        };
+        let hit = ball.hit(Vec3::new(0.0, 0.0, 2.0), -Vec3::UP).unwrap();
+        assert!((hit - 1.6).abs() < 1e-5, "{hit}");
     }
 
     #[test]
@@ -855,12 +1165,7 @@ mod tests {
                 cube(2.0, 2.5, 0.4),
                 cube(2.0, 1.5, 0.4),
                 Block {
-                    solid: Solid::Cylinder {
-                        base: Vec3::new(0.5, 3.5, 0.0),
-                        radius: 0.2,
-                        height: 0.3,
-                        axis: Vec3::UP,
-                    },
+                    solid: Solid::cylinder(Vec3::new(0.5, 3.5, 0.0), 0.2, 0.3, Vec3::UP),
                     color: Color32::GRAY,
                     name: "cylinder".into(),
                 },
@@ -879,12 +1184,12 @@ mod tests {
     #[test]
     fn a_wheel_lies_along_its_axle() {
         // A wheel of radius 0.1 and width 0.05, its axle along y.
-        let wheel = Solid::Cylinder {
-            base: Vec3::new(0.0, -0.025, 0.1),
-            radius: 0.1,
-            height: 0.05,
-            axis: Vec3::new(0.0, 1.0, 0.0),
-        };
+        let wheel = Solid::cylinder(
+            Vec3::new(0.0, -0.025, 0.1),
+            0.1,
+            0.05,
+            Vec3::new(0.0, 1.0, 0.0),
+        );
         // From the front, at the height of the axle: its tread.
         let hit = wheel.hit(Vec3::new(1.0, 0.0, 0.1), Vec3::new(-1.0, 0.0, 0.0));
         assert!((hit.unwrap() - 0.9).abs() < 1e-5, "{hit:?}");

@@ -254,7 +254,7 @@ mod tests {
         let parts = Library::builtin().parts();
         let first = parts.first().map(|part| part.category[0].as_str());
         let last = parts.last().map(|part| part.category[0].as_str());
-        assert_eq!(first, Some("Computer boards"));
+        assert_eq!(first, Some("Computers"));
         assert_eq!(last, Some("Mechanics"));
     }
 
@@ -267,7 +267,7 @@ mod tests {
     const OWN: &str = r#"
 id: my-sensor
 name: My sensor
-category: [Sensors, Distance]
+category: [Sensors, Distance sensors]
 kind: distance
 summary: A sensor I made.
 price: { value: 2, unit: EUR, estimated: true }
@@ -335,8 +335,49 @@ shape:
             "{err}"
         );
 
+        let one_level = OWN.replace("[Sensors, Distance sensors]", "[Sensors]");
+        let err = parse("parts/my-sensor.yaml", &one_level).expect_err("no type");
+        assert!(err.message.contains("two levels"), "{err}");
+
         let err = parse("parts/my-sensor.yaml", "id: [").expect_err("not YAML");
         assert_eq!(err.code, "KD1201");
+    }
+
+    #[test]
+    fn a_part_is_drawn_with_every_form() {
+        let shapes = OWN.replace(
+            "  - box: { size: [0.02, 0.01, 0.01], at: [0, 0, 0.005], color: blue }",
+            "  - box: { size: [0.02, 0.01, 0.01], at: [0, 0, 0.005], yaw: 90, color: blue }
+  - cylinder: { radius: 0.01, height: 0.02, at: [0, 0, 0.02], color: gray }
+  - sphere: { radius: 0.01, at: [0, 0, 0.01], color: silver }
+  - torus: { radius: 0.02, tube: 0.005, at: [0, 0.01, 0.02], axis: y, color: black }
+  - pyramid: { size: [0.02, 0.02, 0.03], at: [0, 0, 0.015], color: red }
+  - cone: { radius: 0.01, height: 0.04, at: [0.02, 0, 0.01], axis: x, color: white }",
+        );
+        let part = parse("parts/my-sensor.yaml", &shapes).expect("valid");
+        let solids: Vec<_> = part.shape.iter().map(|block| block.solid()).collect();
+        assert_eq!(solids.len(), 6);
+        // Each stands on the middle of its base: `at` is its center.
+        let origins: Vec<[f64; 3]> = solids.iter().map(|(_, frame)| frame.origin).collect();
+        assert_eq!(
+            origins,
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.01],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.005, 0.02],
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.01],
+            ]
+        );
+        // The box turned by 90°, the cone's tip toward +x.
+        let (_, turned) = solids[0];
+        assert!(turned.x[0].abs() < 1e-12 && (turned.x[1] - 1.0).abs() < 1e-12);
+        assert_eq!(solids[5].1.z, [1.0, 0.0, 0.0]);
+
+        let flat = shapes.replace("tube: 0.005", "tube: 0");
+        let err = parse("parts/my-sensor.yaml", &flat).expect_err("no tube");
+        assert!(err.message.contains("block 4: sizes are above 0"), "{err}");
     }
 
     #[test]
@@ -362,6 +403,8 @@ shape:
         assert!(ids("lidar").contains(&String::from("rplidar-a1")));
         assert!(ids("LIDAR").contains(&String::from("ld19")));
         assert!(ids("slamtec").contains(&String::from("rplidar-a1")));
+        // By the type a student looks for.
+        assert_eq!(ids("accelerometer"), ["bno055", "mpu-6050"]);
         assert!(ids("nothing like this").is_empty());
     }
 }

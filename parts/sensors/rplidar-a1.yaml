@@ -1,6 +1,6 @@
 id: rplidar-a1
 name: Slamtec RPLIDAR A1
-category: [Sensors, Lidar]
+category: [Sensors, Lidars]
 kind: lidar
 maker: Slamtec
 summary: A 360° laser scanner that turns about 5.5 times a second; connected by its USB adapter.

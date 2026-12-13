@@ -238,7 +238,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("Sensors › Distance · distance sensor · STMicroelectronics"),
+            text.contains("Sensors › Distance sensors · distance sensor · STMicroelectronics"),
             "{text}"
         );
         assert!(
@@ -273,7 +273,7 @@ mod tests {
         let parts: Vec<&Part> = Library::builtin().parts().iter().collect();
         let text = words(&list(&parts));
         assert!(
-            text.contains("rplidar-a1 Slamtec RPLIDAR A1 Sensors › Lidar ~99 EUR"),
+            text.contains("rplidar-a1 Slamtec RPLIDAR A1 Sensors › Lidars ~99 EUR"),
             "{text}"
         );
         assert!(

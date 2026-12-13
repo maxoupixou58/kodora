@@ -1,6 +1,6 @@
 id: sg90
 name: SG90 micro servo
-category: [Servos]
+category: [Motors, Servos]
 kind: servo
 maker: TowerPro
 summary: A light 9 g servo to turn a sensor or move a small gripper.

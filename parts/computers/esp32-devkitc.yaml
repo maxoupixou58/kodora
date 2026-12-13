@@ -1,6 +1,6 @@
 id: esp32-devkitc
 name: ESP32-DevKitC
-category: [I/O boards, ESP32]
+category: [Computers, Microcontroller boards]
 kind: microcontroller
 maker: Espressif
 summary: A 3.3 V microcontroller board with Wi-Fi, many pins and PWM outputs.

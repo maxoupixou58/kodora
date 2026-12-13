@@ -1,6 +1,6 @@
 id: bno055
 name: BNO055 IMU with orientation (Adafruit board)
-category: [Sensors, Motion]
+category: [Sensors, Accelerometers (IMU)]
 kind: imu
 maker: Adafruit
 summary: An IMU that computes its own orientation (heading, roll, pitch) 100 times a second, on I²C.

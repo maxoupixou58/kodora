@@ -30,12 +30,12 @@ use indexmap::IndexMap;
 use kodora_core::names::{check_node_name, did_you_mean, normalize_topic};
 use kodora_sim::geometry::{Point, convex_hull};
 use kodora_sim::{
-    Block3, Encoders, Footprint, LidarConfig, LidarMount, RobotConfig, RobotLook, RobotTopics,
-    ScanTopic, Shape3, SimConfig,
+    Block3, Encoders, Footprint, Form3, Frame3, LidarConfig, LidarMount, RobotConfig, RobotLook,
+    RobotTopics, ScanTopic, SimConfig,
 };
 use serde::Deserialize;
 
-use crate::{Axis, Block, Kind, Library, Part, PartError, Spec};
+use crate::{Block, Kind, Library, Part, PartError, Spec};
 
 /// The only kind of drive for now: two sides of wheels, each turned by its
 /// own motors (a "differential drive").
@@ -339,7 +339,7 @@ impl Assembly {
                     .shape
                     .iter()
                     .max_by(|a, b| block_top(placed, a).total_cmp(&block_top(placed, b)))
-                    .map_or(placed.pose.z, |block| block_place(placed, block).0[2]);
+                    .map_or(placed.pose.z, |block| block3(placed, block, "").center()[2]);
                 Ok(Lidar {
                     key: placed.key.clone(),
                     part: placed.part.clone(),
@@ -506,12 +506,11 @@ impl Assembly {
                 if gap > 0.002 {
                     blocks.push(Block3 {
                         name: format!("{}: spacers of {:.0} mm", placed.key, gap * 1000.0),
-                        shape: Shape3::Cylinder {
-                            center: [placed.pose.x, placed.pose.y, top + gap / 2.0],
+                        form: Form3::Cylinder {
                             radius: 0.003,
-                            length: gap,
-                            axis: [0.0, 0.0, 1.0],
+                            height: gap,
                         },
+                        frame: Frame3::standing([placed.pose.x, placed.pose.y, top], 0.0),
                         color: SPACER,
                     });
                 }
@@ -921,112 +920,44 @@ fn lidar_config(part: &Part) -> LidarConfig {
     }
 }
 
-/// The center of a block, its heading and the direction of its axis (for
-/// a cylinder), in the robot's frame.
-fn block_place(placed: &Placed, block: &Block) -> ([f64; 3], f64, [f64; 3]) {
-    let (sin, cos) = placed.pose.yaw.sin_cos();
-    match block {
-        Block::Box { at, yaw, .. } => (
-            placed.pose.apply(*at),
-            placed.pose.yaw + yaw.to_radians(),
-            [0.0, 0.0, 1.0],
-        ),
-        Block::Cylinder { at, axis, .. } => {
-            let axis = match axis {
-                Axis::X => [cos, sin, 0.0],
-                Axis::Y => [-sin, cos, 0.0],
-                Axis::Z => [0.0, 0.0, 1.0],
-            };
-            (placed.pose.apply(*at), placed.pose.yaw, axis)
-        }
+impl Pose3 {
+    /// The direction `[x, y, z]` of the part, in the robot's frame.
+    fn turn(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        let (sin, cos) = self.yaw.sin_cos();
+        [x * cos - y * sin, x * sin + y * cos, z]
+    }
+}
+
+/// A block of a part, where it is in the robot's frame.
+fn block3(placed: &Placed, block: &Block, name: &str) -> Block3 {
+    let (form, frame) = block.solid();
+    let pose = &placed.pose;
+    Block3 {
+        name: name.to_owned(),
+        form,
+        frame: Frame3 {
+            origin: pose.apply(frame.origin),
+            x: pose.turn(frame.x),
+            y: pose.turn(frame.y),
+            z: pose.turn(frame.z),
+        },
+        color: block.color().rgb(),
     }
 }
 
 /// The lowest point of a block (z in the frame of `placed`).
 fn block_bottom(placed: &Placed, block: &Block) -> f64 {
-    let ([_, _, z], _, axis) = block_place(placed, block);
-    z - half_height(block, axis)
+    block3(placed, block, "").bottom()
 }
 
 /// The highest point of a block.
 fn block_top(placed: &Placed, block: &Block) -> f64 {
-    let ([_, _, z], _, axis) = block_place(placed, block);
-    z + half_height(block, axis)
+    block3(placed, block, "").top()
 }
 
-fn half_height(block: &Block, axis: [f64; 3]) -> f64 {
-    match block {
-        Block::Box { size, .. } => size[2] / 2.0,
-        Block::Cylinder { radius, height, .. } => {
-            if axis[2] > 0.5 {
-                height / 2.0
-            } else {
-                *radius
-            }
-        }
-    }
-}
-
-/// The outline of a block seen from above, as points.
+/// The outline of a block seen from above.
 fn block_outline(placed: &Placed, block: &Block) -> Vec<Point> {
-    let ([x, y, _], yaw, axis) = block_place(placed, block);
-    let center = Point::new(x, y);
-    match block {
-        Block::Box { size, .. } => {
-            let (w, h) = (size[0] / 2.0, size[1] / 2.0);
-            [(-w, -h), (w, -h), (w, h), (-w, h)]
-                .into_iter()
-                .map(|(dx, dy)| center + Point::new(dx, dy).rotated(yaw))
-                .collect()
-        }
-        Block::Cylinder { radius, height, .. } => {
-            if axis[2] > 0.5 {
-                (0..12)
-                    .map(|k| center + Point::from_angle(k as f64 * TAU / 12.0) * *radius)
-                    .collect()
-            } else {
-                let along = Point::new(axis[0], axis[1]) * (height / 2.0);
-                let across = Point::new(-axis[1], axis[0]) * *radius;
-                vec![
-                    center + along + across,
-                    center + along - across,
-                    center - along - across,
-                    center - along + across,
-                ]
-            }
-        }
-    }
-}
-
-/// A block of a part, for the window.
-fn block3(placed: &Placed, block: &Block, name: &str) -> Block3 {
-    let (center, yaw, axis) = block_place(placed, block);
-    match block {
-        Block::Box { size, color, .. } => Block3 {
-            name: name.to_owned(),
-            shape: Shape3::Box {
-                center,
-                size: *size,
-                yaw,
-            },
-            color: color.rgb(),
-        },
-        Block::Cylinder {
-            radius,
-            height,
-            color,
-            ..
-        } => Block3 {
-            name: name.to_owned(),
-            shape: Shape3::Cylinder {
-                center,
-                radius: *radius,
-                length: *height,
-                axis,
-            },
-            color: color.rgb(),
-        },
-    }
+    block3(placed, block, "").outline()
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 id: ld19
 name: LDRobot LD19 lidar
-category: [Sensors, Lidar]
+category: [Sensors, Lidars]
 kind: lidar
 maker: LDRobot
 summary: A small 360° lidar that turns 10 times a second; it talks over a 3.3 V UART.

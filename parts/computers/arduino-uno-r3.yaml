@@ -1,6 +1,6 @@
 id: arduino-uno-r3
 name: Arduino Uno R3
-category: [I/O boards, Arduino]
+category: [Computers, Microcontroller boards]
 kind: microcontroller
 maker: Arduino
 summary: A 5 V microcontroller board with analog inputs, connected to the computer by USB.

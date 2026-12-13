@@ -1,6 +1,6 @@
 id: mg996r
 name: MG996R servo (metal gears)
-category: [Servos]
+category: [Motors, Servos]
 kind: servo
 maker: TowerPro
 summary: A strong servo for a gripper or an arm; blocked, it draws amps.
