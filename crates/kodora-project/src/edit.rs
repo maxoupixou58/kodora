@@ -1,7 +1,7 @@
 //! Changing `robot.yaml` from the window, without losing what the user wrote.
 //!
 //! The window adds and removes nodes, sets parameters and renames topics,
-//! and adds parts to the robot (`parts:`).
+//! and adds, changes and removes the parts of the robot (`parts:`).
 //! Rewriting the whole file would lose the comments that explain it, so each
 //! change touches only the lines it needs:
 //!
@@ -12,9 +12,10 @@
 //!   give the expected value: the file is then left as it was.
 //!
 //! Only the block style that `kd new` writes is understood, plus `{ … }` on
-//! one line for `params:` and `topics:`, and for each part of `parts:`. Anything else (`nodes:` written as
-//! `{ … }`, lists, quoted keys) is refused with KD0508, which says to change
-//! the file in the Code tab instead.
+//! one line for `params:` and `topics:`, and for each part of `parts:`.
+//! Anything else (`nodes:` written as `{ … }`, lists, quoted keys) is
+//! refused with KD0508, which says to change the file in the Code tab
+//! instead.
 
 use std::path::Path;
 
@@ -84,9 +85,20 @@ pub enum Change {
     /// section is made before `simulator:` or `nodes:`.
     AddPart {
         key: String,
-        /// Its fields, in this order (`part:` or `drive:` first).
+        /// Its fields, in this order (`part:` or `shape:` first).
         fields: Vec<(String, Value)>,
     },
+    /// Sets a field of a part (`at:`, `turn:`, `size:`…), in the order of
+    /// [`kodora_parts::Entry::FIELDS`] when it is new.
+    SetPartField {
+        key: String,
+        field: String,
+        value: Value,
+    },
+    /// Removes a field of a part.
+    RemovePartField { key: String, field: String },
+    /// Removes a part, with the comment lines just above it.
+    RemovePart { key: String },
 }
 
 /// Applies `change` to the file `path`.
@@ -118,6 +130,11 @@ pub fn apply(text: &str, change: &Change) -> Result<String, Error> {
         }
         Change::RemoveTopic { node, topic } => doc.remove_entry(node, "topics", topic)?,
         Change::AddPart { key, fields } => doc.add_part(key, fields)?,
+        Change::SetPartField { key, field, value } => {
+            doc.set_part_field(key, field, Some(&to_yaml(value)))?
+        }
+        Change::RemovePartField { key, field } => doc.set_part_field(key, field, None)?,
+        Change::RemovePart { key } => doc.remove_part(key)?,
     }
     let changed = doc.render();
     check(&changed, change)?;
@@ -526,10 +543,68 @@ impl Doc {
         Ok(())
     }
 
-    fn remove_node(&mut self, name: &str) -> Result<(), Error> {
-        let at = self.node(name)?;
+    /// The line of the part `key` in `parts:`.
+    fn part(&mut self, key: &str) -> Result<usize, Error> {
+        let parts = self.parts()?;
+        match parts {
+            Some(parts) => self.find(Some(parts), key)?,
+            None => None,
+        }
+        .ok_or_else(|| cannot(format!("there is no part `{key}`")))
+    }
+
+    /// Sets the field `field` of the part `key` to `value` (YAML on one
+    /// line), or removes it (`None`). A part on one line stays on one
+    /// line.
+    fn set_part_field(&mut self, key: &str, field: &str, value: Option<&str>) -> Result<(), Error> {
+        check_key(field)?;
+        let at = self.part(key)?;
+        if let Some(entries) = self.flow_entries(at)? {
+            let mut entries = entries;
+            match value {
+                Some(value) => {
+                    entries.insert(field.to_owned(), value.to_owned());
+                    entries = in_order(entries);
+                }
+                None => {
+                    entries.shift_remove(field);
+                }
+            }
+            self.lines[at] = self.lines[at].with_value(&flow(&entries));
+            return Ok(());
+        }
+        match (self.find(Some(at), field)?, value) {
+            (Some(line), Some(value)) => self.lines[line] = self.lines[line].with_value(value),
+            (Some(line), None) => {
+                let end = self.block_end(line);
+                self.lines.drain(line..end);
+            }
+            (None, Some(value)) => {
+                let indent = " ".repeat(self.indent_in(at)?);
+                let end = self.block_end(at);
+                self.insert(end, vec![format!("{indent}{field}: {value}")]);
+            }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    fn remove_part(&mut self, key: &str) -> Result<(), Error> {
+        let at = self.part(key)?;
+        self.remove_block(at);
+        let parts = self.find(None, "parts")?;
+        if let Some(parts) = parts
+            && self.child_indent(parts)?.is_none()
+        {
+            self.lines[parts] = self.lines[parts].with_value("{}");
+        }
+        Ok(())
+    }
+
+    /// Removes the block at `at`, with the comments just above it, which
+    /// are about it.
+    fn remove_block(&mut self, at: usize) {
         let indent = self.lines[at].indent;
-        // The comments just above the node are about it.
         let mut start = at;
         while start > 0
             && self.lines[start - 1].kind == Kind::Comment
@@ -539,6 +614,11 @@ impl Doc {
         }
         let end = self.block_end(at);
         self.lines.drain(start..end);
+    }
+
+    fn remove_node(&mut self, name: &str) -> Result<(), Error> {
+        let at = self.node(name)?;
+        self.remove_block(at);
         let nodes = self.find(None, "nodes")?;
         if let Some(nodes) = nodes
             && self.child_indent(nodes)?.is_none()
@@ -649,6 +729,21 @@ impl Doc {
     }
 }
 
+/// The fields of a part in the order robot.yaml writes them: `part:`
+/// first, then its sizes, where it is, its power…; unknown ones last.
+fn in_order(entries: IndexMap<String, String>) -> IndexMap<String, String> {
+    let rank = |field: &str| {
+        kodora_parts::Entry::FIELDS
+            .iter()
+            .position(|known| *known == field)
+            .unwrap_or(usize::MAX)
+    };
+    let mut entries: Vec<(String, String)> = entries.into_iter().collect();
+    // A stable sort: fields of the same rank keep their order.
+    entries.sort_by_key(|(field, _)| rank(field));
+    entries.into_iter().collect()
+}
+
 fn flow(entries: &IndexMap<String, String>) -> String {
     if entries.is_empty() {
         return "{}".to_owned();
@@ -722,6 +817,7 @@ fn check(text: &str, change: &Change) -> Result<(), Error> {
     let doc: Value = serde_saphyr::from_str(text)
         .map_err(|err| cannot(format!("the result would not be valid YAML ({err})")))?;
     let node = |name: &str| doc.get("nodes").and_then(|nodes| nodes.get(name));
+    let part = |key: &str| doc.get("parts").and_then(|parts| parts.get(key));
     let entry = |name: &str, section: &str, key: &str| {
         node(name)
             .and_then(|node| node.get(section))
@@ -754,14 +850,18 @@ fn check(text: &str, change: &Change) -> Result<(), Error> {
             to,
         } => entry(name, "topics", topic).and_then(Value::as_str) == Some(to),
         Change::RemoveTopic { node: name, topic } => entry(name, "topics", topic).is_none(),
-        Change::AddPart { key, fields } => doc
-            .get("parts")
-            .and_then(|parts| parts.get(key))
-            .is_some_and(|part| {
-                fields
-                    .iter()
-                    .all(|(field, value)| part.get(field).is_some_and(|found| same(found, value)))
-            }),
+        Change::AddPart { key, fields } => part(key).is_some_and(|part| {
+            fields
+                .iter()
+                .all(|(field, value)| part.get(field).is_some_and(|found| same(found, value)))
+        }),
+        Change::SetPartField { key, field, value } => part(key)
+            .and_then(|part| part.get(field))
+            .is_some_and(|found| same(found, value)),
+        Change::RemovePartField { key, field } => {
+            part(key).is_some_and(|part| part.get(field).is_none())
+        }
+        Change::RemovePart { key } => part(key).is_none(),
     };
     if ok {
         Ok(())
@@ -1108,6 +1208,95 @@ nodes:
                 .to_string()
                 .contains("already a part `lidar`")
         );
+    }
+
+    #[test]
+    fn a_part_changes_in_place() {
+        let text = "name: rover\nparts:\n  base: { part: chassis-2wd-acrylic }\n  \
+                    # The lidar, in front.\n  lidar: { part: rplidar-a1, at: [0.04, 0] }\n\
+                    nodes:\n  a:\n    run: a.py\n";
+        let set = |text: &str, field: &str, value: Value| {
+            change(
+                text,
+                Change::SetPartField {
+                    key: "lidar".to_owned(),
+                    field: field.to_owned(),
+                    value,
+                },
+            )
+        };
+        // A field changes where it is; a new one goes in its place among
+        // the others.
+        let text = set(text, "at", json!([0.05, 0, 0.01]));
+        let text = set(&text, "turn", json!(90));
+        let text = set(&text, "on", json!("base"));
+        assert!(
+            text.contains(
+                "  lidar: { part: rplidar-a1, on: base, at: [0.05, 0, 0.01], turn: 90 }\n"
+            ),
+            "{text}"
+        );
+        let text = change(
+            &text,
+            Change::RemovePartField {
+                key: "lidar".to_owned(),
+                field: "on".to_owned(),
+            },
+        );
+        assert!(
+            text.contains("  lidar: { part: rplidar-a1, at: [0.05, 0, 0.01], turn: 90 }\n"),
+            "{text}"
+        );
+        // A part written as a block stays a block.
+        let block = "parts:\n  base:\n    part: chassis-2wd-acrylic   # the kit\n";
+        let changed = change(
+            block,
+            Change::SetPartField {
+                key: "base".to_owned(),
+                field: "part".to_owned(),
+                value: json!("chassis-4wd-acrylic"),
+            },
+        );
+        assert_eq!(
+            changed,
+            "parts:\n  base:\n    part: chassis-4wd-acrylic   # the kit\n"
+        );
+        let changed = change(
+            &changed,
+            Change::SetPartField {
+                key: "base".to_owned(),
+                field: "color".to_owned(),
+                value: json!("red"),
+            },
+        );
+        assert!(changed.ends_with("    color: red\n"), "{changed}");
+
+        // A part goes with the comment above it; the last one leaves `{}`.
+        let text = change(
+            &text,
+            Change::RemovePart {
+                key: "lidar".to_owned(),
+            },
+        );
+        assert_eq!(
+            text,
+            "name: rover\nparts:\n  base: { part: chassis-2wd-acrylic }\nnodes:\n  a:\n    run: a.py\n"
+        );
+        let text = change(
+            &text,
+            Change::RemovePart {
+                key: "base".to_owned(),
+            },
+        );
+        assert!(text.starts_with("name: rover\nparts: {}\nnodes:"), "{text}");
+        let err = apply(
+            &text,
+            &Change::RemovePart {
+                key: "base".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("there is no part `base`"), "{err}");
     }
 
     #[test]

@@ -97,6 +97,12 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Its fields, in the order robot.yaml writes them.
+    pub const FIELDS: &[&str] = &[
+        "part", "shape", "size", "radius", "height", "tube", "material", "color", "on", "at",
+        "turn", "power", "voltage", "port", "topics",
+    ];
+
     /// The sizes of its basic shape.
     fn sizes(&self) -> Sizes {
         Sizes {

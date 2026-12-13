@@ -62,7 +62,10 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      robot.rs (the simulated robot, in 2D or 3D) +
                      scene3d.rs (blocks in 3D), build_tab.rs (the
                      Build tab: the parts library, the robot in 3D, a
-                     part dragged onto the robot),
+                     part dragged onto the robot, selected, its keys) +
+                     build_card.rs (the card of the part selected) +
+                     parts_edit.rs (parts removed, turned, copied and
+                     mirrored with the parts on them),
                      graph_tab.rs (the node editor) + canvas.rs
                      (zoom and move) + node_card.rs (a node's card, its
                      fields) + wires.rs (where the wires go) +
@@ -242,8 +245,22 @@ Key decisions:
   is dropped (`at` on a grid of 5 mm, lifted to stand on it), a motor on a
   free `motor_…` mount or on the top (turned on the right), a wheel `on:`
   the closest motor without one, and a motor's or a driver's only possible
-  power source becomes its `power:`. Its changes share the graph's undo
-  stack (`ProjectGraph`).
+  power source becomes its `power:`. A click selects a part (orange
+  edges) and opens its card on the right, always there so that the robot
+  does not move on the screen: where it is and how it is turned (mm and
+  degrees), a shape's sizes, material and colour, its `power:`, its
+  specifications with their sources; the robot follows a field while it
+  is dragged, and robot.yaml is written when it is let go
+  (`Change::SetPartField`, `RemovePartField`). X removes the part and the
+  parts on it (`RemovePart`, those on it first), R turns it on its own z
+  (Shift+R: 15°), Shift+D copies it with the parts on it, carried under
+  the pointer until a click puts it down as a part of the library, M adds
+  its mirror image across the reference's xz plane (`left` and `right`
+  swapped in the names and mounts; a motor or a wheel turned half around
+  to keep its shaft outward). The reference is not turned, copied or
+  mirrored. Several changes made at once are undone in one step
+  (`undo_mark`, `join_since`). Its changes share the graph's undo stack
+  (`ProjectGraph`).
 - The 3D view (Robot tab, 3D; the Build tab) is a small renderer of our
   own on egui's painter (`kodora-view/src/scene3d.rs`): boxes, cylinders,
   spheres, tori, pyramids and cones, each turned freely (a solid is a form

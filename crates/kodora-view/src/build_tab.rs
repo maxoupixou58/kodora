@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use eframe::egui::{
-    self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, text::LayoutJob, vec2,
+    self, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Vec2,
+    text::LayoutJob, vec2,
 };
 use kodora_core::msgs::Pose;
 use kodora_parts::{
@@ -19,10 +20,12 @@ use kodora_parts::{
 };
 use kodora_project::edit::Change;
 use kodora_sim::geometry::{Point, polygon_contains};
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use crate::build_card::{self, CardAction};
 use crate::graph_edit::{ProjectGraph, unique_name};
 use crate::graph_tab::{REDO, UNDO};
+use crate::parts_edit;
 use crate::robot::{BACKGROUND, FLOOR, parts_3d};
 use crate::scene3d::{self, Camera, Floor, Scene, Vec3};
 use crate::style::{ERROR, GOOD, MUTED, WARNING};
@@ -120,45 +123,7 @@ impl Placement {
     /// The fields of its line in robot.yaml, in the order they are
     /// written: `{ part: …, on: …, at: [x, y], turn: 180, power: … }`.
     fn fields(&self) -> Vec<(String, Value)> {
-        let entry = &self.entry;
-        let numbers = |values: &[f64]| Value::Array(values.iter().map(|v| number(*v)).collect());
-        let mut fields = Vec::new();
-        let mut add = |name: &str, value: Value| fields.push((name.to_owned(), value));
-        if let Some(part) = &entry.part {
-            add("part", json!(part));
-        }
-        if let Some(shape) = &entry.shape {
-            add("shape", json!(shape));
-        }
-        if let Some(size) = &entry.size {
-            add("size", numbers(size));
-        }
-        for (name, value) in [
-            ("radius", entry.radius),
-            ("height", entry.height),
-            ("tube", entry.tube),
-        ] {
-            if let Some(value) = value {
-                add(name, number(value));
-            }
-        }
-        if let Some(on) = &entry.on {
-            add("on", json!(on));
-        }
-        match &entry.at {
-            Some(At::Point(at)) => add("at", numbers(at)),
-            Some(At::Mount(mount)) => add("at", json!(mount)),
-            None => {}
-        }
-        match entry.turn {
-            Some(Turn::Around(degrees)) => add("turn", number(degrees)),
-            Some(Turn::Angles(angles)) => add("turn", numbers(&angles)),
-            None => {}
-        }
-        if let Some(power) = &entry.power {
-            add("power", json!(power));
-        }
-        fields
+        parts_edit::fields(&self.entry)
     }
 
     /// Where it goes, as shown while it is dragged: `on: motor_left`,
@@ -174,15 +139,6 @@ impl Placement {
             })
             .collect();
         shown.join("  ")
-    }
-}
-
-/// A length in meters for robot.yaml: `0` rather than `0.0`.
-fn number(meters: f64) -> Value {
-    if meters.fract() == 0.0 {
-        json!(meters as i64)
-    } else {
-        json!(meters)
     }
 }
 
@@ -365,12 +321,7 @@ fn free_mount(robot: &Assembly, prefix: &str, spot: Option<Spot>) -> Option<Stri
 /// only one part that can: a motor's driver, a driver's battery, a
 /// servo's servo driver.
 fn power_for(robot: &Assembly, kind: Kind) -> Option<String> {
-    let sources: &[Kind] = match kind {
-        Kind::Motor => &[Kind::Driver],
-        Kind::Driver => &[Kind::Battery, Kind::Regulator],
-        Kind::Servo => &[Kind::ServoDriver],
-        _ => return None,
-    };
+    let sources = parts_edit::power_sources(kind);
     let mut found = robot
         .parts
         .iter()
@@ -390,6 +341,50 @@ struct Built {
     library: Result<Library, String>,
 }
 
+/// The entry of the part selected, being changed on its card.
+struct Draft {
+    key: String,
+    /// The entry as robot.yaml has it.
+    from: Entry,
+    /// As the card changes it.
+    entry: Entry,
+}
+
+/// Parts copied (Shift+D), carried under the pointer until a click puts
+/// them down: the first goes where the pointer is, as a part dragged from
+/// the library; the others are on it.
+struct Carried {
+    entries: Vec<(String, Entry)>,
+    /// The part of the first.
+    part: Part,
+}
+
+/// What the user asked for in the tab, done once it is drawn.
+#[derive(Debug, Clone, PartialEq)]
+enum Action {
+    /// Select this part (a click), or nothing.
+    Select(Option<String>),
+    /// Remove this part and the parts on it.
+    Remove(String),
+    /// Turn this part on itself by so many degrees.
+    Turn(String, f64),
+    /// Copy this part with the parts on it, to carry it.
+    Copy(String),
+    /// Add the mirror image of this part, with the parts on it.
+    Mirror(String),
+    /// Write the entry changed on the card.
+    Commit,
+    /// Add these entries to `parts:`; `done` says what it is.
+    Add {
+        entries: Vec<(String, Entry)>,
+        done: String,
+    },
+    /// What was asked cannot be done, for this reason.
+    Refused(String),
+    /// Put the parts carried away.
+    Cancel,
+}
+
 #[derive(Default)]
 pub struct BuildTab {
     /// The 3D camera, once the tab was shown.
@@ -400,6 +395,13 @@ pub struct BuildTab {
     open: BTreeSet<String>,
     /// The library, read again when robot.yaml changes.
     built: Option<Built>,
+    /// The key of the part selected: drawn lit, its card open. Kept while
+    /// robot.yaml is read again after it was added.
+    selected: Option<String>,
+    /// Its entry, changed on its card.
+    draft: Option<Draft>,
+    /// Parts copied, carried under the pointer.
+    carried: Option<Carried>,
 }
 
 impl BuildTab {
@@ -416,7 +418,8 @@ impl BuildTab {
             self.built = Some(Built { yaml, library });
         }
 
-        // Ctrl+Z belongs to the text being typed.
+        let mut actions = Vec::new();
+        // Keys belong to the text being typed.
         if !ui.ctx().egui_wants_keyboard_input() {
             let undo = ui.input_mut(|input| {
                 if REDO.iter().any(|keys| input.consume_shortcut(keys)) {
@@ -434,16 +437,24 @@ impl BuildTab {
                 }
                 None => {}
             }
+            self.keys(ui, &mut actions);
         }
+        // A copy of the robot of robot.yaml: robot.yaml changes while the
+        // tab is drawn.
+        let robot: Option<Assembly> = edit.robot().and_then(|robot| robot.parts.clone());
+        self.follow(robot.as_ref());
 
         egui::Panel::top("build_status").show(ui, |ui| status_bar(ui, edit));
-        // Borrowed field by field: the library is read while the search
-        // and the camera change.
+        // Borrowed field by field: the library is read while the search,
+        // the camera and the card change.
         let Self {
             camera,
             search,
             open,
             built,
+            selected,
+            draft,
+            carried,
         } = self;
         let library = built.as_ref().map(|built| &built.library);
         egui::Panel::left("build_library")
@@ -460,8 +471,243 @@ impl BuildTab {
                 }
             });
         let library = library.and_then(|library| library.as_ref().ok());
-        egui::CentralPanel::no_frame().show(ui, |ui| scene(ui, camera, edit, library));
+
+        // The robot with the card's fields as they are now.
+        let preview: Option<Result<Assembly, String>> = match (&*draft, &robot, library) {
+            (Some(draft), Some(robot), Some(library)) if draft.entry != draft.from => {
+                let mut entries = robot.entries.clone();
+                entries.insert(draft.key.clone(), draft.entry.clone());
+                Some(Assembly::build(&entries, library).map_err(|err| err.to_string()))
+            }
+            _ => None,
+        };
+        // Always there, so that the robot does not move on the screen when
+        // a part is selected.
+        let asked = egui::Panel::right("build_card")
+            .resizable(true)
+            .default_size(270.0)
+            .min_size(230.0)
+            .show(ui, |ui| match (&robot, draft.as_mut()) {
+                (Some(robot), Some(draft)) => {
+                    let problem = match &preview {
+                        Some(Err(why)) => Some(why.as_str()),
+                        _ => None,
+                    };
+                    let asked = build_card::card(ui, &draft.key, robot, &mut draft.entry, problem);
+                    let key = draft.key.clone();
+                    asked.map(|asked| match asked {
+                        CardAction::Commit => Action::Commit,
+                        CardAction::Remove => Action::Remove(key),
+                        CardAction::Turn(degrees) => Action::Turn(key, degrees),
+                        CardAction::Copy => Action::Copy(key),
+                        CardAction::Mirror => Action::Mirror(key),
+                        CardAction::Close => Action::Select(None),
+                    })
+                }
+                _ => {
+                    ui.add_space(8.0);
+                    ui.colored_label(
+                        MUTED,
+                        "Click a part of the robot to see what it is and change it: where it \
+                         is, how it is turned, its sizes, what powers it.",
+                    );
+                    None
+                }
+            })
+            .inner;
+        actions.extend(asked);
+        let shown = match &preview {
+            Some(Ok(preview)) => Some(preview),
+            _ => robot.as_ref(),
+        };
+        let view = View {
+            robot: robot.as_ref(),
+            shown,
+            selected: selected.as_deref(),
+            carried: carried.as_ref(),
+        };
+        let asked = egui::CentralPanel::no_frame()
+            .show(ui, |ui| scene(ui, camera, edit, library, view))
+            .inner;
+        actions.extend(asked);
+        for action in actions {
+            self.act(action, edit, robot.as_ref());
+        }
     }
+
+    /// The keys of the part selected: X (or Delete) removes it, R turns
+    /// it (Shift+R: by 15°), Shift+D copies it, M mirrors it; Esc puts the
+    /// copy carried away, or selects nothing.
+    fn keys(&self, ui: &egui::Ui, actions: &mut Vec<Action>) {
+        let pressed = |key: Key, modifiers: Modifiers| {
+            ui.input(|input| input.key_pressed(key) && input.modifiers == modifiers)
+        };
+        if pressed(Key::Escape, Modifiers::NONE) {
+            actions.push(match self.carried {
+                Some(_) => Action::Cancel,
+                None => Action::Select(None),
+            });
+        }
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        if pressed(Key::X, Modifiers::NONE) || pressed(Key::Delete, Modifiers::NONE) {
+            actions.push(Action::Remove(key));
+        } else if pressed(Key::R, Modifiers::NONE) {
+            actions.push(Action::Turn(key, 90.0));
+        } else if pressed(Key::R, Modifiers::SHIFT) {
+            actions.push(Action::Turn(key, 15.0));
+        } else if pressed(Key::D, Modifiers::SHIFT) {
+            actions.push(Action::Copy(key));
+        } else if pressed(Key::M, Modifiers::NONE) {
+            actions.push(Action::Mirror(key));
+        }
+    }
+
+    /// Opens the card of the part selected with its entry in robot.yaml,
+    /// again when robot.yaml changed; closes it when the part is not
+    /// there.
+    fn follow(&mut self, robot: Option<&Assembly>) {
+        let now = self
+            .selected
+            .as_ref()
+            .and_then(|key| Some((key, robot?.entries.get(key)?)));
+        match now {
+            Some((key, entry)) => {
+                if self
+                    .draft
+                    .as_ref()
+                    .is_none_or(|draft| draft.key != *key || draft.from != *entry)
+                {
+                    self.draft = Some(Draft {
+                        key: key.clone(),
+                        from: entry.clone(),
+                        entry: entry.clone(),
+                    });
+                }
+            }
+            None => self.draft = None,
+        }
+    }
+
+    /// Does what was asked, to `robot` (robot.yaml's) through `edit`.
+    fn act(&mut self, action: Action, edit: &mut ProjectGraph, robot: Option<&Assembly>) {
+        let refused = |edit: &mut ProjectGraph, why: String| edit.message = Some(Err(why));
+        // The names robot.yaml has, for the copies.
+        let taken = |edit: &ProjectGraph, name: &str| {
+            edit.robot()
+                .is_some_and(|config| unique_name(config, name) != name)
+        };
+        match action {
+            Action::Select(key) => self.selected = key,
+            Action::Cancel => self.carried = None,
+            Action::Refused(why) => refused(edit, why),
+            Action::Remove(key) => {
+                let Some(robot) = robot else { return };
+                let keys = parts_edit::subtree(robot, &key);
+                // Those on it first: every step leaves robot.yaml valid.
+                let changes: Vec<Change> = keys
+                    .iter()
+                    .rev()
+                    .map(|key| Change::RemovePart { key: key.clone() })
+                    .collect();
+                let done = match keys.len() {
+                    0 => return,
+                    1 => format!("removed `{key}`"),
+                    2 => format!("removed `{key}` and the part on it"),
+                    count => format!("removed `{key}` and the {} parts on it", count - 1),
+                };
+                apply_all(edit, &changes, done);
+                self.selected = None;
+            }
+            Action::Turn(key, degrees) => {
+                let Some(robot) = robot else { return };
+                let Some(entry) = robot.entries.get(&key) else {
+                    return;
+                };
+                if key == robot.reference().key {
+                    return refused(edit, reference_stays(&key));
+                }
+                let mut turned = entry.clone();
+                turned.turn = parts_edit::turned_on_itself(entry, degrees);
+                let changes = parts_edit::changes(&key, entry, &turned);
+                apply_all(edit, &changes, format!("turned `{key}` by {degrees}°"));
+            }
+            Action::Copy(key) => {
+                let Some(robot) = robot else { return };
+                let Some(placed) = robot.placed(&key) else {
+                    return;
+                };
+                if key == robot.reference().key {
+                    return refused(edit, reference_stays(&key));
+                }
+                let entries = parts_edit::copy(robot, &key, &|name| taken(edit, name));
+                self.carried = Some(Carried {
+                    entries,
+                    part: placed.part.clone(),
+                });
+            }
+            Action::Mirror(key) => {
+                let Some(robot) = robot else { return };
+                match parts_edit::mirrored(robot, &key, &|name| taken(edit, name)) {
+                    Ok(entries) => {
+                        let names: Vec<String> = entries
+                            .iter()
+                            .map(|(name, _)| format!("`{name}`"))
+                            .collect();
+                        let done =
+                            format!("added {}, the mirror image of `{key}`", names.join(", "));
+                        self.act(Action::Add { entries, done }, edit, Some(robot));
+                    }
+                    Err(why) => refused(edit, why),
+                }
+            }
+            Action::Commit => {
+                let (Some(draft), Some(robot)) = (&self.draft, robot) else {
+                    return;
+                };
+                let Some(now) = robot.entries.get(&draft.key) else {
+                    return;
+                };
+                let changes = parts_edit::changes(&draft.key, now, &draft.entry);
+                if !changes.is_empty() {
+                    apply_all(edit, &changes, format!("changed `{}`", draft.key));
+                }
+            }
+            Action::Add { entries, done } => {
+                let changes: Vec<Change> = entries
+                    .iter()
+                    .map(|(key, entry)| Change::AddPart {
+                        key: key.clone(),
+                        fields: parts_edit::fields(entry),
+                    })
+                    .collect();
+                apply_all(edit, &changes, done);
+                if matches!(edit.message, Some(Ok(_))) {
+                    self.carried = None;
+                    self.selected = entries.first().map(|(key, _)| key.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Why the reference is not turned, copied or mirrored.
+fn reference_stays(key: &str) -> String {
+    format!("`{key}` is the reference, the robot's frame: it stays as it is, the parts on it move")
+}
+
+/// Makes `changes` to robot.yaml, undone together; `done` says what they
+/// do. Stops at the first that cannot be made.
+fn apply_all(edit: &mut ProjectGraph, changes: &[Change], done: String) {
+    let mark = edit.undo_mark();
+    for change in changes {
+        edit.apply(change, done.clone());
+        if matches!(edit.message, Some(Err(_))) {
+            break;
+        }
+    }
+    edit.join_since(mark);
 }
 
 /// The search field, then the library: its categories, the types of
@@ -601,15 +847,45 @@ fn type_row(ui: &mut egui::Ui, key: &str, kind: &str, count: usize, open: bool) 
     response
 }
 
-/// The robot in 3D on a small floor, where parts are dropped. A drag
-/// turns around it, a right or middle drag (or Shift and a drag)
-/// moves, the wheel zooms, a double-click shows it all again.
+/// What the 3D view shows of the robot.
+struct View<'a> {
+    /// The robot of robot.yaml.
+    robot: Option<&'a Assembly>,
+    /// The robot as the card changes it, or else robot.yaml's.
+    shown: Option<&'a Assembly>,
+    selected: Option<&'a str>,
+    carried: Option<&'a Carried>,
+}
+
+/// Parts being added under the pointer, as they would be written.
+struct Adding {
+    /// Their entries; the first is the one placed under the pointer.
+    entries: Vec<(String, Entry)>,
+    /// Where the first goes: `on: motor_left`.
+    hint: String,
+}
+
+/// The key of the part each block of `robot`'s look belongs to, in the
+/// order of its blocks (the spacers under casters belong to none).
+fn owners(robot: &Assembly) -> Vec<&str> {
+    robot
+        .parts
+        .iter()
+        .flat_map(|placed| std::iter::repeat_n(placed.key.as_str(), placed.part.shape.len()))
+        .collect()
+}
+
+/// The robot in 3D on a small floor, where parts are dropped, selected
+/// with a click, and put down when copied. A drag turns around it, a
+/// right or middle drag (or Shift and a drag) moves, the wheel zooms, a
+/// double-click shows it all again. Returns what the user asked for.
 fn scene(
     ui: &mut egui::Ui,
     camera: &mut Option<Camera>,
-    edit: &mut ProjectGraph,
+    edit: &ProjectGraph,
     library: Option<&Library>,
-) {
+    view: View,
+) -> Option<Action> {
     let (area, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
     let response = ui.interact(area.rect, scene_id(), Sense::click_and_drag());
     let screen = response.rect;
@@ -635,47 +911,74 @@ fn scene(
         Some(Err(err)) => Some(err.to_string()),
         _ => None,
     };
-    let robot: Option<&Assembly> = config.and_then(|config| config.parts.as_ref());
+    let robot = view.robot;
     // The robot stands in the middle of the floor, facing +x.
     let middle = f64::from(FLOOR_SIZE) / 2.0;
     let pose = Pose::planar(middle, middle, 0.0);
 
-    // What is dragged over the scene, and where it would go.
+    // What is dragged over the scene or carried, and where it would go.
     let pointer = ui.input(|input| input.pointer.latest_pos());
+    let spot_now = || pointer.and_then(|at| spot(&camera, screen, at, robot));
     let dragged = response.dnd_hover_payload::<Dragged>();
     let dropped = response.dnd_release_payload::<Dragged>();
     let held = dropped.clone().or(dragged);
-    let proposal = match (held, library, config) {
-        (Some(held), Some(library), Some(config)) if problem.is_none() => {
-            held.entry(library, robot.is_none()).map(|(entry, part)| {
-                let key = match robot {
-                    Some(_) => unique_name(config, key_for(&part)),
-                    None => unique_name(config, BASE),
-                };
-                let spot = pointer.and_then(|at| spot(&camera, screen, at, robot));
-                placement(entry, &part, key, robot, spot)
+    let from_library = held.is_some();
+    let adding: Option<Result<Adding, String>> = match (held, view.carried) {
+        (Some(held), _) => Some(match (library, config) {
+            (Some(library), Some(config)) if problem.is_none() => {
+                match held.entry(library, robot.is_none()) {
+                    Some((entry, part)) => {
+                        let key = match robot {
+                            Some(_) => unique_name(config, key_for(&part)),
+                            None => unique_name(config, BASE),
+                        };
+                        placement(entry, &part, key, robot, spot_now()).map(|placement| Adding {
+                            hint: placement.hint(),
+                            entries: vec![(placement.key, placement.entry)],
+                        })
+                    }
+                    None => Err("this part is not in the library".to_owned()),
+                }
+            }
+            _ => Err(match &problem {
+                Some(problem) => format!("robot.yaml has an error: {problem}"),
+                None => "robot.yaml is still being read".to_owned(),
+            }),
+        }),
+        (None, Some(carried)) => carried.entries.first().map(|(key, first)| {
+            // Placed again where the pointer is, as a part of the library,
+            // with what powers it.
+            let mut entry = first.clone();
+            (entry.on, entry.at) = (None, None);
+            let (turn, power) = (entry.turn.take(), entry.power.take());
+            placement(entry, &carried.part, key.clone(), robot, spot_now()).map(|placement| {
+                let mut first = placement.entry.clone();
+                first.power = first.power.or(power);
+                // Turned as it was, but a motor: its side says how.
+                if carried.part.kind != Kind::Motor {
+                    first.turn = first.turn.or(turn);
+                }
+                let mut entries = vec![(placement.key.clone(), first)];
+                entries.extend(carried.entries.iter().skip(1).cloned());
+                Adding {
+                    hint: placement.hint(),
+                    entries,
+                }
             })
-        }
-        (Some(_), _, _) => Some(Err(match &problem {
-            Some(problem) => format!("robot.yaml has an error: {problem}"),
-            None => "robot.yaml is still being read".to_owned(),
-        })),
-        _ => None,
+        }),
+        (None, None) => None,
     };
-    // The robot with the part, as it would be built.
-    let ghost: Option<Result<(Placement, Assembly), String>> = match (&proposal, library) {
-        (Some(Ok(placement)), Some(library)) => {
-            let mut entries = robot.map(|robot| robot.entries.clone()).unwrap_or_default();
-            entries.insert(placement.key.clone(), placement.entry.clone());
-            Some(
-                Assembly::build(&entries, library)
-                    .map(|built| (placement.clone(), built))
-                    .map_err(|err| err.to_string()),
-            )
+    // The robot with the parts added, as it would be built.
+    let ghost: Option<Result<(Adding, Assembly), String>> = adding.map(|adding| {
+        let adding = adding?;
+        let library = library.ok_or("the parts are still being read")?;
+        let mut entries = robot.map(|robot| robot.entries.clone()).unwrap_or_default();
+        for (key, entry) in &adding.entries {
+            entries.insert(key.clone(), entry.clone());
         }
-        (Some(Err(why)), _) => Some(Err(why.clone())),
-        _ => None,
-    };
+        let built = Assembly::build(&entries, library).map_err(|err| err.to_string())?;
+        Ok((adding, built))
+    });
 
     let mut scene = Scene {
         floor: Some(Floor {
@@ -686,19 +989,21 @@ fn scene(
         }),
         ..Scene::default()
     };
-    match &ghost {
-        Some(Ok((placement, built))) => {
-            parts_3d(&mut scene, &pose, &built.look());
-            let new = format!("{} (", placement.key);
-            for block in &mut scene.blocks {
-                if block.name.starts_with(&new) {
-                    block.color = mix(block.color, GHOST);
-                }
-            }
-        }
-        _ => {
-            if let Some(robot) = robot {
-                parts_3d(&mut scene, &pose, &robot.look());
+    let (drawn, added): (Option<&Assembly>, Vec<&str>) = match &ghost {
+        Some(Ok((adding, built))) => (
+            Some(built),
+            adding.entries.iter().map(|(key, _)| key.as_str()).collect(),
+        ),
+        _ => (view.shown, Vec::new()),
+    };
+    let owners = drawn.map(owners).unwrap_or_default();
+    if let Some(drawn) = drawn {
+        parts_3d(&mut scene, &pose, &drawn.look());
+        for (index, (block, owner)) in scene.blocks.iter_mut().zip(&owners).enumerate() {
+            if added.contains(owner) {
+                block.color = mix(block.color, GHOST);
+            } else if Some(*owner) == view.selected {
+                scene.selected.push(index);
             }
         }
     }
@@ -714,10 +1019,9 @@ fn scene(
     }
 
     painter.rect_filled(screen, 0.0, BACKGROUND);
-    let dragging = ghost.is_some();
     let pointed = response
         .hover_pos()
-        .filter(|_| !dragging)
+        .filter(|_| ghost.is_none())
         .and_then(|at| scene3d::pick(&camera, &scene, screen, at));
     scene3d::paint(&painter, &camera, &scene, pointed);
     if robot.is_none() && problem.is_none() {
@@ -730,47 +1034,82 @@ fn scene(
             MUTED,
         );
     }
-    painter.text(
-        screen.left_bottom() + Vec2::new(8.0, -8.0),
-        egui::Align2::LEFT_BOTTOM,
-        "drag a part from the library onto the robot · drag: turn · right drag: move · \
-             wheel: zoom · double-click: see all · Ctrl+Z: undo",
+    let help = if view.selected.is_some() {
+        "X: remove · R: turn (Shift+R: 15°) · Shift+D: copy · M: mirror · Esc: done · \
+         drag: turn the view · wheel: zoom · Ctrl+Z: undo"
+    } else {
+        "drag a part from the library onto the robot · click: select · drag: turn · right \
+         drag: move · wheel: zoom · double-click: see all · Ctrl+Z: undo"
+    };
+    // On as many lines as the view needs.
+    let help = painter.layout(
+        help.to_owned(),
         FontId::proportional(11.0),
         MUTED,
+        screen.width() - 16.0,
     );
-    // What the part would be, by the pointer.
+    painter.galley(
+        screen.left_bottom() + Vec2::new(8.0, -8.0 - help.size().y),
+        help,
+        MUTED,
+    );
+    // What the parts would be, by the pointer.
     if let (Some(ghost), Some(at)) = (&ghost, pointer) {
+        let carrying = view.carried.is_some() && !from_library;
         let (text, color) = match ghost {
-            Ok((placement, _)) => (format!("{}  {}", placement.key, placement.hint()), GOOD),
+            Ok((adding, _)) => {
+                let mut text = format!("{}  {}", adding.entries[0].0, adding.hint);
+                if carrying {
+                    text.push_str("\nclick: put it here · Esc: cancel");
+                }
+                (text, GOOD)
+            }
             Err(why) => (why.clone(), WARNING),
         };
         note(&painter, at + Vec2::new(16.0, 16.0), &text, color);
     }
     if let Some(index) = pointed {
-        response.on_hover_text_at_pointer(&scene.blocks[index].name);
+        response
+            .clone()
+            .on_hover_text_at_pointer(&scene.blocks[index].name);
     }
 
-    if dropped.is_some() {
-        match ghost {
-            Some(Ok((placement, built))) => {
+    let put = dropped.is_some() || (view.carried.is_some() && response.clicked());
+    if put {
+        return match ghost {
+            Some(Ok((adding, built))) => {
+                let (key, _) = &adding.entries[0];
                 let name = built
-                    .parts
-                    .iter()
-                    .find(|placed| placed.key == placement.key)
+                    .placed(key)
                     .map(|placed| placed.part.name.clone())
                     .unwrap_or_default();
-                edit.apply(
-                    &Change::AddPart {
-                        key: placement.key.clone(),
-                        fields: placement.fields(),
-                    },
-                    format!("added `{}` ({name}) to robot.yaml", placement.key),
-                );
+                let done = match adding.entries.len() {
+                    1 => format!("added `{key}` ({name}) to robot.yaml"),
+                    2 => format!("added `{key}` ({name}) and the part on it to robot.yaml"),
+                    count => format!(
+                        "added `{key}` ({name}) and the {} parts on it to robot.yaml",
+                        count - 1
+                    ),
+                };
+                Some(Action::Add {
+                    entries: adding.entries,
+                    done,
+                })
             }
-            Some(Err(why)) => edit.message = Some(Err(why)),
-            None => {}
-        }
+            Some(Err(why)) => Some(Action::Refused(why)),
+            None => None,
+        };
     }
+    if view.carried.is_some() && response.secondary_clicked() {
+        return Some(Action::Cancel);
+    }
+    if response.clicked() {
+        let key = pointed
+            .and_then(|index| owners.get(index))
+            .map(|key| (*key).to_owned());
+        return Some(Action::Select(key));
+    }
+    None
 }
 
 /// The id of the 3D view, where parts are dropped.
@@ -973,6 +1312,7 @@ mod tests {
 
     use eframe::egui::{Key, Modifiers, PointerButton, vec2};
     use kodora_project::config::FILE_NAME;
+    use serde_json::json;
 
     use super::*;
 
@@ -1228,8 +1568,9 @@ nodes:
     fn a_part_dropped_beside_the_base_is_refused() {
         let (tmp, mut edit) = project(ROVER);
         let mut window = Window::new(&mut edit);
-        // A corner of the floor, far from the robot.
-        let corner = window.on_screen([0.25, 0.25, 0.0]);
+        // The floor in front of the robot, away from it.
+        let corner = window.on_screen([0.22, 0.0, 0.0]);
+        assert!(window.screen().contains(corner));
         let row = window.row(&mut edit, "rplidar-a1");
         window.drag(&mut edit, row, corner);
         assert_eq!(robot_yaml(&tmp), ROVER);
@@ -1403,8 +1744,8 @@ nodes:
         assert_eq!(snap(0.0412), 0.04);
         assert_eq!(snap(-0.0274), -0.025);
         assert_eq!(snap(0.0451), 0.045);
-        assert_eq!(number(0.0).to_string(), "0");
-        assert_eq!(number(snap(0.0451)).to_string(), "0.045");
+        assert_eq!(parts_edit::number(0.0).to_string(), "0");
+        assert_eq!(parts_edit::number(snap(0.0451)).to_string(), "0.045");
         assert_eq!(millimeters(0.0105), 0.011);
         assert_eq!(millimeters(0.011), 0.011);
     }
@@ -1425,5 +1766,161 @@ nodes:
             yaml.contains("  lidar_2: { part: rplidar-a1, at: [-0.04, 0] }"),
             "{yaml}"
         );
+    }
+
+    /// A plate with a block on it.
+    const PLATE: &str = "name: rover
+parts:
+  plate: { shape: box, size: [0.2, 0.15, 0.003] }
+  block: { shape: box, size: [0.04, 0.04, 0.02], at: [0.03, 0] }
+nodes:
+  brain:
+    use: avoid
+";
+
+    #[test]
+    fn a_click_selects_a_part_and_its_card_changes_it() {
+        let (tmp, mut edit) = project(PLATE);
+        let mut window = Window::new(&mut edit);
+        // A click on the block selects it and opens its card.
+        let robot = assembly(&edit);
+        let block = robot.placed("block").unwrap().blocks().next().unwrap();
+        let at = window.on_screen(block.center());
+        window.click(&mut edit, at);
+        assert_eq!(window.tab.selected.as_deref(), Some("block"));
+        let field = window
+            .place(build_card::field_id("size.x"))
+            .expect("the card");
+
+        // Its length dragged: the robot changes at once, robot.yaml once
+        // the field is let go.
+        window.frame(&mut edit, vec![egui::Event::PointerMoved(field)]);
+        window.frame(&mut edit, vec![Window::button(field, true)]);
+        for step in 1..=10 {
+            let to = field + vec2(3.0 * step as f32, 0.0);
+            window.frame(&mut edit, vec![egui::Event::PointerMoved(to)]);
+        }
+        let draft = window.tab.draft.as_ref().unwrap().entry.clone();
+        let length = draft.size.as_ref().unwrap()[0];
+        assert!(length > 0.05 && length <= 0.07, "{draft:?}");
+        assert_eq!(robot_yaml(&tmp), PLATE);
+        window.frame(
+            &mut edit,
+            vec![Window::button(field + vec2(30.0, 0.0), false)],
+        );
+        window.settle(&mut edit);
+        let yaml = robot_yaml(&tmp);
+        let written =
+            format!("  block: {{ shape: box, size: [{length}, 0.04, 0.02], at: [0.03, 0] }}\n");
+        assert!(yaml.contains(&written), "{yaml}");
+        reread(&tmp, &mut edit);
+        assert_eq!(assembly(&edit).entries["block"].size, draft.size);
+
+        // Undone at once; a click beside the robot selects nothing.
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        assert_eq!(robot_yaml(&tmp), PLATE);
+        let beside = window.screen().left_top() + vec2(30.0, 30.0);
+        window.click(&mut edit, beside);
+        assert_eq!(window.tab.selected, None);
+        assert_eq!(window.place(build_card::field_id("size.x")), None);
+    }
+
+    /// The left motor of a kit with its wheel, and a lidar.
+    const HALF: &str = "name: rover
+parts:
+  base: { part: chassis-2wd-acrylic }
+  motor_left: { part: tt-motor-1-48, at: motor_left }
+  wheel_left: { part: wheel-65mm, on: motor_left }
+  lidar: { part: rplidar-a1, at: [0.02, 0] }
+nodes:
+  brain:
+    use: avoid
+";
+
+    #[test]
+    fn keys_mirror_turn_copy_and_remove_the_part_selected() {
+        let (tmp, mut edit) = project(HALF);
+        let mut window = Window::new(&mut edit);
+        let select = |window: &mut Window, edit: &mut ProjectGraph, key: &str| {
+            window.tab.selected = Some(key.to_owned());
+            window.settle(edit);
+        };
+
+        // M: the other motor, at the kit's other mount, with its wheel.
+        select(&mut window, &mut edit, "motor_left");
+        window.key(&mut edit, Key::M, Modifiers::NONE);
+        let yaml = robot_yaml(&tmp);
+        assert!(
+            yaml.contains(
+                "  motor_right: { part: tt-motor-1-48, at: motor_right }\n  \
+                 wheel_right: { part: wheel-65mm, on: motor_right }\n"
+            ),
+            "{yaml}"
+        );
+        reread(&tmp, &mut edit);
+        assert!(assembly(&edit).drive.is_some(), "it drives");
+        assert_eq!(window.tab.selected.as_deref(), Some("motor_right"));
+        // Undone in one step, and made again.
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        assert_eq!(robot_yaml(&tmp), HALF);
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(robot_yaml(&tmp), yaml);
+        reread(&tmp, &mut edit);
+
+        // R turns the lidar on itself, Shift+R by 15°.
+        select(&mut window, &mut edit, "lidar");
+        window.key(&mut edit, Key::R, Modifiers::NONE);
+        let yaml = robot_yaml(&tmp);
+        assert!(
+            yaml.contains("  lidar: { part: rplidar-a1, at: [0.02, 0], turn: 90 }\n"),
+            "{yaml}"
+        );
+        reread(&tmp, &mut edit);
+        window.key(&mut edit, Key::R, Modifiers::SHIFT);
+        assert!(robot_yaml(&tmp).contains("turn: 105 }"));
+        reread(&tmp, &mut edit);
+
+        // Shift+D: a copy follows the pointer, turned as it was; a click
+        // puts it down.
+        window.key(&mut edit, Key::D, Modifiers::SHIFT);
+        assert!(window.tab.carried.is_some());
+        let target = window.on_top(&edit, [-0.04, 0.03]);
+        window.click(&mut edit, target);
+        let yaml = robot_yaml(&tmp);
+        assert!(
+            yaml.contains("  lidar_2: { part: rplidar-a1, at: [-0.04, 0.03], turn: 105 }\n"),
+            "{yaml}"
+        );
+        assert!(window.tab.carried.is_none());
+        assert_eq!(window.tab.selected.as_deref(), Some("lidar_2"));
+        reread(&tmp, &mut edit);
+        // Esc puts a copy away before it is put down.
+        window.key(&mut edit, Key::D, Modifiers::SHIFT);
+        assert!(window.tab.carried.is_some());
+        window.key(&mut edit, Key::Escape, Modifiers::NONE);
+        assert!(window.tab.carried.is_none());
+        assert_eq!(robot_yaml(&tmp), yaml);
+
+        // X removes a part with the parts on it, in one step.
+        select(&mut window, &mut edit, "motor_right");
+        window.key(&mut edit, Key::X, Modifiers::NONE);
+        let removed = robot_yaml(&tmp);
+        assert!(!removed.contains("_right"), "{removed}");
+        assert_eq!(window.tab.selected, None);
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        assert_eq!(robot_yaml(&tmp), yaml);
+        reread(&tmp, &mut edit);
+
+        // The reference stays as it is; Esc selects nothing.
+        select(&mut window, &mut edit, "base");
+        window.key(&mut edit, Key::R, Modifiers::NONE);
+        assert_eq!(robot_yaml(&tmp), yaml);
+        assert!(
+            matches!(&edit.message, Some(Err(why)) if why.contains("the reference")),
+            "{:?}",
+            edit.message
+        );
+        window.key(&mut edit, Key::Escape, Modifiers::NONE);
+        assert_eq!(window.tab.selected, None);
     }
 }

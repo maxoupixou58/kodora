@@ -35,6 +35,11 @@ const MAX_PITCH: f32 = 1.55;
 const LIGHT: Vec3 = Vec3::new(0.3, -0.5, 0.8);
 /// Width of the edges of the faces, in points.
 const EDGE: f32 = 0.8;
+/// The edges of the blocks selected: wider, in this colour.
+const SELECTED_EDGE: Stroke = Stroke {
+    width: 2.0,
+    color: Color32::from_rgb(255, 160, 40),
+};
 
 /// A point or a direction, in meters: x and y on the floor, as in the
 /// simulator, and z up.
@@ -735,6 +740,9 @@ pub struct Scene {
     pub lines: Vec<(Vec3, Vec3, Stroke)>,
     /// Dots: where, their radius in points, their colour.
     pub dots: Vec<(Vec3, f32, Color32)>,
+    /// The blocks selected (by their index in `blocks`): drawn lighter,
+    /// with orange edges.
+    pub selected: Vec<usize>,
 }
 
 /// What drawing a scene cost, measured by [`paint`].
@@ -817,10 +825,19 @@ fn shapes(lens: &Lens, scene: &Scene, lit: Option<usize>) -> (Vec<Shape>, usize)
             let Some((points, depth)) = lens.polygon(corners) else {
                 return;
             };
-            let fill = shade(block.color, normal.dot(light), lit == Some(index));
+            let selected = scene.selected.contains(&index);
+            let fill = shade(
+                block.color,
+                normal.dot(light),
+                lit == Some(index) || selected,
+            );
             // The edges of a round surface take its colour: they only hide
             // the seams between its faces.
-            let edge = Stroke::new(EDGE, if round { fill } else { scale(fill, 0.6) });
+            let edge = match (round, selected) {
+                (true, _) => Stroke::new(EDGE, fill),
+                (false, true) => SELECTED_EDGE,
+                (false, false) => Stroke::new(EDGE, scale(fill, 0.6)),
+            };
             let shape = if has_sharp_corner(&points) {
                 plain_polygon(&points, fill)
             } else {
@@ -1155,6 +1172,31 @@ mod tests {
             })
             .collect();
         assert_eq!(red, [true, true, false, false]);
+    }
+
+    #[test]
+    fn the_blocks_selected_have_orange_edges() {
+        let camera = Camera::fit(4.0, 4.0);
+        let mut scene = Scene {
+            blocks: vec![cube(2.0, 1.0, 0.5), cube(2.0, 3.0, 0.5)],
+            ..Scene::default()
+        };
+        let orange = |scene: &Scene| {
+            let (shapes, _) = shapes(&Lens::new(&camera, screen()), scene, None);
+            shapes
+                .iter()
+                .filter(|shape| match shape {
+                    Shape::Path(path) => {
+                        path.stroke.color == egui::epaint::ColorMode::Solid(SELECTED_EDGE.color)
+                    }
+                    _ => false,
+                })
+                .count()
+        };
+        assert_eq!(orange(&scene), 0);
+        scene.selected.push(1);
+        // The faces of one cube seen from the camera: its top and a side.
+        assert_eq!(orange(&scene), 2);
     }
 
     #[test]

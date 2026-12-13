@@ -209,10 +209,29 @@ stranger. The blocks that remain become:
   shape of the library's Shapes), a motor goes on a free mount or stands
   on the top (turned on the right), a wheel on the closest motor without
   one, and a motor's only driver powers it.
-- **R3.** The Build tab starts empty; a part dropped on any face of
-  another is fixed on it, turned to that face; a part is selected, moved,
-  turned (R), removed (X) and duplicated (Shift+D, also mirrored), and
-  its card edits its sizes.
+- **R3.** The Build tab, to prototype fast, and mechanisms:
+  - **R3a, done.** A click selects a part (drawn with orange edges) and
+    opens its card on the right: what it is and what it is on, where it
+    is and how it is turned (millimeters and degrees, dragged or typed;
+    the robot follows while a field is dragged), a shape's sizes,
+    material and colour, what powers it, its specifications with their
+    sources. X removes it with the parts on it, R turns it on itself
+    (Shift+R: 15°), Shift+D copies it with the parts on it (the copy
+    follows the pointer until a click puts it down), M adds its mirror
+    image on the other side: the second motor of a car, with its wheel,
+    at the kit's other mount. Ctrl+Z undoes each in one step.
+  - **R3b.** A part dropped on any face of another is fixed on it, turned
+    to that face; a part selected is moved by dragging it.
+  - **R3c.** Mechanical joints, the eleven standard joints of kinematic
+    diagrams (ISO 3952): fixed, revolute, prismatic, cylindrical,
+    helical, spherical, universal, planar, sphere-cylinder,
+    cylinder-plane and sphere-plane. `joint:` with its axis, its range
+    and its start; moved in the Build tab with the mouse or sliders; a
+    servo's output is a revolute joint.
+  - **R3d.** Closed mechanisms (crank and slider, four-bar linkage,
+    gripper): `link:` closes a loop, a solver keeps it closed when the
+    driving part moves, and the window shows the mobility and the degree
+    of hyperstatism.
 - **R4.** `main.py` and the `robot` object; the mobile robot template
   becomes a robot of parts, and a new project can start empty.
 - **R5.** The checks and the shopping list, with the servos' torque (each

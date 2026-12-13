@@ -502,6 +502,10 @@ pub fn what(change: &Change) -> String {
         }
         Change::RemoveTopic { node, topic } => format!("making `{node}` use {topic} again"),
         Change::AddPart { key, .. } => format!("adding the part `{key}`"),
+        Change::SetPartField { key, field, .. } | Change::RemovePartField { key, field } => {
+            format!("changing `{field}:` of the part `{key}`")
+        }
+        Change::RemovePart { key } => format!("removing the part `{key}`"),
     }
 }
 

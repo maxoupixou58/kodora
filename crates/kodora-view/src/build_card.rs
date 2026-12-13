@@ -1,0 +1,386 @@
+//! The card of the part selected in the Build tab, on the right: what it
+//! is and what it is on, where it is (millimeters and degrees), its sizes
+//! and material for a basic shape, what powers it, and its
+//! specifications with their sources. While a field is dragged, the robot
+//! is shown changed; robot.yaml is written when the field is let go.
+
+use eframe::egui::{self, DragValue, RichText};
+use kodora_parts::{Assembly, At, Color, Entry, Kind, Material, Part};
+
+use crate::parts_edit::{power_sources, round, turn_of};
+use crate::style::{ERROR, MUTED, WARNING};
+
+/// What the card asks for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CardAction {
+    /// A field was let go: write the entry in robot.yaml.
+    Commit,
+    /// Remove the part and the parts on it (X).
+    Remove,
+    /// Turn it on itself by so many degrees (R).
+    Turn(f64),
+    /// Copy it with the parts on it, to put down somewhere else (Shift+D).
+    Copy,
+    /// Add its mirror image on the other side (M).
+    Mirror,
+    /// Close the card: nothing is selected (Esc).
+    Close,
+}
+
+/// The id of the card's field `name` (`at.x`, `turn.z`, `size.y`), where
+/// a test finds it.
+pub(crate) fn field_id(name: &str) -> egui::Id {
+    egui::Id::unique(("kodora_card_field", name))
+}
+
+/// The card of the part `key` of `robot`, whose entry is being changed
+/// (`entry`). `problem`: why the robot cannot be built as `entry` says.
+pub(crate) fn card(
+    ui: &mut egui::Ui,
+    key: &str,
+    robot: &Assembly,
+    entry: &mut Entry,
+    problem: Option<&str>,
+) -> Option<CardAction> {
+    let placed = robot.placed(key)?;
+    let part = &placed.part;
+    let reference = placed.on.is_none();
+    let mut action = None;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(key).strong().size(16.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("✕").on_hover_text("close (Esc)").clicked() {
+                action = Some(CardAction::Close);
+            }
+        });
+    });
+    ui.label(&part.name);
+    ui.colored_label(MUTED, part.category.join(" › "));
+    match &placed.on {
+        None => {
+            ui.colored_label(MUTED, "The reference: the other parts are fixed on it.");
+        }
+        Some(on) => {
+            let output = robot
+                .placed(on)
+                .is_some_and(|holder| matches!(holder.part.kind, Kind::Motor | Kind::Servo));
+            let text = if output {
+                format!("on `{on}`, on its output: it turns with it")
+            } else {
+                format!("on `{on}`")
+            };
+            ui.label(text);
+        }
+    }
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        let buttons = [
+            (
+                "⟲ 90°",
+                "turn it on itself (R; Shift+R: 15°)",
+                CardAction::Turn(90.0),
+            ),
+            (
+                "Copy",
+                "copy it with what is on it, then click where it goes (Shift+D)",
+                CardAction::Copy,
+            ),
+            (
+                "Mirror",
+                "add its mirror image on the other side, with what is on it (M)",
+                CardAction::Mirror,
+            ),
+        ];
+        for (label, hint, chosen) in buttons {
+            let button = ui
+                .add_enabled(!reference, egui::Button::new(label))
+                .on_hover_text(hint)
+                .on_disabled_hover_text("the reference is the robot's frame: it stays as it is");
+            if button.clicked() {
+                action = Some(chosen);
+            }
+        }
+        let hint = if reference {
+            "remove every part of the robot (X)"
+        } else {
+            "remove it with what is on it (X)"
+        };
+        if ui.button("Remove").on_hover_text(hint).clicked() {
+            action = Some(CardAction::Remove);
+        }
+    });
+    if let Some(problem) = problem {
+        ui.colored_label(ERROR, problem);
+    }
+    ui.separator();
+
+    let mut done = false;
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        if !reference {
+            place_fields(ui, entry, &mut done);
+        }
+        if entry.shape.is_some() {
+            shape_fields(ui, entry, &mut done);
+        }
+        power_field(ui, robot, part, entry, &mut done);
+        specs(ui, part);
+    });
+    if done && action.is_none() {
+        action = Some(CardAction::Commit);
+    }
+    action
+}
+
+/// Whether the field of `response` was let go: its drag ended, the text
+/// typed in it was entered, or it changed at once (a click on a list).
+fn let_go(response: &egui::Response) -> bool {
+    response.drag_stopped()
+        || response.lost_focus()
+        || (response.changed() && !response.dragged() && !response.has_focus())
+}
+
+/// Gives the field just drawn the id [`field_id`] of `name`, where a test
+/// finds it.
+fn remember(ui: &egui::Ui, response: &egui::Response, name: &str) {
+    if cfg!(test) {
+        ui.interact(response.rect, field_id(name), egui::Sense::hover());
+    }
+}
+
+/// Three numbers in a row, `x`, `y` and `z`, each dragged or typed: the
+/// field `name`. Returns whether one changed; `done`: one was let go.
+fn three(
+    ui: &mut egui::Ui,
+    name: &str,
+    values: &mut [f64; 3],
+    unit: &str,
+    done: &mut bool,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(format!("{name:<5}"));
+        for (value, axis) in values.iter_mut().zip(["x", "y", "z"]) {
+            let response = ui.add(
+                DragValue::new(value)
+                    .speed(1.0)
+                    .max_decimals(2)
+                    .prefix(format!("{axis} "))
+                    .suffix(unit),
+            );
+            remember(ui, &response, &format!("{name}.{axis}"));
+            changed |= response.changed();
+            *done |= let_go(&response);
+        }
+    });
+    changed
+}
+
+/// Where the part is on the part it is on: `at` in millimeters from that
+/// part's anchor (or the name of its mount), and `turn` in degrees.
+fn place_fields(ui: &mut egui::Ui, entry: &mut Entry, done: &mut bool) {
+    ui.label(RichText::new("Where").strong());
+    match &entry.at {
+        Some(At::Mount(mount)) => {
+            ui.label(format!("at       its mount `{mount}`"));
+        }
+        at => {
+            let mut millimeters = [0.0; 3];
+            if let Some(At::Point(point)) = at {
+                for (to, meters) in millimeters.iter_mut().zip(point) {
+                    *to = meters * 1000.0;
+                }
+            }
+            if three(ui, "at", &mut millimeters, " mm", done) {
+                let meters = millimeters.map(|value| round(value / 1000.0));
+                entry.at = match meters {
+                    [x, y, z] if x == 0.0 && y == 0.0 && z == 0.0 => None,
+                    [x, y, 0.0] => Some(At::Point(vec![x, y])),
+                    point => Some(At::Point(point.to_vec())),
+                };
+            }
+        }
+    }
+    let mut degrees = entry.turn.map_or([0.0; 3], kodora_parts::Turn::angles);
+    if three(ui, "turn", &mut degrees, "°", done) {
+        entry.turn = turn_of(degrees.map(|angle| (angle * 1000.0).round() / 1000.0));
+    }
+    ui.add_space(6.0);
+}
+
+/// A basic shape's sizes in millimeters, its material and its colour.
+fn shape_fields(ui: &mut egui::Ui, entry: &mut Entry, done: &mut bool) {
+    ui.label(RichText::new("Shape").strong());
+    let length = |ui: &mut egui::Ui, name: &str, meters: &mut f64, done: &mut bool| {
+        let mut millimeters = *meters * 1000.0;
+        ui.horizontal(|ui| {
+            ui.label(format!("{name:<7}"));
+            let response = ui.add(
+                DragValue::new(&mut millimeters)
+                    .speed(0.5)
+                    .max_decimals(2)
+                    .range(0.5..=5000.0)
+                    .suffix(" mm"),
+            );
+            remember(ui, &response, name);
+            if response.changed() {
+                *meters = round(millimeters / 1000.0);
+            }
+            *done |= let_go(&response);
+        });
+    };
+    if let Some(size) = &mut entry.size {
+        let mut millimeters = [0.0; 3];
+        for (to, meters) in millimeters.iter_mut().zip(size.iter()) {
+            *to = meters * 1000.0;
+        }
+        if three(ui, "size", &mut millimeters, " mm", done) {
+            *size = millimeters
+                .iter()
+                .map(|value| round(value.max(0.5) / 1000.0))
+                .collect();
+        }
+    }
+    for (name, value) in [
+        ("radius", &mut entry.radius),
+        ("height", &mut entry.height),
+        ("tube", &mut entry.tube),
+    ] {
+        if let Some(meters) = value {
+            length(ui, name, meters, done);
+        }
+    }
+
+    let material = entry.material.unwrap_or_default();
+    let mut chosen = material;
+    ui.horizontal(|ui| {
+        ui.label("material");
+        egui::ComboBox::from_id_salt("kodora_card_material")
+            .selected_text(material.label())
+            .show_ui(ui, |ui| {
+                for each in Material::ALL {
+                    ui.selectable_value(&mut chosen, each, each.label());
+                }
+            });
+    });
+    if chosen != material {
+        entry.material = Some(chosen);
+        *done = true;
+    }
+
+    let color = entry.color;
+    let mut picked = color;
+    let name = |color: Option<Color>| match color {
+        Some(color) => color_name(color),
+        None => format!("as {}", chosen.label()),
+    };
+    ui.horizontal(|ui| {
+        ui.label("colour  ");
+        egui::ComboBox::from_id_salt("kodora_card_color")
+            .selected_text(name(color))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut picked, None, name(None));
+                for each in Color::ALL {
+                    ui.selectable_value(&mut picked, Some(each), color_name(each));
+                }
+            });
+    });
+    if picked != color {
+        entry.color = picked;
+        *done = true;
+    }
+    ui.add_space(6.0);
+}
+
+/// The name robot.yaml gives `color`: `red`.
+fn color_name(color: Color) -> String {
+    serde_json::to_value(color)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// What powers a motor, a driver or a servo: one of the parts of `robot`
+/// that can.
+fn power_field(
+    ui: &mut egui::Ui,
+    robot: &Assembly,
+    part: &Part,
+    entry: &mut Entry,
+    done: &mut bool,
+) {
+    let sources = power_sources(part.kind);
+    if sources.is_empty() {
+        return;
+    }
+    let candidates: Vec<&str> = robot
+        .parts
+        .iter()
+        .filter(|placed| sources.contains(&placed.part.kind))
+        .map(|placed| placed.key.as_str())
+        .collect();
+    let power = entry.power.clone();
+    let mut picked = power.clone();
+    ui.label(RichText::new("Power").strong());
+    ui.horizontal(|ui| {
+        ui.label("power");
+        egui::ComboBox::from_id_salt("kodora_card_power")
+            .selected_text(power.as_deref().unwrap_or("none"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut picked, None, "none");
+                for candidate in &candidates {
+                    ui.selectable_value(&mut picked, Some((*candidate).to_owned()), *candidate);
+                }
+            });
+    });
+    if candidates.is_empty() {
+        let kinds: Vec<&str> = sources.iter().map(|kind| kind.label()).collect();
+        ui.colored_label(MUTED, format!("add a {} to power it", kinds.join(" or a ")));
+    }
+    if picked != power {
+        entry.power = picked;
+        *done = true;
+    }
+    ui.add_space(6.0);
+}
+
+/// The part's price and specifications, each with its source under the
+/// pointer.
+fn specs(ui: &mut egui::Ui, part: &Part) {
+    ui.label(RichText::new("Specifications").strong());
+    egui::Grid::new("kodora_card_specs")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            let price = std::iter::once(("price", &part.price));
+            let specs = part.specs.iter().map(|(name, spec)| (name.as_str(), spec));
+            for (name, spec) in price.chain(specs) {
+                ui.colored_label(MUTED, name.replace('_', " "));
+                let mut text = spec.text();
+                if name == "price" {
+                    text = text.replace(" EUR", " €");
+                }
+                let response = ui.label(text);
+                let mut about = Vec::new();
+                match spec.source.as_ref() {
+                    Some(source) => about.push(format!(
+                        "source: {}",
+                        part.sources.get(source).unwrap_or(source)
+                    )),
+                    None if spec.estimated => about.push("estimated".to_owned()),
+                    None => {}
+                }
+                about.extend(spec.note.clone());
+                if !about.is_empty() {
+                    response.on_hover_text(about.join("\n"));
+                }
+                ui.end_row();
+            }
+        });
+    if !part.checked {
+        ui.colored_label(
+            WARNING,
+            "values to check: nobody compared them with the datasheet yet",
+        );
+    }
+}

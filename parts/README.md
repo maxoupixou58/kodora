@@ -111,6 +111,10 @@ nodes:
 
 The Build tab of the window writes these lines: the first part dropped
 is the base, a motor goes on a free mount, a wheel on the closest motor.
+It changes them too: a click on a part opens its card (where it is, its
+sizes, what powers it), X removes it with the parts on it, R turns it,
+Shift+D copies it and M adds its mirror image on the other side
+(`motor_left` gives `motor_right`, at the kit's other mount).
 
 - **The first part is the reference**, as the fixed part of an assembly
   in CAD: a chassis kit, a plate, the foot of an arm. It has no `on:`,

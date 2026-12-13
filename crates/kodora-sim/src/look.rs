@@ -284,6 +284,55 @@ impl Frame3 {
             ..*self
         }
     }
+
+    /// The frame `other`, given in the frame this one is given in, seen
+    /// from this one: the opposite of [`Frame3::then`].
+    pub fn seen(&self, other: &Frame3) -> Frame3 {
+        // The axes are square to each other and of length 1: turning back
+        // is taking the components along each of them.
+        let along = |v: [f64; 3]| [dot(v, self.x), dot(v, self.y), dot(v, self.z)];
+        let offset = std::array::from_fn(|i| other.origin[i] - self.origin[i]);
+        Frame3 {
+            origin: along(offset),
+            x: along(other.x),
+            y: along(other.y),
+            z: along(other.z),
+        }
+    }
+
+    /// The degrees around x, then y, then z that turn the axes of the
+    /// frame it is given in into its own: the opposite of
+    /// [`Frame3::turned`]. Rounded to a thousandth of a degree, each from
+    /// -180 to 180.
+    pub fn angles(&self) -> [f64; 3] {
+        // The turn's matrix has the axes as columns: m[row][column].
+        let m = |row: usize, column: usize| [self.x, self.y, self.z][column][row];
+        let (x, y, z) = if m(2, 0).abs() < 1.0 - 1e-9 {
+            (
+                m(2, 1).atan2(m(2, 2)),
+                (-m(2, 0)).asin(),
+                m(1, 0).atan2(m(0, 0)),
+            )
+        } else {
+            // Straight up or down along x: only the sum of the turns
+            // around x and z counts, all of it put on z.
+            let y = if m(2, 0) < 0.0 {
+                std::f64::consts::FRAC_PI_2
+            } else {
+                -std::f64::consts::FRAC_PI_2
+            };
+            (0.0, y, (-m(0, 1)).atan2(m(1, 1)))
+        };
+        [x, y, z].map(|radians| {
+            let degrees = (radians.to_degrees() * 1000.0).round() / 1000.0;
+            // -180 is 180, and -0 is 0.
+            if degrees <= -180.0 {
+                degrees + 360.0
+            } else {
+                degrees + 0.0
+            }
+        })
+    }
 }
 
 impl Default for Frame3 {
@@ -299,6 +348,10 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn normalized(v: [f64; 3]) -> [f64; 3] {
@@ -439,6 +492,39 @@ mod tests {
         let child = parent.then(&Frame3::standing([1.0, 0.0, 0.0], 0.0));
         assert!(near(child.origin, [1.0, 1.0, 0.0]) && near(child.x, [0.0, 1.0, 0.0]));
         assert!(near(child.moved([0.0, 0.0, 2.0]).origin, [1.0, 1.0, 2.0]));
+    }
+
+    #[test]
+    fn a_frame_gives_back_its_turn_and_what_it_holds() {
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+        for turn in [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 90.0],
+            [0.0, 0.0, 180.0],
+            [90.0, 0.0, 0.0],
+            [30.0, -45.0, 120.0],
+            [-90.0, 20.0, 180.0],
+        ] {
+            let frame = Frame3::turned([0.1, 0.2, 0.3], turn);
+            assert!(near(frame.angles(), turn), "{turn:?}: {:?}", frame.angles());
+        }
+        // Straight down along x: the same axes, whatever the angles.
+        let frame = Frame3::turned([0.0; 3], [30.0, 90.0, 10.0]);
+        let again = Frame3::turned([0.0; 3], frame.angles());
+        assert!(
+            near(again.x, frame.x) && near(again.y, frame.y),
+            "{:?}",
+            frame.angles()
+        );
+        assert_eq!(frame.angles()[0], 0.0);
+
+        // What a frame holds, seen from it, then put back.
+        let parent = Frame3::turned([1.0, 2.0, 0.5], [10.0, 20.0, 30.0]);
+        let child = Frame3::turned([0.3, -0.2, 0.1], [0.0, 90.0, 45.0]);
+        let placed = parent.then(&child);
+        let seen = parent.seen(&placed);
+        assert!(near(seen.origin, child.origin) && near(seen.x, child.x));
+        assert!(near(seen.y, child.y) && near(seen.z, child.z));
     }
 
     #[test]

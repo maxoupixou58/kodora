@@ -23,6 +23,7 @@
 //! world.
 
 mod app;
+mod build_card;
 mod build_tab;
 mod canvas;
 mod code_files;
@@ -36,6 +37,7 @@ mod link;
 mod logs_tab;
 mod node_card;
 mod panel;
+mod parts_edit;
 mod project;
 mod robot;
 mod runner;

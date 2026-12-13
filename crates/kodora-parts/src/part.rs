@@ -305,6 +305,24 @@ pub enum Color {
 }
 
 impl Color {
+    /// Every colour, for a list to choose from.
+    pub const ALL: [Color; 14] = [
+        Color::Green,
+        Color::Blue,
+        Color::Black,
+        Color::Dark,
+        Color::Gray,
+        Color::Silver,
+        Color::White,
+        Color::Red,
+        Color::Yellow,
+        Color::Orange,
+        Color::Purple,
+        Color::Gold,
+        Color::Clear,
+        Color::Brown,
+    ];
+
     /// Red, green and blue, from 0 to 255.
     pub fn rgb(self) -> [u8; 3] {
         match self {
