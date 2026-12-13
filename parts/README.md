@@ -56,7 +56,8 @@ their names. Files are in the folder of their category.
 
 Kinds: `computer`, `microcontroller`, `lidar`, `distance`, `imu`, `line`,
 `bumper`, `camera`, `motor`, `servo`, `driver`, `servo_driver`, `battery`,
-`regulator`, `chassis`, `wheel`, `caster`.
+`regulator`, `chassis`, `wheel`, `caster`. (Basic shapes, kind `shape`,
+have no file: robot.yaml gives them.)
 
 ## Shapes and positions
 
@@ -66,6 +67,8 @@ part's origin:
 - most parts: the middle of their base (they stand on what holds them);
 - motors: the center of the wheel on their shaft; the shaft points to +y,
   the body goes toward −y (a motor on the right side is turned around);
+- servos: the middle of their base; their mount `output` is the top of
+  the horn, where the parts they turn go;
 - wheels: their center;
 - casters: where the ball touches the floor.
 
@@ -77,8 +80,11 @@ turn around z (`yaw`, degrees); a cylinder, a torus or a cone stands up
 Colours: `green`, `blue`, `black`, `dark`, `gray`,
 `silver`, `white`, `red`, `yellow`, `orange`, `purple`, `gold`, `clear`.
 
-A chassis gives its `mounts`: `top` (where parts go), at least two
-`motor_…`, and `caster` if it has one.
+`mounts` are named points of a part where others go, from its origin:
+`[x, y, z]`, or `{ at: [x, y, z], turn: 180 }` for a part placed there
+turned (the right motor of a kit, its shaft outward). A chassis gives
+`top` (where parts go), at least two `motor_…`, and `caster` if it has
+one; a servo gives `output`.
 
 ## A robot made of parts
 
@@ -89,40 +95,71 @@ each part that talks:
 ```yaml
 name: rover
 parts:
-  chassis: { part: chassis-2wd-acrylic }
-  base:    { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm, driver: driver }
-  driver:  { part: l298n, at: [-0.06, 0, 0], power: battery }
-  battery: { part: holder-2x18650, at: [-0.02, 0.04, 0] }
-  caster:  { part: ball-caster, at: caster }
-  lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
+  base:        { part: chassis-2wd-acrylic }
+  motor_left:  { part: jga25-370-encoder, at: motor_left, power: driver }
+  motor_right: { part: jga25-370-encoder, at: motor_right, power: driver }
+  wheel_left:  { part: wheel-65mm, on: motor_left }
+  wheel_right: { part: wheel-65mm, on: motor_right }
+  driver:      { part: l298n, at: [-0.06, 0, 0], power: battery }
+  battery:     { part: holder-2x18650, at: [-0.02, 0.04, 0] }
+  caster:      { part: ball-caster, at: caster }
+  lidar:       { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
 simulator: { world: worlds/room.yaml }
 nodes:
   avoid: { run: nodes/avoid.py, topics: { scan: front/scan } }
 ```
 
-- **One chassis.** Every other part is placed on it. `at` is in meters
-  from the middle of its top (x forward, y to the left, z up), or the name
-  of one of its mounts (`at: caster`). `yaw` turns a part, in degrees.
-- **A drive is not a part.** `drive: differential` puts one motor on each
-  `motor_…` mount of the chassis, with a wheel on it. Its top speed comes
-  from the motors under the voltage they really get: the battery that
-  powers the driver (`power:`), less what the driver loses. The speed is
-  the no-load one, so a real robot, loaded, goes a little slower. Without
-  a `driver:`, the motors get their rated voltage. `kd run` explains the
-  calculation.
-- **The simulator follows the hardware.** The robot's outline (for
-  collisions) holds all of its parts. Each lidar scans from where it is,
-  with its range, rate, number of rays and noise. Motors without encoders
-  give no odometry: no `/odom`.
-- **Topics.** A lidar publishes `/scan`; a drive listens to `/cmd_vel`
-  and, with encoders, publishes `/odom`. `topics:` renames them, as for a
-  node. A part and a node cannot have the same name: both are nodes.
-- `power:` names the battery or regulator that powers a part; `voltage:`
-  sets an adjustable regulator; `port:` (`pi.usb`) is written down for the
-  checks to come. A project without `parts:` keeps the simulated robot of
-  earlier versions: a disc.
+The Build tab of the window writes these lines: the first part dropped
+is the base, a motor goes on a free mount, a wheel on the closest motor.
+
+- **The first part is the reference**, as the fixed part of an assembly
+  in CAD: a chassis kit, a plate, the foot of an arm. It has no `on:`,
+  `at:` or `turn:`.
+- **Every other part is fixed `on:` another**: the reference when it
+  says nothing. `at:` is in meters from the middle of that part's top,
+  along its axes (x forward, y to the left, z up): `[x, y]` or
+  `[x, y, z]`; or the name of one of its mounts (`at: caster`). `turn:`
+  turns the part, in degrees: `turn: 90` around z, `turn: [90, 0, 0]`
+  around x, then y, then z. Moving a part moves what is fixed on it.
+- **On a motor or a servo is on its output**: a wheel `on: motor_left`
+  is on its shaft, an arm `on: shoulder` on the servo's horn.
+- **Basic shapes**: `shape:` instead of `part:`, with its sizes in meters
+  (`box` and `pyramid`: `size: [x, y, z]`; `cylinder` and `cone`:
+  `radius`, `height`; `sphere`: `radius`; `torus`: `radius`, `tube`),
+  its `material:` (`pla` when not said, `petg`, `abs`, `acrylic`,
+  `aluminium`, `steel`, `wood`), which gives its mass (estimated, solid),
+  and maybe a `color:`.
+
+  ```yaml
+  plate: { shape: box, size: [0.2, 0.15, 0.003], material: acrylic }
+  arm:   { shape: box, size: [0.12, 0.02, 0.005], on: shoulder, at: [0.06, 0, 0] }
+  ```
+- **The drive is found, not written.** Wheels on motors drive when they
+  touch the floor (the robot's lowest point), their axles across the
+  robot, with wheels on both sides. Its top speed comes from the motors
+  under the voltage they really get: the battery that powers their driver
+  (`power:` of the motor, then of the driver), less what the driver
+  loses; without `power:`, their rated voltage. The speed is the no-load
+  one, so a real robot, loaded, goes a little slower. `kd run` explains
+  the calculation, and says why wheels do not drive. A robot without a
+  drive stays where it is: an arm on a table.
+- **The simulator follows the hardware.** The robot turns around the
+  middle of its driving wheels. Its outline (for collisions) holds all of
+  its parts. Casters reach the floor; spacers are drawn above them. Each
+  lidar scans from where it is, with its range, rate, number of rays and
+  noise. Motors without encoders give no odometry: no `/odom`.
+- **Topics.** A lidar publishes `/scan`; the reference, once the robot
+  drives, listens to `/cmd_vel` and, with encoders, publishes `/odom`.
+  `topics:` renames them, as for a node. A part and a node cannot have
+  the same name: both are nodes.
+- `power:` names the battery, regulator or driver that powers a part;
+  `voltage:` sets an adjustable regulator; `port:` (`pi.usb`) is written
+  down for the checks to come. A project without `parts:` keeps the
+  simulated robot of earlier versions: a disc.
 
 Mistakes have a code: KD1203 an unknown part, KD1204 an entry that is
-not valid (its name, or neither a part nor a drive), KD1205 a part of the
-wrong kind (`motors:` that are not motors), KD1206 no chassis, several, or
-several drives, KD1207 an unknown reference or mount.
+not valid (its name, neither a part nor a shape, a shape without its
+sizes, `at:` on the reference), KD1205 a part of the wrong kind (`power:`
+that is not a battery), KD1206 an empty `parts:`, KD1207 an unknown part
+named by `on:` or `power:`, or an unknown mount, KD1208 parts fixed on
+each other in a loop.

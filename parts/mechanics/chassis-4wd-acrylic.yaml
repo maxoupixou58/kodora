@@ -13,9 +13,9 @@ specs:
 mounts:
   top: [0, 0, 0.036]
   motor_front_left: [0.07, 0.09, -0.0115]
-  motor_front_right: [0.07, -0.09, -0.0115]
+  motor_front_right: { at: [0.07, -0.09, -0.0115], turn: 180 }
   motor_rear_left: [-0.07, 0.09, -0.0115]
-  motor_rear_right: [-0.07, -0.09, -0.0115]
+  motor_rear_right: { at: [-0.07, -0.09, -0.0115], turn: 180 }
 shape:
   - box: { size: [0.25, 0.15, 0.003], at: [0, 0, 0.0015], color: clear }
   - box: { size: [0.25, 0.15, 0.003], at: [0, 0, 0.0345], color: clear }

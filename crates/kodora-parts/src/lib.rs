@@ -23,10 +23,13 @@ mod assembly;
 mod error;
 mod library;
 mod part;
+mod shape;
 
-pub use assembly::{Assembly, At, DIFFERENTIAL, Drive, Entry, Lidar, PartNode, Placed, Pose3};
+pub use assembly::{Assembly, At, Drive, Entry, Lidar, PartNode, Placed};
 pub use error::PartError;
 pub use library::{Library, Origin, PROJECT_FOLDER, parse};
 pub use part::{
-    Axis, Block, CATEGORIES, Color, Interface, Kind, Part, Ports, SPECS, Spec, SpecInfo,
+    Axis, Block, CATEGORIES, Color, Interface, Kind, Mount, OUTPUT, Part, Ports, SPECS, Spec,
+    SpecInfo, Turn,
 };
+pub use shape::{Material, SHAPES, Sizes, shape_part};

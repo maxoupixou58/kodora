@@ -230,9 +230,66 @@ impl Frame3 {
         }
     }
 
+    /// At `origin`, turned by `turn` degrees around x, then around y, then
+    /// around z (the axes of the frame it is given in, which do not turn).
+    pub fn turned(origin: [f64; 3], turn: [f64; 3]) -> Self {
+        let [x, y, z] = turn.map(f64::to_radians);
+        // Each axis turned around x, then y, then z.
+        let axis = |v: [f64; 3]| {
+            let (sin, cos) = x.sin_cos();
+            let v = [v[0], v[1] * cos - v[2] * sin, v[1] * sin + v[2] * cos];
+            let (sin, cos) = y.sin_cos();
+            let v = [v[0] * cos + v[2] * sin, v[1], -v[0] * sin + v[2] * cos];
+            let (sin, cos) = z.sin_cos();
+            [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos, v[2]]
+        };
+        Self {
+            origin,
+            x: axis([1.0, 0.0, 0.0]),
+            y: axis([0.0, 1.0, 0.0]),
+            z: axis([0.0, 0.0, 1.0]),
+        }
+    }
+
     /// The point `local`, given along the block's own axes.
     pub fn point(&self, [a, b, c]: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| self.origin[i] + self.x[i] * a + self.y[i] * b + self.z[i] * c)
+    }
+
+    /// The direction `local`, given along the frame's own axes.
+    pub fn direction(&self, [a, b, c]: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|i| self.x[i] * a + self.y[i] * b + self.z[i] * c)
+    }
+
+    /// The frame `local`, given in this frame, in the frame this one is
+    /// given in: a part on a part.
+    pub fn then(&self, local: &Frame3) -> Frame3 {
+        Frame3 {
+            origin: self.point(local.origin),
+            x: self.direction(local.x),
+            y: self.direction(local.y),
+            z: self.direction(local.z),
+        }
+    }
+
+    /// Where its x axis points seen from above (radians from x).
+    pub fn yaw(&self) -> f64 {
+        self.x[1].atan2(self.x[0])
+    }
+
+    /// Moved by `offset`, without turning.
+    pub fn moved(&self, offset: [f64; 3]) -> Frame3 {
+        Frame3 {
+            origin: std::array::from_fn(|i| self.origin[i] + offset[i]),
+            ..*self
+        }
+    }
+}
+
+impl Default for Frame3 {
+    /// At the origin, along the axes of the frame it is given in.
+    fn default() -> Self {
+        Self::standing([0.0; 3], 0.0)
     }
 }
 
@@ -364,6 +421,24 @@ mod tests {
         let [x0, x1, y0, y1] = bounds(&ring.outline());
         assert!(close(x0, 0.0) && close(x1, 0.02));
         assert!(close(y0, -0.05) && close(y1, 0.05));
+    }
+
+    #[test]
+    fn a_turned_frame_turns_around_x_then_y_then_z() {
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| close(a[i], b[i]));
+        // A quarter turn around z: x to y.
+        let frame = Frame3::turned([1.0, 2.0, 3.0], [0.0, 0.0, 90.0]);
+        assert!(near(frame.x, [0.0, 1.0, 0.0]) && near(frame.z, [0.0, 0.0, 1.0]));
+        assert!(close(frame.yaw(), std::f64::consts::FRAC_PI_2));
+        // Around x first, then z: its z lies along -y, then along x.
+        let frame = Frame3::turned([0.0; 3], [90.0, 0.0, 90.0]);
+        assert!(near(frame.z, [1.0, 0.0, 0.0]), "{frame:?}");
+        // A frame on a frame: a point 1 m along the x of a frame turned
+        // by a quarter turn and moved to (1, 0, 0) is at (1, 1, 0).
+        let parent = Frame3::turned([1.0, 0.0, 0.0], [0.0, 0.0, 90.0]);
+        let child = parent.then(&Frame3::standing([1.0, 0.0, 0.0], 0.0));
+        assert!(near(child.origin, [1.0, 1.0, 0.0]) && near(child.x, [0.0, 1.0, 0.0]));
+        assert!(near(child.moved([0.0, 0.0, 2.0]).origin, [1.0, 1.0, 2.0]));
     }
 
     #[test]

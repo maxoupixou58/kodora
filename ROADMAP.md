@@ -197,14 +197,18 @@ stranger. The blocks that remain become:
   (IMU), then the models by their technical names), and the basic forms
   in the 3D view: boxes, cylinders, spheres, tori, pyramids and cones,
   each turned freely in 3D and found by the pointer.
-- **R2.** A new `parts:` format. No chassis is required: the first part is
-  the reference, as the fixed part of a CAD assembly. Each part says what
-  it is fixed `on:` (the reference by default), `at:` and `turn:` (degrees,
-  in 3D). Being on a motor or a servo is being on its output: these are
-  the robot's joints. Basic shapes (`shape: box`, with their sizes and a
-  material that gives their mass) stand beside the parts. `drive:` goes:
-  the drive is found from wheels on motors, left and right, touching the
-  floor.
+- **R2, done.** A new `parts:` format. No chassis is required: the first
+  part is the reference, as the fixed part of a CAD assembly. Each part
+  says what it is fixed `on:` (the reference by default), `at:` and
+  `turn:` (degrees, in 3D). Being on a motor or a servo is being on its
+  output: these are the robot's joints. Basic shapes (`shape: box`, with
+  their sizes and a material that gives their mass) stand beside the
+  parts. `drive:` goes: the drive is found from wheels on motors, left and
+  right, touching the floor, and `kd run` says why wheels do not drive.
+  The Build tab follows: the first part dropped is the base (a kit or a
+  shape of the library's Shapes), a motor goes on a free mount or stands
+  on the top (turned on the right), a wheel on the closest motor without
+  one, and a motor's only driver powers it.
 - **R3.** The Build tab starts empty; a part dropped on any face of
   another is fixed on it, turned to that face; a part is selected, moved,
   turned (R), removed (X) and duplicated (Shift+D, also mirrored), and
@@ -247,10 +251,13 @@ What the student does:
 7. Exports the shopping list: parts, quantities and indicative prices (CSV).
 
 ```yaml
-# robot.yaml (the format of block 2; ports are checked from block 4)
+# robot.yaml (the format of R2; ports are checked from R5)
 parts:
-  chassis: { part: chassis-2wd-acrylic }
-  base:    { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm, driver: driver }
+  base:        { part: chassis-2wd-acrylic }
+  motor_left:  { part: jga25-370-encoder, at: motor_left, power: driver }
+  motor_right: { part: jga25-370-encoder, at: motor_right, power: driver }
+  wheel_left:  { part: wheel-65mm, on: motor_left }
+  wheel_right: { part: wheel-65mm, on: motor_right }
   driver:  { part: l298n, at: [-0.06, 0, 0], power: battery, port: pi.gpio }
   battery: { part: holder-2x18650, at: [-0.02, 0.04, 0] }
   caster:  { part: ball-caster, at: caster }

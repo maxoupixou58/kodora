@@ -11,7 +11,7 @@ specs:
 mounts:
   top: [0, 0, 0.003]
   motor_left: [0.045, 0.09, -0.0115]
-  motor_right: [0.045, -0.09, -0.0115]
+  motor_right: { at: [0.045, -0.09, -0.0115], turn: 180 }   # its shaft to the right
   caster: [-0.08, 0, 0]
 shape:
   - box: { size: [0.21, 0.15, 0.003], at: [0, 0, 0.0015], color: clear }

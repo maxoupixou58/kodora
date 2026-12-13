@@ -5,8 +5,7 @@
 //! simulator:              # optional: a simulated robot
 //!   world: worlds/room.yaml
 //! parts:                  # optional: the robot made of real parts
-//!   chassis: { part: chassis-2wd-acrylic }
-//!   base: { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm }
+//!   base: { part: chassis-2wd-acrylic }   # the first: the others go on it
 //!   lidar: { part: rplidar-a1, at: [0.04, 0, 0.05] }
 //! network: true           # optional: visible from the local network
 //! nodes:
@@ -574,8 +573,11 @@ nodes:
     #[test]
     fn a_robot_made_of_parts() {
         let dir = project(&["nodes/main.py"]);
-        let yaml = "name: rover\nparts:\n  chassis: { part: chassis-2wd-acrylic }\n  \
-                    base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm }\n  \
+        let yaml = "name: rover\nparts:\n  base: { part: chassis-2wd-acrylic }\n  \
+                    motor_left: { part: tt-motor-1-48, at: motor_left }\n  \
+                    motor_right: { part: tt-motor-1-48, at: motor_right }\n  \
+                    wheel_left: { part: wheel-65mm, on: motor_left }\n  \
+                    wheel_right: { part: wheel-65mm, on: motor_right }\n  \
                     lidar: { part: ld19, at: [0.03, 0, 0.002] }\nnodes:\n  main:\n    run: nodes/main.py\n";
         let robot = Robot::parse(yaml, dir.path()).unwrap();
         let parts = robot.parts.unwrap();

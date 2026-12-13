@@ -38,9 +38,10 @@ crates/kodora-parts  The parts library, pure library (no network): part.rs
                      (a part: kind, specifications with unit and source,
                      ports, shape; its rules), library.rs (built-in parts
                      and a project's own), assembly.rs (robot.yaml's
-                     `parts:` → the simulator's robot, its look, a node
-                     per part), build.rs (builds `parts/` into the
-                     program)
+                     `parts:`, parts on parts → the simulator's robot,
+                     its drive found, its look, a node per part),
+                     shape.rs (basic shapes and their materials),
+                     build.rs (builds `parts/` into the program)
 crates/kodora-project Robot projects, shared by the CLI and the window:
                      config.rs (robot.yaml), new.rs (+ templates/), edit.rs
                      (changes to robot.yaml that keep its comments),
@@ -61,7 +62,7 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      robot.rs (the simulated robot, in 2D or 3D) +
                      scene3d.rs (blocks in 3D), build_tab.rs (the
                      Build tab: the parts library, the robot in 3D, a
-                     part dragged onto the chassis),
+                     part dragged onto the robot),
                      graph_tab.rs (the node editor) + canvas.rs
                      (zoom and move) + node_card.rs (a node's card, its
                      fields) + wires.rs (where the wires go) +
@@ -179,19 +180,30 @@ Key decisions:
   generic type in the plural, the word a student looks for (`[Sensors,
   Lidars]`); its file is in the folder of its category.
 - A robot made of parts (`parts:` in robot.yaml, `kodora-parts/src/
-  assembly.rs`, format in parts/README.md): the simulator follows the
-  hardware. The outline holds every part; the top speed comes from the
-  battery less the driver's drop, the motors' no-load speed and the
+  assembly.rs`, format in parts/README.md): the first part is the reference,
+  as the fixed part of a CAD assembly; every other part is fixed `on:`
+  another (the reference by default), `at:` a point from that part's top or
+  one of its mounts, `turn:` in degrees (x, then y, then z). On a motor or a
+  servo is on its output (a wheel on the shaft, an arm on the horn): the
+  robot's joints. Basic shapes (`shape: box` and its sizes, `material:` that
+  gives the mass, `kodora-parts/src/shape.rs`) stand beside the parts. The
+  drive is found, not written: wheels on motors that touch the floor, axles
+  across the robot, on both sides; the robot's frame is on the floor under
+  their middle. Why wheels do not drive, or a lidar leans, goes to the
+  assembly's `notes`, not to errors, so every step of a robot being built
+  stays valid. The simulator follows the hardware. The outline holds every
+  part; the top speed comes from the battery less the driver's drop (a
+  motor's `power:`, then the driver's), the motors' no-load speed and the
   wheels (`kd run` explains it); each lidar scans from where it is, at its
   own rate; no encoders, no `/odom`. The simulation stays kinematic: mass
   and forces are not simulated. `kd run`'s simulator thread then makes one
-  node per part that talks, named as in robot.yaml (`base`: `/cmd_vel`,
-  `/odom`; `lidar`: `/scan`), renamed with `topics:`, and keeps
-  `/sim/pose`, `/sim/reset`, `/cmd_vel/teleop` and `kd/@sim/world` in the
-  hidden node `_sim`. `SimInfo` carries the robot's blocks and the topics
-  of its lidars and odometry, so the window draws the parts and follows
-  renamed topics. A project without `parts:` keeps the disc robot and the
-  `sim` node.
+  node per part that talks, named as in robot.yaml (the reference, when the
+  robot drives: `/cmd_vel`, `/odom`; `lidar`: `/scan`), renamed with
+  `topics:`, and keeps `/sim/pose`, `/sim/reset`, `/cmd_vel/teleop` and
+  `kd/@sim/world` in the hidden node `_sim`. `SimInfo` carries the robot's
+  blocks and the topics of its lidars and odometry, so the window draws the
+  parts and follows renamed topics. A project without `parts:` keeps the
+  disc robot and the `sim` node.
 - The Graph tab is a node editor, used like Blender's but with a look of
   its own: a space zoomed and moved by hand (`canvas.rs`, not
   `egui::Scene`, whose text blurs), nodes as cards that fold (outputs on
@@ -219,15 +231,19 @@ Key decisions:
   the old value in the node. Where the nodes are and which are folded is
   kept in `.kodora/graph.json` once the user moves or folds one.
 - The Build tab (`kodora-view/src/build_tab.rs`, shown when the window has
-  the project folder) builds the robot from robot.yaml as `kd run` does,
-  and draws it in 3D with the library of parts beside it: its categories,
-  their types with how many models each has (closed until clicked; a
-  search opens the types it finds), then the models by their names. A part
-  is dragged with egui's drag and drop; over the chassis, the robot is
-  built again with it (drawn tinted) and, once dropped, a line is added to
-  `parts:` (`Change::AddPart`, `at` from the middle of the chassis's top
-  on a grid of 5 mm, a key no node or part has). Its changes share the
-  graph's undo stack (`ProjectGraph`).
+  the project folder) builds the robot from robot.yaml as `kd run` does, and
+  draws it in 3D with the library beside it: the basic shapes first, then
+  its categories, their types with how many models each has (closed until
+  clicked; a search opens the types it finds), then the models by their
+  names. A part is dragged with egui's drag and drop; the robot is built
+  again with it (drawn tinted) and, once dropped, a line is added to
+  `parts:` (`Change::AddPart`, a key no node or part has). The first part
+  dropped is the base (`base`); then a part goes on the base's top where it
+  is dropped (`at` on a grid of 5 mm, lifted to stand on it), a motor on a
+  free `motor_…` mount or on the top (turned on the right), a wheel `on:`
+  the closest motor without one, and a motor's or a driver's only possible
+  power source becomes its `power:`. Its changes share the graph's undo
+  stack (`ProjectGraph`).
 - The 3D view (Robot tab, 3D; the Build tab) is a small renderer of our
   own on egui's painter (`kodora-view/src/scene3d.rs`): boxes, cylinders,
   spheres, tori, pyramids and cones, each turned freely (a solid is a form

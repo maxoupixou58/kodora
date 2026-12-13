@@ -3,25 +3,37 @@
 //!
 //! ```yaml
 //! parts:
-//!   chassis: { part: chassis-2wd-acrylic }
-//!   base:    { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm, driver: driver }
-//!   driver:  { part: l298n, at: [-0.06, 0, 0], power: battery }
-//!   battery: { part: holder-2x18650, at: [-0.02, 0.04, 0] }
-//!   caster:  { part: ball-caster, at: caster }
-//!   lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
+//!   base:        { part: chassis-2wd-acrylic }
+//!   motor_left:  { part: jga25-370-encoder, at: motor_left, power: driver }
+//!   motor_right: { part: jga25-370-encoder, at: motor_right, power: driver }
+//!   wheel_left:  { part: wheel-65mm, on: motor_left }
+//!   wheel_right: { part: wheel-65mm, on: motor_right }
+//!   driver:      { part: l298n, at: [-0.06, 0, 0], power: battery }
+//!   battery:     { part: holder-2x18650, at: [-0.02, 0.04, 0] }
+//!   caster:      { part: ball-caster, at: caster }
+//!   lidar:       { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
 //! ```
 //!
-//! - Every robot starts with one chassis. `at` is in meters from the middle
-//!   of its top (its `top` mount), x forward, y to the left, z up; or the
-//!   name of one of its mounts (`at: caster`). `yaw` turns a part, in
-//!   degrees.
-//! - A drive is not a part: it puts one motor on each `motor_…` mount of
-//!   the chassis, with a wheel on it. Its top speed comes from the motors
-//!   under the voltage they really get: the battery of the driver (`power:`)
-//!   less what the driver loses, at the no-load speed (a real robot,
-//!   loaded, goes a little slower).
+//! - The first part is the reference: the others are placed on it, as on
+//!   the fixed part of an assembly in CAD. Each part is fixed `on:` another
+//!   (the reference when it says nothing). `at:` is in meters from the
+//!   middle of that part's top, along its own axes (x forward, y to the
+//!   left, z up), or the name of one of its mounts (`at: caster`); `turn:`
+//!   turns the part, in degrees (`turn: 90` around z; `turn: [90, 0, 0]`
+//!   around x, then y, then z). A part on a motor or a servo is on its
+//!   output: a wheel on a motor's shaft, an arm on a servo's horn.
+//! - A basic shape is written beside the parts: `shape: box`, its sizes and
+//!   its `material:` (see [`crate::shape_part`]).
+//! - The drive is found, not written: wheels on motors, on both sides,
+//!   their axles across the robot, touching the floor. Its top speed comes
+//!   from the motors under the voltage they really get: the battery of
+//!   their driver (`power:`) less what the driver loses, at the no-load
+//!   speed (a real robot, loaded, goes a little slower). The reference
+//!   drives: its node listens to `/cmd_vel`.
 //! - The robot's frame, used by the simulator: the origin on the floor,
-//!   under the middle of the drive's wheels (the point it turns around).
+//!   under the middle of the driven wheels (the point it turns around), or
+//!   under the reference's origin without a drive. Casters reach the floor,
+//!   spacers fill the gap above them.
 //! - A lidar's `accuracy` is taken as the standard deviation of its noise.
 
 use std::f64::consts::{PI, TAU};
@@ -35,36 +47,45 @@ use kodora_sim::{
 };
 use serde::Deserialize;
 
-use crate::{Block, Kind, Library, Part, PartError, Spec};
+use crate::shape::{Material, Sizes, shape_part};
+use crate::{Color, Kind, Library, Part, PartError, Spec, Turn};
 
-/// The only kind of drive for now: two sides of wheels, each turned by its
-/// own motors (a "differential drive").
-pub const DIFFERENTIAL: &str = "differential";
-
-/// The color of the spacers drawn between a caster and the chassis.
+/// The color of the spacers drawn between a caster and what holds it.
 const SPACER: [u8; 3] = [170, 170, 175];
 
-/// One entry of `parts:`: a part, or a drive.
+/// How far a wheel may be from the floor and still drive (m).
+const TOUCHES: f64 = 0.003;
+
+/// One entry of `parts:`: a part of the library, or a basic shape.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     /// The part, by its id (`kd parts` lists them).
     pub part: Option<String>,
-    /// A drive instead of a part: `differential`.
-    pub drive: Option<String>,
-    /// For a drive: the id of its motors.
-    pub motors: Option<String>,
-    /// For a drive: the id of its wheels.
-    pub wheels: Option<String>,
-    /// For a drive: the key of its motor driver in `parts:`.
-    pub driver: Option<String>,
-    /// Where the part is: `[x, y]` or `[x, y, z]` in meters from the middle
-    /// of the top of the chassis, or the name of a mount of the chassis.
+    /// A basic shape instead of a part: `box`, `cylinder`, `sphere`,
+    /// `torus`, `pyramid` or `cone`.
+    pub shape: Option<String>,
+    /// A box's or a pyramid's sizes along x, y and z (m).
+    pub size: Option<Vec<f64>>,
+    /// A cylinder's, a ball's, a ring's or a cone's radius (m).
+    pub radius: Option<f64>,
+    /// A cylinder's or a cone's height (m).
+    pub height: Option<f64>,
+    /// The radius of a ring's tube (m).
+    pub tube: Option<f64>,
+    /// What a basic shape is made of: PLA when not said.
+    pub material: Option<Material>,
+    /// The colour of a basic shape, if not its material's.
+    pub color: Option<Color>,
+    /// The key of the part it is fixed on: the reference (the first part)
+    /// when not said.
+    pub on: Option<String>,
+    /// Where it is on that part: `[x, y]` or `[x, y, z]` in meters from
+    /// the middle of its top, or the name of one of its mounts.
     pub at: Option<At>,
-    /// How much the part is turned around the vertical, in degrees.
-    #[serde(default)]
-    pub yaw: f64,
-    /// The key of the battery or regulator that powers it.
+    /// How it is turned, in degrees.
+    pub turn: Option<Turn>,
+    /// The key of the battery, regulator or driver that powers it.
     pub power: Option<String>,
     /// The output voltage an adjustable regulator is set to (V).
     pub voltage: Option<f64>,
@@ -75,7 +96,36 @@ pub struct Entry {
     pub topics: IndexMap<String, String>,
 }
 
-/// Where a part is: a point, or a mount of the chassis.
+impl Entry {
+    /// The sizes of its basic shape.
+    fn sizes(&self) -> Sizes {
+        Sizes {
+            size: self.size.clone(),
+            radius: self.radius,
+            height: self.height,
+            tube: self.tube,
+        }
+    }
+
+    /// Its fields of a basic shape that it gives, by name.
+    fn shape_fields(&self) -> Vec<&'static str> {
+        let given = [
+            ("size", self.size.is_some()),
+            ("radius", self.radius.is_some()),
+            ("height", self.height.is_some()),
+            ("tube", self.tube.is_some()),
+            ("material", self.material.is_some()),
+            ("color", self.color.is_some()),
+        ];
+        given
+            .into_iter()
+            .filter(|(_, given)| *given)
+            .map(|(name, _)| name)
+            .collect()
+    }
+}
+
+/// Where a part is: a point, or a mount of the part it is on.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum At {
@@ -83,43 +133,62 @@ pub enum At {
     Mount(String),
 }
 
-/// A place and a heading in the robot's frame (meters, radians).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Pose3 {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub yaw: f64,
-}
-
-impl Pose3 {
-    /// The point `[x, y, z]` of the part, in the robot's frame.
-    pub fn apply(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
-        let (sin, cos) = self.yaw.sin_cos();
-        [
-            self.x + x * cos - y * sin,
-            self.y + x * sin + y * cos,
-            self.z + z,
-        ]
-    }
-}
-
 /// A part where it is on the robot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
-    /// Its key in `parts:`; the motors and wheels of a drive are
-    /// `base.motor_left`, `base.wheel_left`...
+    /// Its key in `parts:`.
     pub key: String,
     pub part: Part,
-    /// Where its origin is, in the robot's frame.
-    pub pose: Pose3,
+    /// The key of the part it is on; `None` for the reference.
+    pub on: Option<String>,
+    /// Where its origin is and how it is turned, in the robot's frame.
+    pub frame: Frame3,
+}
+
+impl Placed {
+    /// Its blocks where they are, in the robot's frame.
+    pub fn blocks(&self) -> impl Iterator<Item = Block3> + '_ {
+        let name = format!("{} ({})", self.key, self.part.name);
+        self.part.shape.iter().map(move |block| {
+            let (form, frame) = block.solid();
+            Block3 {
+                name: name.clone(),
+                form,
+                frame: self.frame.then(&frame),
+                color: block.color().rgb(),
+            }
+        })
+    }
+
+    /// Where `at: [0, 0, 0]` is on it: the middle of its top, or its
+    /// output, in the robot's frame.
+    pub fn anchor(&self) -> Frame3 {
+        self.frame.then(&Frame3::standing(self.part.anchor(), 0.0))
+    }
+
+    /// Its lowest point (m above the floor).
+    fn bottom(&self) -> f64 {
+        self.blocks()
+            .map(|block| block.bottom())
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Its highest point (m above the floor).
+    fn top(&self) -> f64 {
+        self.blocks()
+            .map(|block| block.top())
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
 }
 
 /// The drive of the robot, and how fast it goes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drive {
-    /// Its key in `parts:`: the name of its node.
+    /// The key of the reference: the name of the node that drives.
     pub key: String,
+    /// The keys of the wheels that drive, on motors.
+    pub driven: Vec<String>,
+    /// The motors and the wheels (those of the slowest wheel).
     pub motors: Part,
     pub wheels: Part,
     /// Distance between the left and right wheels (m).
@@ -170,8 +239,8 @@ pub struct PartNode {
 /// A robot made of parts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Assembly {
-    /// Every part where it is, the motors and wheels of the drive
-    /// included, in the order of robot.yaml.
+    /// Every part where it is, in the order of robot.yaml: the reference
+    /// first.
     pub parts: Vec<Placed>,
     pub drive: Option<Drive>,
     pub lidars: Vec<Lidar>,
@@ -181,11 +250,11 @@ pub struct Assembly {
     pub nodes: Vec<PartNode>,
     /// The `parts:` section it was built from.
     pub entries: IndexMap<String, Entry>,
-    /// Where the bottom of the chassis is (z in the robot's frame), for the
-    /// spacers drawn above casters.
-    chassis_bottom: f64,
-    /// Where `at: [0, 0, 0]` is, in the robot's frame.
-    top: [f64; 3],
+    /// What the robot does not do as it may seem, and why: wheels that do
+    /// not drive, a lidar that leans.
+    pub notes: Vec<String>,
+    /// Spacers drawn above casters, to what holds them.
+    spacers: Vec<Block3>,
 }
 
 impl Assembly {
@@ -193,171 +262,183 @@ impl Assembly {
     /// from the parts of `library`.
     pub fn build(entries: &IndexMap<String, Entry>, library: &Library) -> Result<Self, PartError> {
         let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
-        // The part of each entry (`None` for a drive), checked.
-        let mut parts: IndexMap<&str, Option<&Part>> = IndexMap::new();
+        let Some(&reference) = keys.first() else {
+            return Err(
+                PartError::new("KD1206", "`parts:` in robot.yaml is empty").with_fix(
+                    "add a part: the first one is the reference the others are placed on, \
+                     for example `base: { part: chassis-2wd-acrylic }` or \
+                     `plate: { shape: box, size: [0.2, 0.15, 0.003] }`",
+                ),
+            );
+        };
+        // The part of each entry, checked.
+        let mut parts: IndexMap<&str, Part> = IndexMap::new();
         for (key, entry) in entries {
             check_node_name(key).map_err(|err| {
                 PartError::new("KD1204", format!("in robot.yaml, `parts:`: {err}"))
                     .with_fix("a part's name is in snake_case, like `front_lidar`")
             })?;
-            parts.insert(key, check_entry(key, entry, library)?);
+            parts.insert(key, check_entry(key, entry, library, key == reference)?);
         }
         for (key, entry) in entries {
+            if let Some(on) = &entry.on {
+                reference_to(key, "on", on, &keys, &parts)?;
+            }
             if let Some(power) = &entry.power {
-                let source = reference(key, "power", power, &keys, &parts)?;
-                if !matches!(source.kind, Kind::Battery | Kind::Regulator) {
-                    return Err(wrong_kind(
-                        key,
-                        "power",
-                        power,
-                        source,
-                        "a battery or a regulator",
-                    ));
+                let source = reference_to(key, "power", power, &keys, &parts)?;
+                let kind = parts[key.as_str()].kind;
+                let fits = match source.kind {
+                    Kind::Battery | Kind::Regulator => true,
+                    Kind::Driver => kind == Kind::Motor,
+                    Kind::ServoDriver => kind == Kind::Servo,
+                    _ => false,
+                };
+                if !fits {
+                    let expected = match kind {
+                        Kind::Motor => "a battery, a regulator or a motor driver",
+                        Kind::Servo => "a battery, a regulator or a servo driver",
+                        _ => "a battery or a regulator",
+                    };
+                    return Err(wrong_kind(key, "power", power, source, expected));
                 }
             }
         }
 
-        let chassis: Vec<(&str, &Part)> = parts
+        // Every part on what holds it, in the reference's frame.
+        let mut frames: IndexMap<&str, Frame3> = IndexMap::new();
+        for key in &keys {
+            frame_of(
+                key,
+                reference,
+                entries,
+                &parts,
+                &mut frames,
+                &mut Vec::new(),
+            )?;
+        }
+        let mut placed: Vec<Placed> = keys
             .iter()
-            .filter_map(|(key, part)| {
-                part.filter(|part| part.kind == Kind::Chassis)
-                    .map(|part| (*key, part))
+            .map(|key| Placed {
+                key: (*key).to_owned(),
+                part: parts[key].clone(),
+                on: (*key != reference).then(|| {
+                    entries[*key]
+                        .on
+                        .clone()
+                        .unwrap_or_else(|| reference.to_owned())
+                }),
+                frame: frames[key],
             })
             .collect();
-        let (chassis_key, chassis) = match chassis.as_slice() {
-            [one] => *one,
-            [] => {
-                return Err(
-                    PartError::new("KD1206", "the robot in `parts:` has no chassis").with_fix(
-                        "every robot made of parts starts with a chassis, for example \
-                         `chassis: { part: chassis-2wd-acrylic }` (`kd parts --search chassis`)",
-                    ),
-                );
-            }
-            more => {
-                let names: Vec<String> = more.iter().map(|(key, _)| format!("`{key}`")).collect();
-                return Err(PartError::new(
-                    "KD1206",
-                    format!(
-                        "the robot in `parts:` has {} chassis: {}",
-                        more.len(),
-                        names.join(", ")
-                    ),
-                )
-                .with_fix("keep one: the other parts are placed on it"));
-            }
-        };
-        let top = chassis.mounts.get("top").copied().unwrap_or_default();
 
-        // The drive first: its wheels set where the floor is.
-        let drives: Vec<&str> = entries
+        // The floor: the lowest point of the robot, casters apart (they
+        // are brought down to it).
+        let lowest = placed
             .iter()
-            .filter(|(_, entry)| entry.drive.is_some())
-            .map(|(key, _)| key.as_str())
-            .collect();
-        if drives.len() > 1 {
-            return Err(PartError::new(
-                "KD1206",
-                format!(
-                    "the robot in `parts:` has {} drives: `{}`",
-                    drives.len(),
-                    drives.join("`, `")
-                ),
-            )
-            .with_fix("keep one: it puts motors on every motor mount of the chassis"));
-        }
-        let mut drive = None;
-        let mut drive_parts: Vec<Placed> = Vec::new();
-        let mut origin = [0.0, 0.0, 0.0];
-        if let Some(key) = drives.first() {
-            let (built, placed, center) = build_drive(
-                key,
-                &entries[*key],
-                chassis,
-                entries,
-                &keys,
-                &parts,
-                library,
-            )?;
-            drive = Some(built);
-            drive_parts = placed;
-            origin = center;
-        }
-
-        // Every part in the chassis's frame, then in the robot's.
-        let mut placed: Vec<Placed> = Vec::new();
-        for (key, entry) in entries {
-            if entry.drive.is_some() {
-                placed.append(&mut drive_parts);
-                continue;
-            }
-            let Some(Some(part)) = parts.get(key.as_str()) else {
-                continue;
-            };
-            let pose = if *key == chassis_key {
-                Pose3::default()
-            } else {
-                place(key, entry, chassis, top)?
-            };
-            placed.push(Placed {
-                key: key.clone(),
-                part: (*part).clone(),
-                pose,
-            });
-        }
-        if drive.is_none() {
-            // Without wheels, the robot stands on its lowest point.
-            let lowest = placed
-                .iter()
-                .flat_map(|placed| {
-                    placed
-                        .part
-                        .shape
-                        .iter()
-                        .map(move |block| block_bottom(placed, block))
-                })
-                .fold(f64::INFINITY, f64::min);
-            origin = [0.0, 0.0, if lowest.is_finite() { lowest } else { 0.0 }];
-        }
+            .filter(|placed| placed.part.kind != Kind::Caster)
+            .map(Placed::bottom)
+            .fold(f64::INFINITY, f64::min);
+        let lowest = if lowest.is_finite() { lowest } else { 0.0 };
+        let mut notes = Vec::new();
+        let found = find_drive(&placed, lowest, &mut notes);
+        let origin = match &found {
+            Some(found) => found.center,
+            None => [0.0, 0.0, lowest],
+        };
         for placed in &mut placed {
-            placed.pose.x -= origin[0];
-            placed.pose.y -= origin[1];
-            placed.pose.z -= origin[2];
-            // Casters stand on the floor.
-            if placed.part.kind == Kind::Caster {
-                placed.pose.z = 0.0;
+            placed.frame = placed.frame.moved(origin.map(|value| -value));
+        }
+
+        // Casters stand on the floor, with spacers up to what holds them.
+        let mut spacers = Vec::new();
+        for index in 0..placed.len() {
+            if placed[index].part.kind != Kind::Caster {
+                continue;
+            }
+            let bottom = placed[index].bottom();
+            placed[index].frame = placed[index].frame.moved([0.0, 0.0, -bottom]);
+            let caster = &placed[index];
+            if bottom < -0.002 {
+                notes.push(format!(
+                    "{}: it goes {:.0} mm below the floor the robot stands on: the real \
+                     robot would lean on it; take a lower caster, or fix it higher",
+                    caster.key,
+                    -bottom * 1000.0
+                ));
+            }
+            let holder = caster
+                .on
+                .as_deref()
+                .and_then(|on| placed.iter().find(|placed| placed.key == on));
+            let top = caster.top();
+            if let Some(holder) = holder {
+                let gap = holder.bottom() - top;
+                if gap > 0.002 {
+                    let [x, y, _] = caster.frame.origin;
+                    spacers.push(Block3 {
+                        name: format!("{}: spacers of {:.0} mm", caster.key, gap * 1000.0),
+                        form: Form3::Cylinder {
+                            radius: 0.003,
+                            height: gap,
+                        },
+                        frame: Frame3::standing([x, y, top], 0.0),
+                        color: SPACER,
+                    });
+                }
             }
         }
 
-        let lidars = placed
+        let mut drive = found
+            .and_then(|found| build_drive(reference, found, &placed, entries, &parts, &mut notes));
+
+        let mut lidars = Vec::new();
+        for placed in placed
             .iter()
             .filter(|placed| placed.part.kind == Kind::Lidar)
-            .map(|placed| {
-                let topics = topics(&placed.key, &entries[placed.key.as_str()].topics, &["scan"])?;
-                let height = placed
-                    .part
-                    .shape
-                    .iter()
-                    .max_by(|a, b| block_top(placed, a).total_cmp(&block_top(placed, b)))
-                    .map_or(placed.pose.z, |block| block3(placed, block, "").center()[2]);
-                Ok(Lidar {
-                    key: placed.key.clone(),
-                    part: placed.part.clone(),
-                    at: Point::new(placed.pose.x, placed.pose.y),
-                    yaw: placed.pose.yaw,
-                    height,
-                    config: lidar_config(&placed.part),
-                    topics,
-                })
-            })
-            .collect::<Result<Vec<_>, PartError>>()?;
+        {
+            if placed.frame.z[2] < 0.98 {
+                notes.push(format!(
+                    "{}: it leans, but the simulator scans a flat plane all the same",
+                    placed.key
+                ));
+            }
+            let height = placed
+                .blocks()
+                .max_by(|a, b| a.top().total_cmp(&b.top()))
+                .map_or(placed.frame.origin[2], |block| block.center()[2]);
+            lidars.push(Lidar {
+                key: placed.key.clone(),
+                part: placed.part.clone(),
+                at: Point::new(placed.frame.origin[0], placed.frame.origin[1]),
+                yaw: placed.frame.yaw(),
+                height,
+                config: lidar_config(&placed.part),
+                topics: topics(&placed.key, &entries[placed.key.as_str()].topics, &["scan"])?,
+            });
+        }
 
-        let mut outline = Vec::new();
-        for placed in &placed {
-            for block in &placed.part.shape {
-                outline.extend(block_outline(placed, block));
+        // The topics each part has, renamed by robot.yaml: a lidar's
+        // `scan`, the reference's `cmd_vel` and `odom` (it drives, once it
+        // has wheels on motors).
+        for (key, entry) in entries {
+            let mut names = Vec::new();
+            if parts[key.as_str()].kind == Kind::Lidar {
+                names.push("scan");
+            }
+            if key == reference {
+                names.extend(["cmd_vel", "odom"]);
+            }
+            let renamed = topics(key, &entry.topics, &names)?;
+            if let Some(drive) = drive.as_mut().filter(|_| key == reference) {
+                drive.topics = renamed;
             }
         }
+
+        let outline: Vec<Point> = placed
+            .iter()
+            .flat_map(Placed::blocks)
+            .flat_map(|block| block.outline())
+            .collect();
         let mut assembly = Self {
             footprint: convex_hull(&outline),
             parts: placed,
@@ -365,84 +446,89 @@ impl Assembly {
             lidars,
             nodes: Vec::new(),
             entries: entries.clone(),
-            chassis_bottom: -origin[2],
-            top: [top[0] - origin[0], top[1] - origin[1], top[2] - origin[2]],
+            notes,
+            spacers,
         };
         assembly.nodes = keys.iter().filter_map(|key| assembly.node(key)).collect();
         Ok(assembly)
     }
 
-    /// Where `at: [0, 0, 0]` is in the robot's frame: the middle of the
-    /// top of the chassis, where parts are placed from.
-    pub fn top(&self) -> [f64; 3] {
-        self.top
+    /// The reference: the first part, the others are placed on it.
+    pub fn reference(&self) -> &Placed {
+        // `build` refuses an empty `parts:`.
+        &self.parts[0]
     }
 
-    /// The chassis, where it is.
-    pub fn chassis(&self) -> Option<&Placed> {
-        self.parts
-            .iter()
-            .find(|placed| placed.part.kind == Kind::Chassis)
+    /// The part `key`, where it is.
+    pub fn placed(&self, key: &str) -> Option<&Placed> {
+        self.parts.iter().find(|placed| placed.key == key)
+    }
+
+    /// Where `at: [0, 0, 0]` is on the reference, in the robot's frame:
+    /// the middle of its top.
+    pub fn top(&self) -> [f64; 3] {
+        self.reference().anchor().origin
     }
 
     /// The outline of the part `key` seen from above, in the robot's
     /// frame: the convex hull of its blocks (empty for an unknown key).
     pub fn outline(&self, key: &str) -> Vec<Point> {
         let points: Vec<Point> = self
-            .parts
-            .iter()
-            .filter(|placed| placed.key == key)
-            .flat_map(|placed| {
-                placed
-                    .part
-                    .shape
-                    .iter()
-                    .flat_map(move |block| block_outline(placed, block))
-            })
+            .placed(key)
+            .into_iter()
+            .flat_map(Placed::blocks)
+            .flat_map(|block| block.outline())
             .collect();
         convex_hull(&points)
     }
 
-    /// The node of the part `key`, if it is one.
+    /// The node of the part `key`, if it is one: a lidar, or the
+    /// reference when the robot drives.
     fn node(&self, key: &str) -> Option<PartNode> {
-        if let Some(lidar) = self.lidars.iter().find(|lidar| lidar.key == key) {
-            return Some(PartNode {
-                name: key.to_owned(),
-                program: format!("part: {}", lidar.part.id),
-                publishers: vec![(lidar.topic("scan"), "LaserScan".to_owned())],
-                subscribers: Vec::new(),
-            });
-        }
-        let drive = self.drive.as_ref().filter(|drive| drive.key == key)?;
+        let placed = self.placed(key)?;
         let mut publishers = Vec::new();
-        if drive.encoder_step.is_some() {
-            publishers.push((drive.topic("odom"), "Odometry".to_owned()));
+        let mut subscribers = Vec::new();
+        let mut program = match placed.part.kind {
+            Kind::Shape => format!("shape: {}", placed.part.id),
+            _ => format!("part: {}", placed.part.id),
+        };
+        if let Some(lidar) = self.lidars.iter().find(|lidar| lidar.key == key) {
+            publishers.push((lidar.topic("scan"), "LaserScan".to_owned()));
+        }
+        if let Some(drive) = self.drive.as_ref().filter(|drive| drive.key == key) {
+            if drive.encoder_step.is_some() {
+                publishers.push((drive.topic("odom"), "Odometry".to_owned()));
+            }
+            subscribers.push((drive.topic("cmd_vel"), "Twist".to_owned()));
+            program = format!("drive: {} + {}", drive.motors.id, drive.wheels.id);
+        }
+        if publishers.is_empty() && subscribers.is_empty() {
+            return None;
         }
         Some(PartNode {
             name: key.to_owned(),
-            program: format!("drive: {} + {}", drive.motors.id, drive.wheels.id),
+            program,
             publishers,
-            subscribers: vec![(drive.topic("cmd_vel"), "Twist".to_owned())],
+            subscribers,
         })
     }
 
     /// The settings of the simulator for this robot.
     pub fn sim_config(&self, noise: bool) -> SimConfig {
+        let footprint = Footprint::Polygon {
+            corners: self.footprint.clone(),
+        };
         let robot = match &self.drive {
             Some(drive) => RobotConfig {
-                footprint: Footprint::Polygon {
-                    corners: self.footprint.clone(),
-                },
+                footprint,
                 wheel_separation: drive.track,
                 max_speed: drive.max_speed,
                 max_turn: drive.max_turn,
                 encoders: drive.encoder_step.map(|step| Encoders { step }),
             },
-            // Without motors, the robot does not move.
+            // Without a drive, the robot does not move.
             None => RobotConfig {
-                footprint: Footprint::Polygon {
-                    corners: self.footprint.clone(),
-                },
+                footprint,
                 wheel_separation: 1.0,
                 max_speed: 0.0,
                 max_turn: 0.0,
@@ -486,36 +572,11 @@ impl Assembly {
         }
     }
 
-    /// The blocks of every part, for the window, and spacers where a caster
-    /// does not reach the chassis.
+    /// The blocks of every part, for the window, and the spacers above
+    /// casters.
     pub fn look(&self) -> RobotLook {
-        let mut blocks = Vec::new();
-        for placed in &self.parts {
-            let name = format!("{} ({})", placed.key, placed.part.name);
-            for block in &placed.part.shape {
-                blocks.push(block3(placed, block, &name));
-            }
-            if placed.part.kind == Kind::Caster {
-                let top = placed
-                    .part
-                    .shape
-                    .iter()
-                    .map(|block| block_top(placed, block))
-                    .fold(0.0, f64::max);
-                let gap = self.chassis_bottom - top;
-                if gap > 0.002 {
-                    blocks.push(Block3 {
-                        name: format!("{}: spacers of {:.0} mm", placed.key, gap * 1000.0),
-                        form: Form3::Cylinder {
-                            radius: 0.003,
-                            height: gap,
-                        },
-                        frame: Frame3::standing([placed.pose.x, placed.pose.y, top], 0.0),
-                        color: SPACER,
-                    });
-                }
-            }
-        }
+        let mut blocks: Vec<Block3> = self.parts.iter().flat_map(Placed::blocks).collect();
+        blocks.extend(self.spacers.iter().cloned());
         RobotLook {
             footprint: self.footprint.clone(),
             blocks,
@@ -552,70 +613,83 @@ fn renamed(topics: &IndexMap<String, String>, name: &str) -> String {
     topics.get(&standard).cloned().unwrap_or(standard)
 }
 
-/// Checks the entry `key` alone; returns its part (`None` for a drive).
-fn check_entry<'a>(
+/// Checks the entry `key` alone; returns its part (a part of the library,
+/// or its basic shape).
+fn check_entry(
     key: &str,
     entry: &Entry,
-    library: &'a Library,
-) -> Result<Option<&'a Part>, PartError> {
-    let invalid = |message: String, fix: &str| {
+    library: &Library,
+    is_reference: bool,
+) -> Result<Part, PartError> {
+    let invalid = |message: String, fix: String| {
         PartError::new(
             "KD1204",
             format!("in robot.yaml, `parts: {key}`: {message}"),
         )
-        .with_fix(fix.to_owned())
+        .with_fix(fix)
     };
     if let Some(At::Point(numbers)) = &entry.at
         && !(2..=3).contains(&numbers.len())
     {
         return Err(invalid(
             format!("`at:` has {} numbers", numbers.len()),
-            "write `at: [x, y]` or `at: [x, y, z]`, in meters from the middle of the top of the chassis",
+            "write `at: [x, y]` or `at: [x, y, z]`, in meters from the middle of the top \
+             of the part it is on"
+                .to_owned(),
         ));
     }
-    match (&entry.part, &entry.drive) {
+    if is_reference {
+        for (field, given) in [
+            ("on", entry.on.is_some()),
+            ("at", entry.at.is_some()),
+            ("turn", entry.turn.is_some()),
+        ] {
+            if given {
+                return Err(invalid(
+                    format!("it is the reference (the first part), so it has no `{field}:`"),
+                    format!(
+                        "the reference does not move: the others are placed on it. Remove \
+                         `{field}:`, or put another part first"
+                    ),
+                ));
+            }
+        }
+    }
+    if entry.on.as_deref() == Some(key) {
+        return Err(PartError::new(
+            "KD1208",
+            format!("in robot.yaml, `parts: {key}`: it is on itself (`on: {key}`)"),
+        )
+        .with_fix("name the part it is fixed on, or remove `on:` to put it on the reference"));
+    }
+    match (&entry.part, &entry.shape) {
         (Some(_), Some(_)) => Err(invalid(
-            "it has both `part:` and `drive:`".to_owned(),
-            "keep one: `part:` is a part of the library, `drive:` puts motors and wheels on the chassis",
+            "it has both `part:` and `shape:`".to_owned(),
+            "keep one: `part:` is a part of the library, `shape:` a basic shape".to_owned(),
         )),
         (None, None) => Err(invalid(
-            "it says neither which part it is (`part:`) nor which drive (`drive:`)".to_owned(),
-            "add `part:` and the id of a part (`kd parts` lists them)",
+            "it says neither which part it is (`part:`) nor which basic shape (`shape:`)"
+                .to_owned(),
+            "add `part:` and the id of a part (`kd parts` lists them), or `shape: box` \
+             and its `size:`"
+                .to_owned(),
         )),
         (Some(id), None) => {
-            let part = library.find(id).map_err(|err| in_entry(key, err))?;
-            for field in [&entry.motors, &entry.wheels, &entry.driver] {
-                if field.is_some() {
-                    return Err(invalid(
-                        "`motors:`, `wheels:` and `driver:` are for a drive".to_owned(),
-                        "remove them, or make this entry a drive: `drive: differential`",
-                    ));
-                }
+            if let Some(field) = entry.shape_fields().first() {
+                return Err(invalid(
+                    format!("`{field}:` is for a basic shape (`shape:`)"),
+                    "remove it: a part of the library has its own shape".to_owned(),
+                ));
             }
-            Ok(Some(part))
+            library.find(id).cloned().map_err(|err| in_entry(key, err))
         }
-        (None, Some(drive)) => {
-            if drive != DIFFERENTIAL {
-                return Err(invalid(
-                    format!("there is no `{drive}` drive"),
-                    "write `drive: differential` (two sides of wheels, each with its motors)",
-                ));
-            }
-            if entry.motors.is_none() || entry.wheels.is_none() {
-                return Err(invalid(
-                    "a drive needs `motors:` and `wheels:`".to_owned(),
-                    "for example `motors: jga25-370-encoder, wheels: wheel-65mm` \
-                     (`kd parts --search motor`)",
-                ));
-            }
-            if entry.at.is_some() {
-                return Err(invalid(
-                    "a drive has no `at:`".to_owned(),
-                    "its motors go on the motor mounts of the chassis: remove `at:`",
-                ));
-            }
-            Ok(None)
-        }
+        (None, Some(name)) => shape_part(
+            name,
+            &entry.sizes(),
+            entry.material.unwrap_or_default(),
+            entry.color,
+        )
+        .map_err(|(message, fix)| invalid(message, fix)),
     }
 }
 
@@ -629,34 +703,24 @@ fn in_entry(key: &str, err: PartError) -> PartError {
 
 /// The part of the entry `name`, named by the field `field` of the entry
 /// `key`.
-fn reference<'a>(
+fn reference_to<'a>(
     key: &str,
     field: &str,
     name: &str,
     keys: &[&str],
-    parts: &IndexMap<&str, Option<&'a Part>>,
+    parts: &'a IndexMap<&str, Part>,
 ) -> Result<&'a Part, PartError> {
-    match parts.get(name) {
-        Some(Some(part)) => Ok(part),
-        Some(None) => Err(PartError::new(
-            "KD1205",
-            format!("in robot.yaml, `parts: {key}`: `{field}: {name}` names the drive"),
+    parts.get(name).ok_or_else(|| {
+        let fix = match did_you_mean(name, keys.iter().copied()) {
+            Some(close) => format!("did you mean `{close}`?"),
+            None => format!("`{field}:` names a part of `parts:`: {}", keys.join(", ")),
+        };
+        PartError::new(
+            "KD1207",
+            format!("in robot.yaml, `parts: {key}`: there is no part `{name}` (`{field}: {name}`)"),
         )
-        .with_fix(format!("`{field}:` names a part of `parts:`"))),
-        None => {
-            let fix = match did_you_mean(name, keys.iter().copied()) {
-                Some(close) => format!("did you mean `{close}`?"),
-                None => format!("`{field}:` names a part of `parts:`: {}", keys.join(", ")),
-            };
-            Err(PartError::new(
-                "KD1207",
-                format!(
-                    "in robot.yaml, `parts: {key}`: there is no part `{name}` (`{field}: {name}`)"
-                ),
-            )
-            .with_fix(fix))
-        }
-    }
+        .with_fix(fix)
+    })
 }
 
 fn wrong_kind(key: &str, field: &str, name: &str, part: &Part, expected: &str) -> PartError {
@@ -668,166 +732,370 @@ fn wrong_kind(key: &str, field: &str, name: &str, part: &Part, expected: &str) -
             part.id
         ),
     )
-    .with_fix(format!(
-        "`kd parts --search {}` lists them",
-        field.trim_end_matches('s')
-    ))
+    .with_fix(format!("`{field}:` names {expected} of `parts:`"))
 }
 
-/// The drive `key`: its speed, its motors and wheels where they are, and
-/// the point it turns around on the floor (in the chassis's frame).
-#[allow(clippy::too_many_arguments)]
-fn build_drive(
-    key: &str,
-    entry: &Entry,
-    chassis: &Part,
-    entries: &IndexMap<String, Entry>,
-    keys: &[&str],
-    parts: &IndexMap<&str, Option<&Part>>,
-    library: &Library,
-) -> Result<(Drive, Vec<Placed>, [f64; 3]), PartError> {
-    let find = |field: &str, id: &Option<String>, kind: Kind, expected: &str| {
-        let id = id.as_deref().unwrap_or_default();
-        let part = library.find(id).map_err(|err| in_entry(key, err))?;
-        if part.kind == kind {
-            Ok(part)
-        } else {
-            Err(wrong_kind(key, field, id, part, expected))
-        }
+/// Where the part `key` is in the reference's frame: on the part it is
+/// on, itself placed first. `path` holds the parts being placed, to find
+/// a loop.
+fn frame_of<'a>(
+    key: &'a str,
+    reference: &'a str,
+    entries: &'a IndexMap<String, Entry>,
+    parts: &IndexMap<&str, Part>,
+    frames: &mut IndexMap<&'a str, Frame3>,
+    path: &mut Vec<&'a str>,
+) -> Result<Frame3, PartError> {
+    if let Some(frame) = frames.get(key) {
+        return Ok(*frame);
+    }
+    if key == reference {
+        frames.insert(key, Frame3::default());
+        return Ok(Frame3::default());
+    }
+    if let Some(start) = path.iter().position(|placing| *placing == key) {
+        let mut round: Vec<String> = path[start..].iter().map(|key| format!("`{key}`")).collect();
+        round.push(format!("`{key}`"));
+        return Err(PartError::new(
+            "KD1208",
+            format!(
+                "in robot.yaml, `parts:`: the parts are on each other in a loop: {}",
+                round.join(" on ")
+            ),
+        )
+        .with_fix(format!(
+            "every part is on another down to the reference `{reference}`: change an `on:` \
+             of the loop"
+        )));
+    }
+    path.push(key);
+    let entry = &entries[key];
+    let on = match &entry.on {
+        Some(on) => entries
+            .get_key_value(on.as_str())
+            .map_or(reference, |(key, _)| key.as_str()),
+        None => reference,
     };
-    let motors = find("motors", &entry.motors, Kind::Motor, "a motor")?;
-    let wheels = find("wheels", &entry.wheels, Kind::Wheel, "a wheel")?;
+    let holder = frame_of(on, reference, entries, parts, frames, path)?;
+    path.pop();
+    let local = attach(key, entry, on, &parts[on])?;
+    let frame = holder.then(&local);
+    frames.insert(key, frame);
+    Ok(frame)
+}
+
+/// Where the part `key` is on the part `on` (`holder`), in its frame.
+fn attach(key: &str, entry: &Entry, on: &str, holder: &Part) -> Result<Frame3, PartError> {
+    let turn = entry.turn.map_or([0.0; 3], Turn::angles);
+    let anchor = holder.anchor();
+    match &entry.at {
+        None => Ok(Frame3::turned(anchor, turn)),
+        Some(At::Point(numbers)) => {
+            let get = |i: usize| numbers.get(i).copied().unwrap_or_default();
+            let at = [anchor[0] + get(0), anchor[1] + get(1), anchor[2] + get(2)];
+            Ok(Frame3::turned(at, turn))
+        }
+        Some(At::Mount(name)) => match holder.mounts.get(name) {
+            Some(mount) => {
+                Ok(Frame3::turned(mount.at(), mount.turn()).then(&Frame3::turned([0.0; 3], turn)))
+            }
+            None => {
+                let names: Vec<&str> = holder.mounts.keys().map(String::as_str).collect();
+                let fix = if names.is_empty() {
+                    "it has no mounts: write `at: [x, y, z]`, in meters from the middle of \
+                     its top"
+                        .to_owned()
+                } else {
+                    format!(
+                        "its mounts are {}; or write `at: [x, y, z]`",
+                        names.join(", ")
+                    )
+                };
+                Err(PartError::new(
+                    "KD1207",
+                    format!(
+                        "in robot.yaml, `parts: {key}`: `{on}` ({}) has no mount `{name}`",
+                        holder.name
+                    ),
+                )
+                .with_fix(fix))
+            }
+        },
+    }
+}
+
+/// The wheels that drive, found before the robot's frame is known.
+struct Found {
+    /// The indexes in `placed` of the driven wheels, and of their motors.
+    wheels: Vec<(usize, usize)>,
+    /// The middle of the driven wheels on the floor: the point the robot
+    /// turns around (in the reference's frame).
+    center: [f64; 3],
+    track: f64,
+}
+
+/// The wheels that drive the robot: wheels on motors, touching the floor
+/// (`lowest`), their axles across the robot, on both sides. What keeps
+/// wheels from driving goes to `notes`.
+fn find_drive(placed: &[Placed], lowest: f64, notes: &mut Vec<String>) -> Option<Found> {
+    let index_of = |key: &str| placed.iter().position(|placed| placed.key == key);
+    let mut wheels = Vec::new();
+    for (index, wheel) in placed.iter().enumerate() {
+        if wheel.part.kind != Kind::Wheel {
+            continue;
+        }
+        let Some(motor) = wheel.on.as_deref().and_then(index_of) else {
+            continue;
+        };
+        if placed[motor].part.kind != Kind::Motor {
+            continue;
+        }
+        // A motor's shaft points along its y.
+        let axle = placed[motor].frame.y;
+        let above = wheel.bottom() - lowest;
+        if axle[1].abs() < 0.98 {
+            notes.push(format!(
+                "{}: its axle does not point across the robot, so it does not drive: \
+                 turn `{}` so that its shaft points to the left or to the right",
+                wheel.key, placed[motor].key
+            ));
+        } else if above > TOUCHES {
+            notes.push(format!(
+                "{}: it is {:.0} mm above the floor (the lowest point of the robot), so it \
+                 does not drive",
+                wheel.key,
+                above * 1000.0
+            ));
+        } else {
+            wheels.push((index, motor));
+        }
+    }
+    if wheels.is_empty() {
+        return None;
+    }
+    let y = |&(wheel, _): &(usize, usize)| placed[wheel].frame.origin[1];
+    let middle = wheels.iter().map(y).sum::<f64>() / wheels.len() as f64;
+    let (left, right): (Vec<_>, Vec<_>) = wheels.iter().partition(|wheel| y(wheel) > middle);
+    if left.is_empty() || right.is_empty() {
+        let keys: Vec<String> = wheels
+            .iter()
+            .map(|&(wheel, _)| format!("`{}`", placed[wheel].key))
+            .collect();
+        notes.push(format!(
+            "the wheels on motors ({}) are on one side only: the robot drives with wheels on \
+             motors on both sides",
+            keys.join(", ")
+        ));
+        return None;
+    }
+    let mean = |side: &[&(usize, usize)], axis: usize| {
+        side.iter()
+            .map(|&&(wheel, _)| placed[wheel].frame.origin[axis])
+            .sum::<f64>()
+            / side.len() as f64
+    };
+    let x = wheels
+        .iter()
+        .map(|&(wheel, _)| placed[wheel].frame.origin[0])
+        .sum::<f64>()
+        / wheels.len() as f64;
+    let (left_y, right_y) = (mean(&left, 1), mean(&right, 1));
+    let floor = wheels
+        .iter()
+        .map(|&(wheel, _)| placed[wheel].bottom())
+        .fold(f64::INFINITY, f64::min);
+    Some(Found {
+        wheels,
+        center: [x, (left_y + right_y) / 2.0, floor],
+        track: left_y - right_y,
+    })
+}
+
+/// The drive of the robot from its driven wheels: how fast it goes.
+fn build_drive(
+    reference: &str,
+    found: Found,
+    placed: &[Placed],
+    entries: &IndexMap<String, Entry>,
+    parts: &IndexMap<&str, Part>,
+    notes: &mut Vec<String>,
+) -> Option<Drive> {
     let value =
         |part: &Part, name: &str| part.spec(name).and_then(Spec::typical).unwrap_or_default();
-    let diameter = value(wheels, "diameter");
-
-    let mounts: Vec<(&String, [f64; 3])> = chassis
-        .mounts
+    // Each wheel turns at the speed of its motor; the robot goes as fast
+    // as the slowest.
+    let mut slowest: Option<Slowest> = None;
+    for &(wheel, motor) in &found.wheels {
+        let (voltage, voltage_why) = motor_voltage(&placed[motor], entries, parts);
+        let motors = &placed[motor].part;
+        let rated = value(motors, "rated_voltage");
+        let rpm = if rated > 0.0 {
+            value(motors, "no_load_speed") * voltage / rated
+        } else {
+            0.0
+        };
+        let speed = rpm * PI * value(&placed[wheel].part, "diameter") / 60.0;
+        if slowest.as_ref().is_none_or(|slowest| speed < slowest.speed) {
+            slowest = Some(Slowest {
+                speed,
+                wheel,
+                motor,
+                voltage,
+                voltage_why,
+                rpm,
+            });
+        }
+    }
+    let slowest = slowest?;
+    let (wheel, motor) = (&placed[slowest.wheel], &placed[slowest.motor]);
+    let same = found.wheels.iter().all(|&(other_wheel, other_motor)| {
+        placed[other_wheel].part.id == wheel.part.id && placed[other_motor].part.id == motor.part.id
+    });
+    if !same {
+        notes.push(format!(
+            "the driving wheels and motors are not all the same: the robot goes as fast as \
+             its slowest wheel, `{}`",
+            wheel.key
+        ));
+    }
+    let diameter = value(&wheel.part, "diameter");
+    // Odometry needs the encoders of every driving motor.
+    let counts: Vec<Option<f64>> = found
+        .wheels
         .iter()
-        .filter(|(name, _)| name.starts_with("motor_"))
-        .map(|(name, at)| (name, *at))
+        .map(|&(_, motor)| {
+            placed[motor]
+                .part
+                .spec("encoder_counts")
+                .and_then(Spec::typical)
+                .filter(|counts| *counts > 0.0)
+        })
         .collect();
-    let side = |left: bool| {
-        let ys: Vec<f64> = mounts
-            .iter()
-            .map(|(_, at)| at[1])
-            .filter(|y| (*y > 0.0) == left)
-            .collect();
-        ys.iter().sum::<f64>() / ys.len().max(1) as f64
-    };
-    let track = side(true) - side(false);
-    let count = mounts.len().max(1) as f64;
-    let mean = |i: usize| mounts.iter().map(|(_, at)| at[i]).sum::<f64>() / count;
-    let center = [mean(0), mean(1), mean(2) - diameter / 2.0];
-
-    // The voltage the motors get.
-    let rated = value(motors, "rated_voltage");
-    let (voltage, why) = match &entry.driver {
-        None => (
-            rated,
-            format!("no motor driver (`driver:`): the motors get their rated {rated} V"),
-        ),
-        Some(name) => {
-            let driver = reference(key, "driver", name, keys, parts)?;
-            if driver.kind != Kind::Driver {
-                return Err(wrong_kind(key, "driver", name, driver, "a motor driver"));
+    let encoder_step = match counts.iter().copied().collect::<Option<Vec<f64>>>() {
+        Some(_) => value(&motor.part, "encoder_counts"),
+        None => {
+            if counts.iter().any(Option::is_some) {
+                notes.push(
+                    "only some of the driving motors have encoders: the robot has no odometry"
+                        .to_owned(),
+                );
             }
-            let current = value(motors, "no_load_current");
-            let drop = match (driver.spec("voltage_drop"), driver.spec("on_resistance")) {
-                (Some(drop), _) => drop.typical().unwrap_or_default(),
-                // Two switches of the H-bridge carry the current.
-                (None, Some(resistance)) => {
-                    2.0 * resistance.typical().unwrap_or_default() * current
-                }
-                (None, None) => 0.0,
-            };
-            match source_voltage(&entries[name.as_str()], entries, parts) {
-                Some((volts, source)) => {
-                    let voltage = (volts - drop).max(0.0);
-                    (
-                        voltage,
-                        format!(
-                            "{volts} V from {source} less {drop:.1} V lost in the {} = {voltage:.1} V \
-                             on {rated} V motors",
-                            driver.name
-                        ),
-                    )
-                }
-                None => (
-                    rated,
-                    format!(
-                        "no battery powers the driver `{name}` (`power:`): \
-                         the motors get their rated {rated} V"
-                    ),
-                ),
-            }
+            0.0
         }
     };
-    let rpm = if rated > 0.0 {
-        value(motors, "no_load_speed") * voltage / rated
-    } else {
-        0.0
-    };
-    let max_speed = rpm * PI * diameter / 60.0;
-    let max_turn = if track > 0.0 {
-        2.0 * max_speed / track
-    } else {
-        0.0
-    };
-    let encoder_step = motors
-        .spec("encoder_counts")
-        .and_then(Spec::typical)
-        .filter(|counts| *counts > 0.0)
-        .map(|counts| PI * diameter / counts);
-
-    let mut placed = Vec::new();
-    for (mount, at) in &mounts {
-        // A motor's shaft points to its left: turned around on the right.
-        let yaw = if at[1] < 0.0 { PI } else { 0.0 };
-        let pose = Pose3 {
-            x: at[0],
-            y: at[1],
-            z: at[2],
-            yaw,
-        };
-        let wheel = mount.replacen("motor_", "wheel_", 1);
-        placed.push(Placed {
-            key: format!("{key}.{mount}"),
-            part: motors.clone(),
-            pose,
-        });
-        placed.push(Placed {
-            key: format!("{key}.{wheel}"),
-            part: wheels.clone(),
-            pose,
-        });
-    }
-    let drive = Drive {
-        key: key.to_owned(),
-        motors: motors.clone(),
-        wheels: wheels.clone(),
-        track,
+    let max_speed = slowest.speed;
+    Some(Drive {
+        key: reference.to_owned(),
+        driven: found
+            .wheels
+            .iter()
+            .map(|&(wheel, _)| placed[wheel].key.clone())
+            .collect(),
+        motors: motor.part.clone(),
+        wheels: wheel.part.clone(),
+        track: found.track,
         wheel_diameter: diameter,
-        voltage,
-        voltage_why: why,
-        rpm,
+        voltage: slowest.voltage,
+        voltage_why: slowest.voltage_why,
+        rpm: slowest.rpm,
         max_speed,
-        max_turn,
-        encoder_step,
-        topics: topics(key, &entry.topics, &["cmd_vel", "odom"])?,
+        max_turn: if found.track > 0.0 {
+            2.0 * max_speed / found.track
+        } else {
+            0.0
+        },
+        encoder_step: (encoder_step > 0.0).then(|| PI * diameter / encoder_step),
+        topics: IndexMap::new(),
+    })
+}
+
+/// The slowest driving wheel, and why.
+struct Slowest {
+    speed: f64,
+    wheel: usize,
+    motor: usize,
+    voltage: f64,
+    voltage_why: String,
+    rpm: f64,
+}
+
+/// The voltage the motor `motor` gets, and how it was found, in words.
+fn motor_voltage(
+    motor: &Placed,
+    entries: &IndexMap<String, Entry>,
+    parts: &IndexMap<&str, Part>,
+) -> (f64, String) {
+    let rated = motor
+        .part
+        .spec("rated_voltage")
+        .and_then(Spec::typical)
+        .unwrap_or_default();
+    let entry = &entries[motor.key.as_str()];
+    // `build` checked that `power:` names a part of `parts:`.
+    let Some((name, source)) = entry
+        .power
+        .as_deref()
+        .and_then(|name| Some((name, parts.get(name)?)))
+    else {
+        return (
+            rated,
+            format!(
+                "nothing powers `{}` (`power:`): the motors get their rated {rated} V",
+                motor.key
+            ),
+        );
     };
-    Ok((drive, placed, center))
+    if source.kind != Kind::Driver {
+        return match source_voltage(entry, entries, parts) {
+            Some((volts, source)) => (
+                volts,
+                format!("{volts} V from {source}, without a driver, on {rated} V motors"),
+            ),
+            None => (rated, format!("the motors get their rated {rated} V")),
+        };
+    }
+    let current = motor
+        .part
+        .spec("no_load_current")
+        .and_then(Spec::typical)
+        .unwrap_or_default();
+    let drop = match (source.spec("voltage_drop"), source.spec("on_resistance")) {
+        (Some(drop), _) => drop.typical().unwrap_or_default(),
+        // Two switches of the H-bridge carry the current.
+        (None, Some(resistance)) => 2.0 * resistance.typical().unwrap_or_default() * current,
+        (None, None) => 0.0,
+    };
+    match source_voltage(&entries[name], entries, parts) {
+        Some((volts, battery)) => {
+            let voltage = (volts - drop).max(0.0);
+            (
+                voltage,
+                format!(
+                    "{volts} V from {battery} less {drop:.1} V lost in the {} = {voltage:.1} V \
+                     on {rated} V motors",
+                    source.name
+                ),
+            )
+        }
+        None => (
+            rated,
+            format!(
+                "no battery powers the driver `{name}` (`power:`): the motors get their \
+                 rated {rated} V"
+            ),
+        ),
+    }
 }
 
 /// The voltage the part of `entry` gets from its `power:`, and the name of
-/// that source, if it is known.
+/// that source, if it is a battery or a regulator.
 fn source_voltage(
     entry: &Entry,
     entries: &IndexMap<String, Entry>,
-    parts: &IndexMap<&str, Option<&Part>>,
+    parts: &IndexMap<&str, Part>,
 ) -> Option<(f64, String)> {
     let name = entry.power.as_deref()?;
-    let source = (*parts.get(name)?)?;
+    let source = parts.get(name)?;
     let volts = match source.kind {
         Kind::Battery => source.spec("voltage")?.typical()?,
         // An adjustable regulator gives what it is set to.
@@ -837,62 +1105,6 @@ fn source_voltage(
         _ => return None,
     };
     Some((volts, format!("the {} `{name}`", source.kind.label())))
-}
-
-/// Where the part of `entry` is, in the chassis's frame.
-fn place(key: &str, entry: &Entry, chassis: &Part, top: [f64; 3]) -> Result<Pose3, PartError> {
-    let yaw = entry.yaw.to_radians();
-    let [x, y, z] = match &entry.at {
-        None => top,
-        Some(At::Point(numbers)) => {
-            let get = |i: usize| numbers.get(i).copied().unwrap_or_default();
-            [top[0] + get(0), top[1] + get(1), top[2] + get(2)]
-        }
-        Some(At::Mount(mount)) => match chassis.mounts.get(mount) {
-            Some(at) => *at,
-            None => {
-                let names: Vec<&str> = chassis.mounts.keys().map(String::as_str).collect();
-                return Err(PartError::new(
-                    "KD1207",
-                    format!("in robot.yaml, `parts: {key}`: the chassis has no mount `{mount}`"),
-                )
-                .with_fix(format!(
-                    "its mounts are {}; or write `at: [x, y, z]`",
-                    names.join(", ")
-                )));
-            }
-        },
-    };
-    Ok(Pose3 { x, y, z, yaw })
-}
-
-/// The topics renamed by the entry `key`, each name checked and written
-/// with its `/`; `names` are the topics the part has.
-fn topics(
-    key: &str,
-    renames: &IndexMap<String, String>,
-    names: &[&str],
-) -> Result<IndexMap<String, String>, PartError> {
-    let mut topics = IndexMap::new();
-    for (from, to) in renames {
-        let invalid = |message: String| {
-            PartError::new(
-                "KD1204",
-                format!("in robot.yaml, `parts: {key}`: {message}"),
-            )
-            .with_fix(format!(
-                "under `topics:`, write `name_of_the_part: name_to_use`; its topics are `{}`",
-                names.join("`, `")
-            ))
-        };
-        let from = normalize_topic(from).map_err(|err| invalid(err.to_string()))?;
-        if !names.iter().any(|name| from == format!("/{name}")) {
-            return Err(invalid(format!("it has no topic `{}`", &from[1..])));
-        }
-        let to = normalize_topic(to).map_err(|err| invalid(err.to_string()))?;
-        topics.insert(from, to);
-    }
-    Ok(topics)
 }
 
 /// The settings of the simulated lidar, from the part's values.
@@ -920,44 +1132,42 @@ fn lidar_config(part: &Part) -> LidarConfig {
     }
 }
 
-impl Pose3 {
-    /// The direction `[x, y, z]` of the part, in the robot's frame.
-    fn turn(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
-        let (sin, cos) = self.yaw.sin_cos();
-        [x * cos - y * sin, x * sin + y * cos, z]
+/// The topics renamed by the entry `key`, each name checked and written
+/// with its `/`; `names` are the topics the part has.
+fn topics(
+    key: &str,
+    renames: &IndexMap<String, String>,
+    names: &[&str],
+) -> Result<IndexMap<String, String>, PartError> {
+    let mut topics = IndexMap::new();
+    for (from, to) in renames {
+        let invalid = |message: String| {
+            PartError::new(
+                "KD1204",
+                format!("in robot.yaml, `parts: {key}`: {message}"),
+            )
+            .with_fix(if names.is_empty() {
+                "it has no topics: only lidars (`scan`) and the reference, the first part \
+                 (`cmd_vel`, `odom`, once it drives), have topics; remove `topics:`"
+                    .to_owned()
+            } else {
+                format!(
+                    "under `topics:`, write `name_of_the_part: name_to_use`; its topics are `{}`",
+                    names.join("`, `")
+                )
+            })
+        };
+        let from = normalize_topic(from).map_err(|err| invalid(err.to_string()))?;
+        if names.is_empty() {
+            return Err(invalid("it has no topics".to_owned()));
+        }
+        if !names.iter().any(|name| from == format!("/{name}")) {
+            return Err(invalid(format!("it has no topic `{}`", &from[1..])));
+        }
+        let to = normalize_topic(to).map_err(|err| invalid(err.to_string()))?;
+        topics.insert(from, to);
     }
-}
-
-/// A block of a part, where it is in the robot's frame.
-fn block3(placed: &Placed, block: &Block, name: &str) -> Block3 {
-    let (form, frame) = block.solid();
-    let pose = &placed.pose;
-    Block3 {
-        name: name.to_owned(),
-        form,
-        frame: Frame3 {
-            origin: pose.apply(frame.origin),
-            x: pose.turn(frame.x),
-            y: pose.turn(frame.y),
-            z: pose.turn(frame.z),
-        },
-        color: block.color().rgb(),
-    }
-}
-
-/// The lowest point of a block (z in the frame of `placed`).
-fn block_bottom(placed: &Placed, block: &Block) -> f64 {
-    block3(placed, block, "").bottom()
-}
-
-/// The highest point of a block.
-fn block_top(placed: &Placed, block: &Block) -> f64 {
-    block3(placed, block, "").top()
-}
-
-/// The outline of a block seen from above.
-fn block_outline(placed: &Placed, block: &Block) -> Vec<Point> {
-    block3(placed, block, "").outline()
+    Ok(topics)
 }
 
 #[cfg(test)]
@@ -966,13 +1176,25 @@ mod tests {
 
     /// The robot of the module's example, with a Raspberry Pi.
     const ROBOT: &str = "
-chassis: { part: chassis-2wd-acrylic }
-base:    { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm, driver: driver }
+base:        { part: chassis-2wd-acrylic }
+motor_left:  { part: jga25-370-encoder, at: motor_left, power: driver }
+motor_right: { part: jga25-370-encoder, at: motor_right, power: driver }
+wheel_left:  { part: wheel-65mm, on: motor_left }
+wheel_right: { part: wheel-65mm, on: motor_right }
 driver:  { part: l298n, at: [-0.06, 0, 0], power: battery }
 battery: { part: holder-2x18650, at: [-0.02, 0.04, 0] }
 caster:  { part: ball-caster, at: caster }
 pi:      { part: raspberry-pi-4b, at: [0, -0.03, 0.03] }
 lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
+";
+
+    /// A plate with two motors on its top, their wheels beside it.
+    const PLATE: &str = "
+plate:       { shape: box, size: [0.2, 0.15, 0.003], material: acrylic }
+motor_left:  { part: tt-motor-1-48, at: [0.05, 0.07, 0] }
+motor_right: { part: tt-motor-1-48, at: [0.05, -0.07, 0], turn: 180 }
+wheel_left:  { part: wheel-65mm, on: motor_left }
+wheel_right: { part: wheel-65mm, on: motor_right }
 ";
 
     fn entries(yaml: &str) -> IndexMap<String, Entry> {
@@ -985,6 +1207,14 @@ lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    fn close3(a: [f64; 3], b: [f64; 3]) -> bool {
+        (0..3).all(|i| close(a[i], b[i]))
+    }
+
+    fn origin(robot: &Assembly, key: &str) -> [f64; 3] {
+        robot.placed(key).unwrap().frame.origin
     }
 
     #[test]
@@ -1006,40 +1236,43 @@ lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
         );
         // 2464 counts per turn of a 65 mm wheel.
         assert!(close(drive.encoder_step.unwrap(), PI * 0.065 / 2464.0));
+        // The wheels on the motors drive; the reference is the node that
+        // drives.
+        assert_eq!(drive.driven, ["wheel_left", "wheel_right"]);
+        assert_eq!(drive.key, "base");
+        assert_eq!(robot.notes, Vec::<String>::new());
     }
 
     #[test]
     fn the_robot_turns_around_the_middle_of_its_wheels_on_the_floor() {
         let robot = build(ROBOT).unwrap();
-        let pose = |key: &str| {
-            robot
-                .parts
-                .iter()
-                .find(|placed| placed.key == key)
-                .unwrap()
-                .pose
-        };
         // The motor mounts are 0.045 m in front of the chassis's middle,
         // 0.0115 m under it; the wheels' radius is 0.0325 m.
-        let left = pose("base.wheel_left");
-        assert!(close(left.x, 0.0) && close(left.y, 0.09) && close(left.z, 0.0325));
-        assert!(close(pose("base.motor_right").yaw, PI), "turned around");
-        let chassis = pose("chassis");
-        assert!(close(chassis.x, -0.045) && close(chassis.z, 0.044));
+        assert!(close3(origin(&robot, "wheel_left"), [0.0, 0.09, 0.0325]));
+        assert!(close3(origin(&robot, "wheel_right"), [0.0, -0.09, 0.0325]));
+        // The mount `motor_right` turns its motor around: its shaft out.
+        let right = robot.placed("motor_right").unwrap().frame;
+        assert!(close3(right.x, [-1.0, 0.0, 0.0]) && close3(right.y, [0.0, -1.0, 0.0]));
+        assert_eq!(
+            robot.placed("wheel_right").unwrap().on.as_deref(),
+            Some("motor_right")
+        );
+        assert_eq!(robot.placed("lidar").unwrap().on.as_deref(), Some("base"));
+        assert!(close3(origin(&robot, "base"), [-0.045, 0.0, 0.044]));
         // The lidar: 0.04 m in front of the middle of the chassis's top.
         let lidar = &robot.lidars[0];
         assert!(close(lidar.at.x, -0.005) && close(lidar.at.y, 0.0));
-        assert!(close(pose("lidar").z, 0.044 + 0.003 + 0.05));
+        assert!(close(origin(&robot, "lidar")[2], 0.044 + 0.003 + 0.05));
         // It scans in its turning head, 0.0425 m above its base.
         assert!(close(lidar.height, 0.044 + 0.003 + 0.05 + 0.0425));
-        assert_eq!(pose("caster").z, 0.0, "on the floor");
-        // Parts are placed from the middle of the chassis's top.
-        let top = robot.top();
-        assert!(close(top[0], -0.045) && close(top[1], 0.0) && close(top[2], 0.047));
-        assert_eq!(robot.chassis().unwrap().key, "chassis");
-        assert_eq!(robot.entries.len(), 7);
+        assert!(close(origin(&robot, "caster")[2], 0.0), "on the floor");
+        // Parts are placed from the middle of the reference's top.
+        assert!(close3(robot.top(), [-0.045, 0.0, 0.047]));
+        assert_eq!(robot.reference().key, "base");
+        assert_eq!(robot.reference().on, None);
+        assert_eq!(robot.entries.len(), 10);
         // The chassis's plate, 0.21 × 0.15 m, seen from above.
-        let plate = robot.outline("chassis");
+        let plate = robot.outline("base");
         assert_eq!(plate.len(), 4);
         let xs = plate.iter().map(|point| point.x);
         let (min, max) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
@@ -1122,30 +1355,94 @@ lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
         let topics = robot.topics();
         assert_eq!(topics.scans[0].topic, "/front/scan");
         assert_eq!(topics.odom.as_deref(), Some("/odom"));
+
+        let mut yaml = ROBOT.replace(
+            "base:        { part: chassis-2wd-acrylic }",
+            "base: { part: chassis-2wd-acrylic, topics: { cmd_vel: drive/cmd } }",
+        );
+        let robot = build(&yaml).unwrap();
+        assert_eq!(robot.nodes[0].subscribers[0].0, "/drive/cmd");
+        // Without its wheels, the reference does not drive: its renamed
+        // topics wait for them.
+        yaml = yaml.replace("wheel_right: { part: wheel-65mm, on: motor_right }\n", "");
+        let robot = build(&yaml).unwrap();
+        assert_eq!(robot.drive, None);
+        assert_eq!(robot.nodes[0].name, "lidar");
     }
 
     #[test]
     fn motors_without_encoders_give_no_odometry() {
-        let robot = build(
-            "chassis: { part: chassis-2wd-acrylic }\n\
-             base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm }\n",
-        )
-        .unwrap();
+        let robot = build(PLATE).unwrap();
         let drive = robot.drive.as_ref().unwrap();
         assert_eq!(drive.encoder_step, None);
-        assert!(
-            drive.voltage_why.starts_with("no motor driver"),
-            "{}",
-            drive.voltage_why
+        assert_eq!(
+            drive.voltage_why,
+            "nothing powers `motor_left` (`power:`): the motors get their rated 6 V"
         );
         assert!(close(drive.voltage, 6.0));
+        assert_eq!(robot.nodes[0].name, "plate");
+        assert_eq!(robot.nodes[0].program, "drive: tt-motor-1-48 + wheel-65mm");
         assert_eq!(robot.nodes[0].publishers, []);
         assert_eq!(robot.topics().odom, None);
         assert_eq!(robot.sim_config(true).robot.encoders, None);
+        // A basic shape is a part like the others, its mass from its
+        // material.
+        let plate = &robot.reference().part;
+        assert_eq!(plate.name, "box 200 × 150 × 3 mm, acrylic");
+        assert_eq!(plate.kind, Kind::Shape);
+        // The motors on the plate's top, 0.07 m from its middle: the
+        // wheels 0.14 m apart, the plate 0.0325 m above the floor.
+        assert!(close(drive.track, 0.14));
+        assert!(close3(
+            origin(&robot, "plate"),
+            [-0.05, 0.0, 0.0325 - 0.003]
+        ));
     }
 
     #[test]
-    fn a_caster_that_does_not_reach_the_chassis_gets_spacers() {
+    fn wheels_drive_only_on_both_sides_touching_the_floor_across_the_robot() {
+        // One wheel on a motor: the robot does not move, and says why.
+        let one = PLATE.replace("wheel_right: { part: wheel-65mm, on: motor_right }\n", "");
+        let robot = build(&one).unwrap();
+        assert_eq!(robot.drive, None);
+        assert_eq!(robot.nodes, []);
+        assert!(close(robot.sim_config(false).robot.max_speed, 0.0));
+        assert_eq!(robot.notes.len(), 1);
+        assert!(
+            robot.notes[0].contains("(`wheel_left`) are on one side only"),
+            "{:?}",
+            robot.notes
+        );
+        // Without a drive, the robot stands on its lowest point: here, its
+        // wheel.
+        assert!(close(robot.placed("wheel_left").unwrap().bottom(), 0.0));
+
+        // Motors raised on the plate: their wheels do not reach the floor.
+        let raised = PLATE.replace("0.07, 0]", "0.07, 0.0395]");
+        let robot = build(&raised).unwrap();
+        assert_eq!(robot.drive, None);
+        assert_eq!(
+            robot.notes[0],
+            "wheel_left: it is 10 mm above the floor (the lowest point of the robot), so it \
+             does not drive"
+        );
+
+        // A motor stood up: its wheel lies flat.
+        let upright = PLATE.replace(
+            "at: [0.05, 0.07, 0] }",
+            "at: [0.05, 0.07, 0], turn: [90, 0, 0] }",
+        );
+        let robot = build(&upright).unwrap();
+        assert_eq!(robot.drive, None);
+        assert!(
+            robot.notes[0].starts_with("wheel_left: its axle does not point across the robot"),
+            "{:?}",
+            robot.notes
+        );
+    }
+
+    #[test]
+    fn a_caster_reaches_the_floor() {
         let robot = build(ROBOT).unwrap();
         let look = robot.look();
         let spacer = look
@@ -1161,6 +1458,55 @@ lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
                 .iter()
                 .any(|block| block.name == "lidar (Slamtec RPLIDAR A1)")
         );
+
+        // A caster lower than the wheels: the real robot would lean.
+        let low = format!("{PLATE}caster: {{ part: ball-caster, at: [-0.08, 0, -0.0535] }}\n");
+        let robot = build(&low).unwrap();
+        assert!(close(origin(&robot, "caster")[2], 0.0));
+        assert_eq!(robot.notes.len(), 1);
+        assert!(
+            robot.notes[0].starts_with("caster: it goes 21 mm below the floor"),
+            "{:?}",
+            robot.notes
+        );
+    }
+
+    #[test]
+    fn an_arm_on_a_servo_is_on_its_horn() {
+        let robot = build(
+            "base:     { shape: cylinder, radius: 0.05, height: 0.02 }\n\
+             shoulder: { part: mg996r, turn: 90 }\n\
+             arm:      { shape: box, size: [0.12, 0.02, 0.005], on: shoulder, at: [0.06, 0, 0] }\n",
+        )
+        .unwrap();
+        // The servo stands on the base's top, turned a quarter; its horn
+        // is 0.01 m in front of its origin and 0.042 m above it.
+        let shoulder = robot.placed("shoulder").unwrap();
+        assert!(close3(shoulder.frame.origin, [0.0, 0.0, 0.02]));
+        assert!(close3(shoulder.anchor().origin, [0.0, 0.01, 0.062]));
+        // The arm turns with the servo: along y, from its horn.
+        let arm = robot.placed("arm").unwrap();
+        assert!(close3(arm.frame.origin, [0.0, 0.07, 0.062]));
+        assert!(close3(arm.frame.x, [0.0, 1.0, 0.0]));
+        assert_eq!(arm.part.name, "box 120 × 20 × 5 mm, PLA");
+        // Nothing drives: the arm stays where it is.
+        assert_eq!(robot.drive, None);
+        assert_eq!(robot.notes, Vec::<String>::new());
+        assert_eq!(robot.nodes, []);
+        assert!(close(robot.sim_config(false).robot.max_turn, 0.0));
+    }
+
+    #[test]
+    fn a_lidar_that_leans_says_so() {
+        let robot = build(&ROBOT.replace(
+            "at: [0.04, 0, 0.05],",
+            "at: [0.04, 0, 0.05], turn: [0, 30, 0],",
+        ))
+        .unwrap();
+        assert_eq!(
+            robot.notes,
+            ["lidar: it leans, but the simulator scans a flat plane all the same"]
+        );
     }
 
     fn error(yaml: &str) -> PartError {
@@ -1169,39 +1515,49 @@ lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
 
     #[test]
     fn mistakes_are_explained() {
-        let err = error("lidar: { part: rplidar-a1 }\n");
+        let err = Assembly::build(&IndexMap::new(), Library::builtin()).unwrap_err();
         assert_eq!(err.code, "KD1206");
-        assert!(err.to_string().contains("starts with a chassis"), "{err}");
+        assert!(
+            err.to_string().contains("the first one is the reference"),
+            "{err}"
+        );
 
-        let err = error("chassis: { part: chassis-2wd-acrylic }\nlidar: { part: rplidar-a2 }\n");
+        let base = "base: { part: chassis-2wd-acrylic }\n";
+        let err = error(&format!("{base}lidar: {{ part: rplidar-a2 }}\n"));
         assert_eq!(err.code, "KD1203");
         assert!(
             err.message.starts_with("in robot.yaml, `parts: lidar`: "),
             "{err}"
         );
 
-        let err = error(
-            "chassis: { part: chassis-2wd-acrylic }\n\
-             base: { drive: differential, motors: rplidar-a1, wheels: wheel-65mm }\n",
-        );
+        let err = error(&format!(
+            "{base}pi: {{ part: raspberry-pi-4b, power: base }}\n"
+        ));
         assert_eq!(err.code, "KD1205");
         assert!(
+            err.message.contains(
+                "`power: base` is a chassis (chassis-2wd-acrylic), not a battery or a regulator"
+            ),
+            "{err}"
+        );
+        let err = error(&format!(
+            "{base}lidar: {{ part: rplidar-a1 }}\nmotor: {{ part: tt-motor-1-48, power: lidar }}\n"
+        ));
+        assert!(
             err.message
-                .contains("`motors: rplidar-a1` is a lidar (rplidar-a1), not a motor"),
+                .ends_with("not a battery, a regulator or a motor driver"),
             "{err}"
         );
 
-        let err = error(
-            "chassis: { part: chassis-2wd-acrylic }\n\
-             base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm, driver: drvier }\n\
-             driver: { part: l298n }\n",
-        );
+        let err = error(&format!(
+            "{base}driver: {{ part: l298n }}\nmotor: {{ part: tt-motor-1-48, on: drvier }}\n"
+        ));
         assert_eq!(err.code, "KD1207");
         assert_eq!(err.fix.as_deref(), Some("did you mean `driver`?"));
 
-        let err = error(
-            "chassis: { part: chassis-2wd-acrylic }\ncaster: { part: ball-caster, at: back }\n",
-        );
+        let err = error(&format!(
+            "{base}caster: {{ part: ball-caster, at: back }}\n"
+        ));
         assert_eq!(err.code, "KD1207");
         assert!(
             err.to_string()
@@ -1209,44 +1565,100 @@ lidar:   { part: rplidar-a1, at: [0.04, 0, 0.05], topics: { scan: front/scan } }
             "{err}"
         );
 
-        let err = error(
-            "chassis: { part: chassis-2wd-acrylic }\nlidar: { part: rplidar-a1, topics: { scn: front } }\n",
-        );
+        let err = error(&format!(
+            "{base}lidar: {{ part: rplidar-a1, topics: {{ scn: front }} }}\n"
+        ));
         assert_eq!(err.code, "KD1204");
         assert!(err.to_string().contains("it has no topic `scn`"), "{err}");
+        let err = error(&format!(
+            "{base}motor: {{ part: tt-motor-1-48, topics: {{ cmd_vel: go }} }}\n"
+        ));
+        assert!(err.message.ends_with("it has no topics"), "{err}");
 
-        let err = error("chassis: { part: chassis-2wd-acrylic }\nbase: { drive: tracks }\n");
-        assert!(
-            err.to_string().contains("there is no `tracks` drive"),
-            "{err}"
-        );
-
-        let err =
-            error("chassis: { part: chassis-2wd-acrylic }\nfront-lidar: { part: rplidar-a1 }\n");
+        let err = error(&format!("{base}front-lidar: {{ part: rplidar-a1 }}\n"));
         assert_eq!(err.code, "KD1204");
 
-        let err = error(
-            "chassis: { part: chassis-2wd-acrylic }\npi: { part: raspberry-pi-4b, power: chassis }\n",
+        let err = error("base: { part: chassis-2wd-acrylic, at: [0, 0, 0.1] }\n");
+        assert_eq!(err.code, "KD1204");
+        assert!(err.message.contains("it is the reference"), "{err}");
+        assert!(err.fix.unwrap().contains("Remove `at:`"));
+
+        let err = error(&format!("{base}plate: {{ part: l298n, shape: box }}\n"));
+        assert!(
+            err.message.ends_with("it has both `part:` and `shape:`"),
+            "{err}"
         );
-        assert_eq!(err.code, "KD1205");
+        let err = error(&format!("{base}plate: {{ at: [0, 0] }}\n"));
+        assert!(err.message.contains("it says neither"), "{err}");
+        let err = error(&format!(
+            "{base}pi: {{ part: raspberry-pi-4b, material: pla }}\n"
+        ));
+        assert!(
+            err.message
+                .ends_with("`material:` is for a basic shape (`shape:`)"),
+            "{err}"
+        );
+        let err = error(&format!("{base}plate: {{ shape: box, radius: 0.01 }}\n"));
+        assert_eq!(err.code, "KD1204");
+        assert!(
+            err.message
+                .ends_with("a box needs `size:`, three sizes above 0"),
+            "{err}"
+        );
+        let err = error(&format!(
+            "{base}pi: {{ part: raspberry-pi-4b, at: [0, 0, 0, 1] }}\n"
+        ));
+        assert!(err.message.ends_with("`at:` has 4 numbers"), "{err}");
+
+        let err = error(&format!(
+            "{base}a: {{ shape: sphere, radius: 0.01, on: b }}\n\
+             b: {{ shape: sphere, radius: 0.01, on: a }}\n"
+        ));
+        assert_eq!(err.code, "KD1208");
+        assert!(
+            err.message.ends_with("in a loop: `a` on `b` on `a`"),
+            "{err}"
+        );
+        let err = error(&format!(
+            "{base}a: {{ shape: sphere, radius: 0.01, on: a }}\n"
+        ));
+        assert_eq!(err.code, "KD1208");
+        assert!(err.message.ends_with("it is on itself (`on: a`)"), "{err}");
     }
 
     #[test]
     fn an_adjustable_regulator_gives_the_voltage_it_is_set_to() {
-        let robot = build(
-            "chassis: { part: chassis-2wd-acrylic }\n\
-             base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm, driver: driver }\n\
-             driver: { part: tb6612fng, power: regulator }\n\
-             battery: { part: lipo-2s-2200 }\n\
-             regulator: { part: lm2596, power: battery, voltage: 6 }\n",
-        )
+        let robot = build(&format!(
+            "{}\
+             driver: {{ part: tb6612fng, power: regulator }}\n\
+             battery: {{ part: lipo-2s-2200 }}\n\
+             regulator: {{ part: lm2596, power: battery, voltage: 6 }}\n",
+            PLATE
+                .replace("0.07, 0] }", "0.07, 0], power: driver }")
+                .replace("turn: 180 }", "turn: 180, power: driver }")
+        ))
         .unwrap();
         let drive = robot.drive.unwrap();
         // 6 V less 2 × 0.5 Ω × 0.16 A = 5.84 V on 6 V motors.
         assert!(
             close(drive.voltage, 6.0 - 2.0 * 0.5 * 0.16),
             "{}",
-            drive.voltage
+            drive.voltage_why
+        );
+
+        // A motor on a battery, without a driver.
+        let robot = build(&format!(
+            "{}battery: {{ part: lipo-2s-2200 }}\n",
+            PLATE
+                .replace("0.07, 0] }", "0.07, 0], power: battery }")
+                .replace("turn: 180 }", "turn: 180, power: battery }")
+        ))
+        .unwrap();
+        let drive = robot.drive.unwrap();
+        assert!(close(drive.voltage, 7.4), "{}", drive.voltage);
+        assert_eq!(
+            drive.voltage_why,
+            "7.4 V from the battery `battery`, without a driver, on 6 V motors"
         );
     }
 }

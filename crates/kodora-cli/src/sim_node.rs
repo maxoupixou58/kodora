@@ -379,8 +379,11 @@ mod tests {
         std::fs::write(dir.path().join("w.yaml"), "size: [4, 3]\n").unwrap();
         let robot = kodora_project::config::Robot::parse(
             "name: rover\nsimulator: { world: w.yaml, noise: false }\nparts:\n  \
-             chassis: { part: chassis-2wd-acrylic }\n  \
-             base: { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm }\n  \
+             base: { part: chassis-2wd-acrylic }\n  \
+             motor_left: { part: jga25-370-encoder, at: motor_left }\n  \
+             motor_right: { part: jga25-370-encoder, at: motor_right }\n  \
+             wheel_left: { part: wheel-65mm, on: motor_left }\n  \
+             wheel_right: { part: wheel-65mm, on: motor_right }\n  \
              front: { part: ld19, at: [0.06, 0, 0], topics: { scan: front/scan } }\n",
             dir.path(),
         )

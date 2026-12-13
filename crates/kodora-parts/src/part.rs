@@ -115,6 +115,8 @@ pub enum Kind {
     Chassis,
     Wheel,
     Caster,
+    /// A basic shape of robot.yaml (a plate, a bar, a ball…): no file.
+    Shape,
 }
 
 impl Kind {
@@ -158,6 +160,7 @@ impl Kind {
             Kind::Chassis => &["mass"],
             Kind::Wheel => &["diameter", "width"],
             Kind::Caster => &["height"],
+            Kind::Shape => &["mass"],
         }
     }
 
@@ -181,6 +184,7 @@ impl Kind {
             Kind::Chassis => "chassis",
             Kind::Wheel => "wheel",
             Kind::Caster => "caster",
+            Kind::Shape => "basic shape",
         }
     }
 }
@@ -297,6 +301,7 @@ pub enum Color {
     Gold,
     /// Clear acrylic.
     Clear,
+    Brown,
 }
 
 impl Color {
@@ -316,6 +321,7 @@ impl Color {
             Color::Purple => [110, 60, 150],
             Color::Gold => [200, 160, 70],
             Color::Clear => [170, 205, 215],
+            Color::Brown => [150, 105, 60],
         }
     }
 }
@@ -472,6 +478,57 @@ impl Block {
     }
 }
 
+/// The mount of a motor or a servo where the parts it turns go: a motor's
+/// is its origin (the middle of a wheel on its shaft), a servo's the top of
+/// its horn.
+pub const OUTPUT: &str = "output";
+
+/// A turn, in degrees: one number turns around z (the vertical), three
+/// turn around x, then y, then z.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Turn {
+    Around(f64),
+    Angles([f64; 3]),
+}
+
+impl Turn {
+    /// The angles around x, y and z, in degrees.
+    pub fn angles(self) -> [f64; 3] {
+        match self {
+            Turn::Around(z) => [0.0, 0.0, z],
+            Turn::Angles(angles) => angles,
+        }
+    }
+}
+
+/// A mount of a part: a point, in meters from the part's origin, and how
+/// a part placed there is turned (the right motor of a kit is turned
+/// around, its shaft outward).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Mount {
+    Point([f64; 3]),
+    Turned { at: [f64; 3], turn: Turn },
+}
+
+impl Mount {
+    /// Where it is, in meters from the part's origin.
+    pub fn at(self) -> [f64; 3] {
+        match self {
+            Mount::Point(at) | Mount::Turned { at, .. } => at,
+        }
+    }
+
+    /// How a part placed there is turned, in degrees around x, y and z.
+    pub fn turn(self) -> [f64; 3] {
+        match self {
+            Mount::Point(_) => [0.0; 3],
+            Mount::Turned { turn, .. } => turn.angles(),
+        }
+    }
+}
+
 /// A part of the library or of a project.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -503,15 +560,46 @@ pub struct Part {
     pub ports: Ports,
     pub shape: Vec<Block>,
     /// Named points of the part where others go (a chassis: `top`,
-    /// `motor_left`, `caster`), in meters from its origin.
+    /// `motor_left`, `caster`; a servo: `output`), in meters from its
+    /// origin, maybe turned.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub mounts: IndexMap<String, [f64; 3]>,
+    pub mounts: IndexMap<String, Mount>,
     /// Where the part comes from.
     #[serde(skip)]
     pub origin: Origin,
 }
 
 impl Part {
+    /// Where the parts placed on it go, from its origin: its mount
+    /// `output` (a servo's horn), a motor's origin (its shaft), its mount
+    /// `top`, or else the top of its blocks above its origin.
+    pub fn anchor(&self) -> [f64; 3] {
+        if let Some(output) = self.mounts.get(OUTPUT) {
+            return output.at();
+        }
+        if self.kind == Kind::Motor {
+            return [0.0; 3];
+        }
+        if let Some(top) = self.mounts.get("top") {
+            return top.at();
+        }
+        let top = self
+            .shape
+            .iter()
+            .map(|block| {
+                let (form, frame) = block.solid();
+                let block = kodora_sim::Block3 {
+                    name: String::new(),
+                    form,
+                    frame,
+                    color: [0; 3],
+                };
+                block.top()
+            })
+            .fold(0.0, f64::max);
+        [0.0, 0.0, top]
+    }
+
     /// The specification `name`, if the part gives it.
     pub fn spec(&self, name: &str) -> Option<&Spec> {
         self.specs.get(name)
@@ -607,6 +695,11 @@ impl Part {
                     "a chassis gives at least two mounts `motor_…`, where the motors go",
                 ));
             }
+        }
+        if self.kind == Kind::Servo && !self.mounts.contains_key(OUTPUT) {
+            problems.push(String::from(
+                "a servo gives the mount `output`: the top of its horn, where parts go",
+            ));
         }
         if self.shape.is_empty() {
             problems.push(String::from("the shape has no block"));

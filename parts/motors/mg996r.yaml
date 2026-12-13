@@ -18,6 +18,8 @@ specs:
   logic_level: { min: 3.3, max: 5, unit: V, estimated: true }
   mass: { value: 0.055, unit: kg, source: datasheet }
 interface: { pwm: 1 }
+mounts:
+  output: [0.01, 0, 0.042]   # the top of the horn
 shape:
   - box: { size: [0.0407, 0.0197, 0.037], at: [0, 0, 0.0185], color: black }
   - box: { size: [0.054, 0.0197, 0.0025], at: [0, 0, 0.028], color: black }

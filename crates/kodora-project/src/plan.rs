@@ -474,8 +474,11 @@ def double(request: Chatter) -> Chatter:
             (
                 "robot.yaml",
                 "name: rover\nsimulator: { world: worlds/room.yaml }\nparts:\n  \
-                 chassis: { part: chassis-2wd-acrylic }\n  \
-                 base: { drive: differential, motors: jga25-370-encoder, wheels: wheel-65mm }\n  \
+                 base: { part: chassis-2wd-acrylic }\n  \
+                 motor_left: { part: jga25-370-encoder, at: motor_left }\n  \
+                 motor_right: { part: jga25-370-encoder, at: motor_right }\n  \
+                 wheel_left: { part: wheel-65mm, on: motor_left }\n  \
+                 wheel_right: { part: wheel-65mm, on: motor_right }\n  \
                  lidar: { part: rplidar-a1, topics: { scan: front/scan } }\nnodes:\n  \
                  brain:\n    use: avoid\n    topics: { scan: front/scan }\n",
             ),

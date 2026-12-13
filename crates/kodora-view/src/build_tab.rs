@@ -1,8 +1,11 @@
 //! The Build tab: the robot made of parts, in 3D, with the library of
-//! parts beside it. A part dragged from the library and dropped on the
-//! chassis is written in robot.yaml's `parts:` where it was dropped
-//! (Ctrl+Z undoes it). The robot shown is the one `kd run` builds from
-//! robot.yaml, so what is seen here is what is simulated.
+//! parts beside it. The first part dropped is the robot's base, the
+//! reference the others are fixed on; each part dropped next is written
+//! in robot.yaml's `parts:` where it was dropped (Ctrl+Z undoes it): on
+//! the base's top, a motor on a free mount of a chassis kit, a wheel on
+//! the shaft of the closest motor without one. The robot shown is the
+//! one `kd run` builds from robot.yaml, so what is seen here is what is
+//! simulated.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -11,7 +14,9 @@ use eframe::egui::{
     self, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, text::LayoutJob, vec2,
 };
 use kodora_core::msgs::Pose;
-use kodora_parts::{Assembly, At, CATEGORIES, Entry, Kind, Library, Part};
+use kodora_parts::{
+    Assembly, At, CATEGORIES, Entry, Kind, Library, Material, Part, SHAPES, Sizes, Turn, shape_part,
+};
 use kodora_project::edit::Change;
 use kodora_sim::geometry::{Point, polygon_contains};
 use serde_json::{Value, json};
@@ -29,60 +34,146 @@ const GRID_STEP: f32 = 0.05;
 const SNAP_MM: f64 = 5.0;
 /// The part being placed is drawn in its colours mixed with this one.
 const GHOST: Color32 = Color32::from_rgb(120, 230, 150);
+/// The name of the first part, the reference the others are fixed on.
+const BASE: &str = "base";
 
-/// A part dragged from the library: its id.
+/// What is dragged from the library.
 #[derive(Debug, Clone, PartialEq)]
-struct Dragged(String);
+enum Dragged {
+    /// A part of the library, by its id.
+    Part(String),
+    /// A basic shape: `box`, `cylinder`…
+    Shape(&'static str),
+}
+
+impl Dragged {
+    /// Its entry in `parts:` before it is placed, and its part. A basic
+    /// shape gets sizes to start with: a plate for the base, smaller
+    /// pieces on it.
+    fn entry(&self, library: &Library, first: bool) -> Option<(Entry, Part)> {
+        match self {
+            Dragged::Part(id) => {
+                let part = library.get(id)?;
+                let entry = Entry {
+                    part: Some(id.clone()),
+                    ..Entry::default()
+                };
+                Some((entry, part.clone()))
+            }
+            Dragged::Shape(name) => {
+                let sizes = start_sizes(name, first);
+                let part = shape_part(name, &sizes, Material::default(), None).ok()?;
+                let entry = Entry {
+                    shape: Some((*name).to_owned()),
+                    size: sizes.size,
+                    radius: sizes.radius,
+                    height: sizes.height,
+                    tube: sizes.tube,
+                    ..Entry::default()
+                };
+                Some((entry, part))
+            }
+        }
+    }
+}
+
+/// The sizes a basic shape `name` starts with (m): the base of a robot
+/// when it is the first part (a plate of a small car, the foot of an
+/// arm), smaller when it goes on a robot.
+fn start_sizes(name: &str, first: bool) -> Sizes {
+    let mut sizes = Sizes::default();
+    match (name, first) {
+        ("box", true) => sizes.size = Some(vec![0.2, 0.15, 0.003]),
+        ("box", false) => sizes.size = Some(vec![0.06, 0.02, 0.005]),
+        ("pyramid", _) => sizes.size = Some(vec![0.05, 0.05, 0.04]),
+        ("cylinder", true) => (sizes.radius, sizes.height) = (Some(0.05), Some(0.02)),
+        ("cylinder", false) => (sizes.radius, sizes.height) = (Some(0.01), Some(0.05)),
+        ("cone", _) => (sizes.radius, sizes.height) = (Some(0.02), Some(0.04)),
+        ("torus", _) => (sizes.radius, sizes.tube) = (Some(0.03), Some(0.005)),
+        _ => sizes.radius = Some(if first { 0.05 } else { 0.015 }),
+    }
+    sizes
+}
+
+/// A basic shape in the library: what it is called there.
+fn shape_label(name: &str) -> &'static str {
+    match name {
+        "box" => "Box: a plate, a bar",
+        "cylinder" => "Cylinder: a disc, a rod",
+        "sphere" => "Ball",
+        "torus" => "Ring",
+        "pyramid" => "Pyramid",
+        _ => "Cone",
+    }
+}
 
 /// Where a part dropped on the robot goes, as robot.yaml says it.
 #[derive(Debug, Clone, PartialEq)]
 struct Placement {
     /// Its name in `parts:`.
     key: String,
-    /// The id of the part.
-    part: String,
-    /// Where it is: a point from the middle of the chassis's top, or a
-    /// mount; `None` for the chassis.
-    at: Option<At>,
+    /// Its entry: its part or its shape, and where it is.
+    entry: Entry,
 }
 
 impl Placement {
-    /// The entry of `parts:`, to build the robot with it.
-    fn entry(&self) -> Entry {
-        Entry {
-            part: Some(self.part.clone()),
-            at: self.at.clone(),
-            ..Entry::default()
-        }
-    }
-
-    /// The fields of its line in robot.yaml: `{ part: …, at: [x, y] }`.
+    /// The fields of its line in robot.yaml, in the order they are
+    /// written: `{ part: …, on: …, at: [x, y], turn: 180, power: … }`.
     fn fields(&self) -> Vec<(String, Value)> {
-        let mut fields = vec![("part".to_owned(), json!(self.part))];
-        match &self.at {
-            Some(At::Point(numbers)) => {
-                let numbers: Vec<Value> = numbers.iter().map(|value| number(*value)).collect();
-                fields.push(("at".to_owned(), Value::Array(numbers)));
+        let entry = &self.entry;
+        let numbers = |values: &[f64]| Value::Array(values.iter().map(|v| number(*v)).collect());
+        let mut fields = Vec::new();
+        let mut add = |name: &str, value: Value| fields.push((name.to_owned(), value));
+        if let Some(part) = &entry.part {
+            add("part", json!(part));
+        }
+        if let Some(shape) = &entry.shape {
+            add("shape", json!(shape));
+        }
+        if let Some(size) = &entry.size {
+            add("size", numbers(size));
+        }
+        for (name, value) in [
+            ("radius", entry.radius),
+            ("height", entry.height),
+            ("tube", entry.tube),
+        ] {
+            if let Some(value) = value {
+                add(name, number(value));
             }
-            Some(At::Mount(mount)) => fields.push(("at".to_owned(), json!(mount))),
+        }
+        if let Some(on) = &entry.on {
+            add("on", json!(on));
+        }
+        match &entry.at {
+            Some(At::Point(at)) => add("at", numbers(at)),
+            Some(At::Mount(mount)) => add("at", json!(mount)),
             None => {}
+        }
+        match entry.turn {
+            Some(Turn::Around(degrees)) => add("turn", number(degrees)),
+            Some(Turn::Angles(angles)) => add("turn", numbers(&angles)),
+            None => {}
+        }
+        if let Some(power) = &entry.power {
+            add("power", json!(power));
         }
         fields
     }
 
-    /// `at: [0.04, 0]`, as shown while the part is dragged.
-    fn at_text(&self) -> String {
-        match &self.at {
-            Some(At::Point(numbers)) => {
-                let numbers: Vec<String> = numbers
-                    .iter()
-                    .map(|value| number(*value).to_string())
-                    .collect();
-                format!("at: [{}]", numbers.join(", "))
-            }
-            Some(At::Mount(mount)) => format!("at: {mount}"),
-            None => String::new(),
-        }
+    /// Where it goes, as shown while it is dragged: `on: motor_left`,
+    /// `at: [0.04, 0]  turn: 180`.
+    fn hint(&self) -> String {
+        let shown: Vec<String> = self
+            .fields()
+            .into_iter()
+            .filter(|(name, _)| ["on", "at", "turn", "power"].contains(&name.as_str()))
+            .map(|(name, value)| match value {
+                Value::String(text) => format!("{name}: {text}"),
+                value => format!("{name}: {}", value.to_string().replace(',', ", ")),
+            })
+            .collect();
+        shown.join("  ")
     }
 }
 
@@ -102,9 +193,15 @@ fn snap(meters: f64) -> f64 {
     millimeters / 1000.0
 }
 
-/// The name a part of `kind` gets in `parts:`, before it is made unique.
-fn key_for(kind: Kind) -> &'static str {
-    match kind {
+/// A length in whole millimeters, rounded up, for robot.yaml.
+fn millimeters(meters: f64) -> f64 {
+    // Less a hair: 0.011 m is not 11.000000001 mm, so not 12.
+    (meters * 1000.0 - 1e-6).ceil() / 1000.0
+}
+
+/// The name a part gets in `parts:`, before it is made unique.
+fn key_for(part: &Part) -> &'static str {
+    match part.kind {
         Kind::Computer => "computer",
         Kind::Microcontroller => "board",
         Kind::Lidar => "lidar",
@@ -122,62 +219,165 @@ fn key_for(kind: Kind) -> &'static str {
         Kind::Chassis => "chassis",
         Kind::Wheel => "wheel",
         Kind::Caster => "caster",
+        Kind::Shape => match part.id.as_str() {
+            "sphere" => "ball",
+            "torus" => "ring",
+            "cylinder" => "cylinder",
+            "pyramid" => "pyramid",
+            "cone" => "cone",
+            _ => "box",
+        },
     }
 }
 
-/// Where `part`, named `key`, goes when it is dropped on `robot` (`None`:
-/// robot.yaml has no parts yet), or why it cannot go there. `point`: the
-/// point under the pointer on the plane of the chassis's top, in the
-/// robot's frame, when it is over the chassis.
+/// Where the pointer is over the robot: the point under it on the plane
+/// of its base's top, in the robot's frame, and whether it is over the
+/// base.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spot {
+    point: Point,
+    on_base: bool,
+}
+
+/// Where the part `part` of `entry` (before it is placed), named `key`,
+/// goes when it is dropped on `robot` (`None`: robot.yaml has no parts
+/// yet: it becomes the base), or why it cannot go there.
 fn placement(
+    entry: Entry,
     part: &Part,
     key: String,
     robot: Option<&Assembly>,
-    point: Option<Point>,
+    spot: Option<Spot>,
 ) -> Result<Placement, String> {
-    let placed = |at| Placement {
-        key: key.clone(),
-        part: part.id.clone(),
-        at,
-    };
     let Some(robot) = robot else {
-        return match part.kind {
-            Kind::Chassis => Ok(placed(None)),
-            _ => Err("start with a chassis (in Mechanics): every other part goes on it".to_owned()),
-        };
+        return Ok(Placement { key, entry });
     };
-    let chassis = robot.chassis();
+    let mut entry = entry;
+    let base = robot.reference();
+    // On the base's top, where it is dropped, standing on it.
+    let on_top = |entry: &mut Entry| -> Result<f64, String> {
+        let spot = spot
+            .filter(|spot| spot.on_base)
+            .ok_or_else(|| format!("drop it on `{}`, the base: parts go on its top", base.key))?;
+        let top = robot.top();
+        let (x, y) = (snap(spot.point.x - top[0]), snap(spot.point.y - top[1]));
+        // A motor's origin is its shaft: it is lifted to stand on the top.
+        let lift = millimeters(-lowest(part).min(0.0));
+        entry.at = Some(At::Point(if lift > 0.0 {
+            vec![x, y, lift]
+        } else {
+            vec![x, y]
+        }));
+        Ok(y)
+    };
     match part.kind {
-        Kind::Chassis => Err(format!(
-            "the robot already has a chassis, `{}`: every other part goes on it",
-            chassis.map_or("chassis", |chassis| chassis.key.as_str())
-        )),
-        Kind::Motor | Kind::Wheel => Err(match &robot.drive {
-            Some(drive) => format!(
-                "the drive `{}` puts its motors and wheels on the chassis: to use this \
-                 one, change its `motors:` or `wheels:` in robot.yaml",
-                drive.key
-            ),
-            None => "motors and wheels come with a drive, not yet placed from here: in \
-                     robot.yaml, write `base: { drive: differential, motors: …, wheels: … }`"
-                .to_owned(),
-        }),
-        // A caster goes on the chassis's caster mount while it is free.
-        Kind::Caster
-            if chassis.is_some_and(|chassis| chassis.part.mounts.contains_key("caster"))
-                && !robot
-                    .entries
-                    .values()
-                    .any(|entry| entry.at == Some(At::Mount("caster".to_owned()))) =>
-        {
-            Ok(placed(Some(At::Mount("caster".to_owned()))))
+        Kind::Wheel => {
+            let motor = free_motor(robot, spot).ok_or(
+                "a wheel goes on the shaft of a motor that has none: put a motor on the robot \
+                 first",
+            )?;
+            entry.on = Some(motor.to_owned());
         }
+        Kind::Motor => {
+            if let Some(mount) = free_mount(robot, "motor_", spot) {
+                entry.at = Some(At::Mount(mount));
+            } else if on_top(&mut entry)? < 0.0 {
+                // On the right, its shaft points to the right.
+                entry.turn = Some(Turn::Around(180.0));
+            }
+        }
+        Kind::Caster => match free_mount(robot, "caster", spot) {
+            Some(mount) => entry.at = Some(At::Mount(mount)),
+            None => {
+                on_top(&mut entry)?;
+            }
+        },
         _ => {
-            let point = point.ok_or("drop it on the chassis")?;
-            let top = robot.top();
-            let at = vec![snap(point.x - top[0]), snap(point.y - top[1])];
-            Ok(placed(Some(At::Point(at))))
+            on_top(&mut entry)?;
         }
+    }
+    entry.power = power_for(robot, part.kind);
+    Ok(Placement { key, entry })
+}
+
+/// The lowest point of `part` from its origin (m): below 0 for a motor,
+/// whose origin is its shaft.
+fn lowest(part: &Part) -> f64 {
+    part.shape
+        .iter()
+        .map(|block| {
+            let (form, frame) = block.solid();
+            let block = kodora_sim::Block3 {
+                name: String::new(),
+                form,
+                frame,
+                color: [0; 3],
+            };
+            block.bottom()
+        })
+        .fold(0.0, f64::min)
+}
+
+/// The motor of `robot` without a wheel closest to `spot` (the first one
+/// without a spot).
+fn free_motor(robot: &Assembly, spot: Option<Spot>) -> Option<&str> {
+    let free = robot.parts.iter().filter(|placed| {
+        placed.part.kind == Kind::Motor
+            && !robot.parts.iter().any(|other| {
+                other.part.kind == Kind::Wheel && other.on.as_deref() == Some(&placed.key)
+            })
+    });
+    let distance = |placed: &&kodora_parts::Placed| {
+        spot.map_or(0.0, |spot| {
+            let [x, y, _] = placed.frame.origin;
+            (x - spot.point.x).hypot(y - spot.point.y)
+        })
+    };
+    free.min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .map(|placed| placed.key.as_str())
+}
+
+/// The mount of the base whose name starts with `prefix` that no part
+/// uses yet, closest to `spot` (the first one without a spot).
+fn free_mount(robot: &Assembly, prefix: &str, spot: Option<Spot>) -> Option<String> {
+    let base = robot.reference();
+    let used = |name: &str| {
+        robot.entries.values().any(|entry| {
+            entry.at == Some(At::Mount(name.to_owned()))
+                && entry.on.as_deref().is_none_or(|on| on == base.key)
+        })
+    };
+    let distance = |at: [f64; 3]| {
+        spot.map_or(0.0, |spot| {
+            let [x, y, _] = base.frame.point(at);
+            (x - spot.point.x).hypot(y - spot.point.y)
+        })
+    };
+    base.part
+        .mounts
+        .iter()
+        .filter(|(name, _)| name.starts_with(prefix) && !used(name))
+        .min_by(|(_, a), (_, b)| distance(a.at()).total_cmp(&distance(b.at())))
+        .map(|(name, _)| name.clone())
+}
+
+/// What powers a part of `kind` dropped on `robot`, when the robot has
+/// only one part that can: a motor's driver, a driver's battery, a
+/// servo's servo driver.
+fn power_for(robot: &Assembly, kind: Kind) -> Option<String> {
+    let sources: &[Kind] = match kind {
+        Kind::Motor => &[Kind::Driver],
+        Kind::Driver => &[Kind::Battery, Kind::Regulator],
+        Kind::Servo => &[Kind::ServoDriver],
+        _ => return None,
+    };
+    let mut found = robot
+        .parts
+        .iter()
+        .filter(|placed| sources.contains(&placed.part.kind));
+    match (found.next(), found.next()) {
+        (Some(only), None) => Some(only.key.clone()),
+        _ => None,
     }
 }
 
@@ -289,9 +489,27 @@ fn library_panel(
     } else {
         library.parts().iter().collect()
     };
+    let words = search.trim().to_lowercase();
+    let shapes: Vec<&'static str> = SHAPES
+        .iter()
+        .copied()
+        .filter(|name| {
+            !searching
+                || "shapes".contains(&words)
+                || name.contains(&words)
+                || shape_label(name).to_lowercase().contains(&words)
+        })
+        .collect();
     egui::ScrollArea::vertical().show(ui, |ui| {
-        if found.is_empty() {
+        if found.is_empty() && shapes.is_empty() {
             ui.colored_label(MUTED, "No part matches.");
+        }
+        if !shapes.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("SHAPES").small().color(MUTED));
+            for name in shapes {
+                shape_row(ui, name);
+            }
         }
         for category in CATEGORIES {
             let in_category: Vec<&Part> = found
@@ -429,10 +647,13 @@ fn scene(
     let held = dropped.clone().or(dragged);
     let proposal = match (held, library, config) {
         (Some(held), Some(library), Some(config)) if problem.is_none() => {
-            library.get(&held.0).map(|part| {
-                let key = unique_name(config, key_for(part.kind));
-                let point = pointer.and_then(|at| on_chassis(&camera, screen, at, robot));
-                placement(part, key, robot, point)
+            held.entry(library, robot.is_none()).map(|(entry, part)| {
+                let key = match robot {
+                    Some(_) => unique_name(config, key_for(&part)),
+                    None => unique_name(config, BASE),
+                };
+                let spot = pointer.and_then(|at| spot(&camera, screen, at, robot));
+                placement(entry, &part, key, robot, spot)
             })
         }
         (Some(_), _, _) => Some(Err(match &problem {
@@ -445,7 +666,7 @@ fn scene(
     let ghost: Option<Result<(Placement, Assembly), String>> = match (&proposal, library) {
         (Some(Ok(placement)), Some(library)) => {
             let mut entries = robot.map(|robot| robot.entries.clone()).unwrap_or_default();
-            entries.insert(placement.key.clone(), placement.entry());
+            entries.insert(placement.key.clone(), placement.entry.clone());
             Some(
                 Assembly::build(&entries, library)
                     .map(|built| (placement.clone(), built))
@@ -481,10 +702,9 @@ fn scene(
             }
         }
     }
-    // Where parts can go, while one is dragged: the chassis's top.
+    // Where parts can go, while one is dragged: the base's top.
     if let (Some(_), Some(robot)) = (&ghost, robot) {
-        let chassis = robot.chassis().map(|chassis| chassis.key.as_str());
-        let outline = robot.outline(chassis.unwrap_or_default());
+        let outline = robot.outline(&robot.reference().key);
         let height = robot.top()[2] as f32 + 0.001;
         let lift =
             |point: &Point| Vec3::new((point.x + middle) as f32, (point.y + middle) as f32, height);
@@ -504,7 +724,8 @@ fn scene(
         painter.text(
             screen.center(),
             egui::Align2::CENTER_CENTER,
-            "This robot is not made of parts yet:\ndrag a chassis here (Mechanics) to start one.",
+            "This robot is not made of parts yet: drag one here to start.\nThe first part is \
+             the base the others go on: a chassis kit (Mechanics), or a box (Shapes).",
             FontId::proportional(15.0),
             MUTED,
         );
@@ -512,7 +733,7 @@ fn scene(
     painter.text(
         screen.left_bottom() + Vec2::new(8.0, -8.0),
         egui::Align2::LEFT_BOTTOM,
-        "drag a part from the library onto the chassis · drag: turn · right drag: move · \
+        "drag a part from the library onto the robot · drag: turn · right drag: move · \
              wheel: zoom · double-click: see all · Ctrl+Z: undo",
         FontId::proportional(11.0),
         MUTED,
@@ -520,7 +741,7 @@ fn scene(
     // What the part would be, by the pointer.
     if let (Some(ghost), Some(at)) = (&ghost, pointer) {
         let (text, color) = match ghost {
-            Ok((placement, _)) => (format!("{}  {}", placement.key, placement.at_text()), GOOD),
+            Ok((placement, _)) => (format!("{}  {}", placement.key, placement.hint()), GOOD),
             Err(why) => (why.clone(), WARNING),
         };
         note(&painter, at + Vec2::new(16.0, 16.0), &text, color);
@@ -562,24 +783,30 @@ fn type_id(key: &str) -> egui::Id {
     egui::Id::unique(("kodora_build_type", key))
 }
 
+/// The id of the basic shape `name` in the library.
+fn shape_id(name: &str) -> egui::Id {
+    egui::Id::unique(("kodora_build_shape", name))
+}
+
 /// The id of the part `id` in the library, dragged onto the robot.
 fn part_id(id: &str) -> egui::Id {
     egui::Id::unique(("kodora_build_part", id))
 }
 
-/// The point of the chassis's top under `at`, a point of `screen`, in the
-/// robot's frame; `None` when the pointer is not over the chassis.
-fn on_chassis(camera: &Camera, screen: Rect, at: Pos2, robot: Option<&Assembly>) -> Option<Point> {
+/// Where `at`, a point of `screen`, is over the robot: the point under
+/// it on the plane of the base's top, in the robot's frame, and whether
+/// it is over the base.
+fn spot(camera: &Camera, screen: Rect, at: Pos2, robot: Option<&Assembly>) -> Option<Spot> {
     if !screen.contains(at) {
         return None;
     }
     let robot = robot?;
-    let chassis = robot.chassis()?;
     let top = robot.top();
     let hit = camera.on_plane(screen, at, top[2] as f32)?;
     let middle = f64::from(FLOOR_SIZE) / 2.0;
     let point = Point::new(f64::from(hit.x) - middle, f64::from(hit.y) - middle);
-    polygon_contains(&robot.outline(&chassis.key), point).then_some(point)
+    let on_base = polygon_contains(&robot.outline(&robot.reference().key), point);
+    Some(Spot { point, on_base })
 }
 
 /// A part of the library, in one line: its name, then what it is. It is
@@ -603,7 +830,7 @@ fn part_row(ui: &mut egui::Ui, part: &Part) {
     }
     let label = ui.add(egui::Label::new(job).selectable(false).truncate());
     let response = ui.interact(label.rect, part_id(&part.id), Sense::drag());
-    response.dnd_set_drag_payload(Dragged(part.id.clone()));
+    response.dnd_set_drag_payload(Dragged::Part(part.id.clone()));
     if response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
@@ -620,6 +847,32 @@ fn part_row(ui: &mut egui::Ui, part: &Part) {
                 "values to check: nobody compared them with the datasheet yet",
             );
         }
+    });
+}
+
+/// A basic shape of the library, dragged onto the robot: its sizes and
+/// its material are written in robot.yaml.
+fn shape_row(ui: &mut egui::Ui, name: &'static str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = LayoutJob::default();
+    job.append(
+        shape_label(name),
+        0.0,
+        egui::TextFormat::simple(font, ui.style().visuals.text_color()),
+    );
+    let label = ui.add(egui::Label::new(job).selectable(false).truncate());
+    let response = ui.interact(label.rect, shape_id(name), Sense::drag());
+    response.dnd_set_drag_payload(Dragged::Shape(name));
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(320.0);
+        ui.label(RichText::new(shape_label(name)).strong());
+        ui.label(format!(
+            "A basic {name}, printed, cut or bought as a plain piece. Its sizes and its \
+             material (PLA, acrylic, aluminium…), which gives its mass, are in robot.yaml."
+        ));
     });
 }
 
@@ -642,6 +895,12 @@ fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
                         text.push_str(&format!(" · top speed {:.2} m/s", drive.max_speed));
                     }
                     ui.colored_label(MUTED, text);
+                    // Why it does not drive, or lean: the first note, all
+                    // of them under the pointer.
+                    if let Some(first) = parts.notes.first() {
+                        ui.colored_label(WARNING, format!("⚠ {first}"))
+                            .on_hover_text(parts.notes.join("\n"));
+                    }
                 }
                 None => {
                     ui.colored_label(MUTED, "no `parts:` in robot.yaml");
@@ -717,11 +976,14 @@ mod tests {
 
     use super::*;
 
-    /// A robot of a chassis and its drive, and a node.
+    /// A robot of a chassis kit, its motors and wheels, and a node.
     const ROVER: &str = "name: rover
 parts:
-  chassis: { part: chassis-2wd-acrylic }
-  base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm }
+  base: { part: chassis-2wd-acrylic }
+  motor_left: { part: tt-motor-1-48, at: motor_left }
+  motor_right: { part: tt-motor-1-48, at: motor_right }
+  wheel_left: { part: wheel-65mm, on: motor_left }
+  wheel_right: { part: wheel-65mm, on: motor_right }
 nodes:
   brain:
     use: avoid
@@ -861,6 +1123,13 @@ nodes:
             self.place(part_id(id)).expect(id)
         }
 
+        /// The middle of the basic shape `name` in the library.
+        fn shape(&mut self, edit: &mut ProjectGraph, name: &str) -> Pos2 {
+            self.tab.search.clear();
+            self.settle(edit);
+            self.place(shape_id(name)).expect(name)
+        }
+
         /// Clicks at `at`.
         fn click(&mut self, edit: &mut ProjectGraph, at: Pos2) {
             self.frame(edit, vec![egui::Event::PointerMoved(at)]);
@@ -883,7 +1152,7 @@ nodes:
             camera.project(point, self.screen()).unwrap().0
         }
 
-        /// The point `at` from the middle of the chassis's top, on the
+        /// The point `at` from the middle of the base's top, on the
         /// screen.
         fn on_top(&self, edit: &ProjectGraph, [x, y]: [f64; 2]) -> Pos2 {
             let top = assembly(edit).top();
@@ -896,7 +1165,9 @@ nodes:
         let (_tmp, mut edit) = project(ROVER);
         let mut window = Window::new(&mut edit);
         window.settle(&mut edit);
-        // Types, closed: no model yet.
+        // The basic shapes first, then types, closed: no model yet.
+        assert!(window.place(shape_id("box")).is_some());
+        assert!(window.place(shape_id("torus")).is_some());
         let lidars = window.place(type_id("Sensors/Lidars")).expect("Lidars");
         assert!(window.place(type_id("Motors/Servos")).is_some());
         assert_eq!(window.place(part_id("rplidar-a1")), None);
@@ -913,6 +1184,11 @@ nodes:
         assert!(window.place(part_id("mpu-6050")).is_some());
         assert!(window.place(part_id("bno055")).is_some());
         assert_eq!(window.place(type_id("Sensors/Lidars")), None);
+        assert_eq!(window.place(shape_id("box")), None);
+        window.tab.search = "plate".to_owned();
+        window.settle(&mut edit);
+        assert!(window.place(shape_id("box")).is_some());
+        assert_eq!(window.place(shape_id("sphere")), None);
         // Cleared: the types are as they were.
         window.tab.search.clear();
         window.settle(&mut edit);
@@ -920,7 +1196,7 @@ nodes:
     }
 
     #[test]
-    fn a_part_dropped_on_the_chassis_is_written_where_it_was_dropped() {
+    fn a_part_dropped_on_the_base_is_written_where_it_was_dropped() {
         let (tmp, mut edit) = project(ROVER);
         let mut window = Window::new(&mut edit);
         let target = window.on_top(&edit, [0.04, 0.0]);
@@ -949,7 +1225,7 @@ nodes:
     }
 
     #[test]
-    fn a_part_dropped_beside_the_chassis_is_refused() {
+    fn a_part_dropped_beside_the_base_is_refused() {
         let (tmp, mut edit) = project(ROVER);
         let mut window = Window::new(&mut edit);
         // A corner of the floor, far from the robot.
@@ -957,33 +1233,70 @@ nodes:
         let row = window.row(&mut edit, "rplidar-a1");
         window.drag(&mut edit, row, corner);
         assert_eq!(robot_yaml(&tmp), ROVER);
-        assert_eq!(edit.message, Some(Err("drop it on the chassis".to_owned())));
+        assert_eq!(
+            edit.message,
+            Some(Err(
+                "drop it on `base`, the base: parts go on its top".to_owned()
+            ))
+        );
     }
 
     #[test]
-    fn a_robot_starts_with_a_chassis() {
+    fn a_robot_that_drives_in_five_drops() {
         let (tmp, mut edit) = project(NO_PARTS);
         let mut window = Window::new(&mut edit);
+        // A plate: the first part dropped is the base.
         let middle = window.screen().center();
-        let row = window.row(&mut edit, "rplidar-a1");
-        window.drag(&mut edit, row, middle);
-        assert_eq!(robot_yaml(&tmp), NO_PARTS);
-        assert!(
-            matches!(&edit.message, Some(Err(why)) if why.starts_with("start with a chassis")),
-            "{:?}",
-            edit.message
-        );
-
-        // The chassis.
-        let row = window.row(&mut edit, "chassis-2wd-acrylic");
+        let row = window.shape(&mut edit, "box");
         window.drag(&mut edit, row, middle);
         let yaml = robot_yaml(&tmp);
         assert!(
-            yaml.starts_with("name: rover\nparts:\n  chassis: { part: chassis-2wd-acrylic }\n"),
+            yaml.starts_with(
+                "name: rover\nparts:\n  base: { shape: box, size: [0.2, 0.15, 0.003] }\n"
+            ),
             "{yaml}"
         );
         reread(&tmp, &mut edit);
         assert_eq!(assembly(&edit).parts.len(), 1);
+
+        // Two motors standing on it, the right one turned around.
+        for at in [[0.05, 0.06], [0.05, -0.06]] {
+            let target = window.on_top(&edit, at);
+            let row = window.row(&mut edit, "tt-motor-1-48");
+            window.drag(&mut edit, row, target);
+            reread(&tmp, &mut edit);
+        }
+        let yaml = robot_yaml(&tmp);
+        assert!(
+            yaml.contains(
+                "  motor: { part: tt-motor-1-48, at: [0.05, 0.06, 0.011] }\n  \
+                 motor_2: { part: tt-motor-1-48, at: [0.05, -0.06, 0.011], turn: 180 }\n"
+            ),
+            "{yaml}"
+        );
+        assert_eq!(assembly(&edit).drive, None);
+
+        // A wheel goes on the closest motor without one: the right first.
+        for at in [[0.05, -0.09], [0.05, 0.09]] {
+            let target = window.on_top(&edit, at);
+            let row = window.row(&mut edit, "wheel-65mm");
+            window.drag(&mut edit, row, target);
+            reread(&tmp, &mut edit);
+        }
+        let yaml = robot_yaml(&tmp);
+        assert!(
+            yaml.contains(
+                "  wheel: { part: wheel-65mm, on: motor_2 }\n  \
+                 wheel_2: { part: wheel-65mm, on: motor }\n"
+            ),
+            "{yaml}"
+        );
+        // It drives.
+        let robot = assembly(&edit);
+        let drive = robot.drive.as_ref().expect("a drive");
+        assert!((drive.track - 0.12).abs() < 1e-9, "{}", drive.track);
+        assert_eq!(robot.notes, Vec::<String>::new());
+        assert_eq!(robot.nodes[0].name, "base");
     }
 
     #[test]
@@ -992,17 +1305,23 @@ nodes:
         let robot = assembly(&edit);
         let library = Library::builtin();
         let part = |id: &str| library.get(id).unwrap();
-        let place = |id: &str, point: Option<Point>| {
-            let key = key_for(part(id).kind).to_owned();
-            placement(part(id), key, Some(&robot), point)
+        let place = |robot: &Assembly, id: &str, spot: Option<Spot>| {
+            let (entry, part) = Dragged::Part(id.to_owned()).entry(library, false).unwrap();
+            placement(entry, &part, key_for(&part).to_owned(), Some(robot), spot)
         };
         let top = robot.top();
-        let point = Point::new(top[0] - 0.0412, top[1] + 0.0274);
+        let on_base = |x: f64, y: f64| {
+            Some(Spot {
+                point: Point::new(top[0] + x, top[1] + y),
+                on_base: true,
+            })
+        };
+        let spot = on_base(-0.0412, 0.0274);
 
         // A board goes where it is dropped, on a grid of 5 mm.
-        let pi = place("raspberry-pi-4b", Some(point)).unwrap();
+        let pi = place(&robot, "raspberry-pi-4b", spot).unwrap();
         assert_eq!(pi.key, "computer");
-        assert_eq!(pi.at_text(), "at: [-0.04, 0.025]");
+        assert_eq!(pi.hint(), "at: [-0.04, 0.025]");
         assert_eq!(
             pi.fields(),
             vec![
@@ -1010,32 +1329,73 @@ nodes:
                 ("at".to_owned(), json!([-0.04, 0.025])),
             ]
         );
-        assert_eq!(
-            place("raspberry-pi-4b", None),
-            Err("drop it on the chassis".to_owned())
-        );
+        let refused = place(&robot, "raspberry-pi-4b", None).unwrap_err();
+        assert_eq!(refused, "drop it on `base`, the base: parts go on its top");
+        let beside = spot.map(|spot| Spot {
+            on_base: false,
+            ..spot
+        });
+        assert!(place(&robot, "raspberry-pi-4b", beside).is_err());
         // A caster goes on the chassis's caster mount, while it is free.
-        let caster = place("ball-caster", Some(point)).unwrap();
-        assert_eq!(caster.at, Some(At::Mount("caster".to_owned())));
-        // A robot has one chassis; motors and wheels come with the drive.
-        let refused = place("chassis-4wd-acrylic", Some(point)).unwrap_err();
+        let caster = place(&robot, "ball-caster", spot).unwrap();
+        assert_eq!(caster.entry.at, Some(At::Mount("caster".to_owned())));
+        // The motor mounts are taken: a motor stands on the top, turned
+        // around on the right.
+        let motor = place(&robot, "jga25-370-encoder", on_base(0.0, -0.05)).unwrap();
+        assert_eq!(motor.hint(), "at: [0, -0.05, 0.013]  turn: 180");
+        // Each motor has its wheel.
+        let refused = place(&robot, "wheel-65mm", spot).unwrap_err();
         assert!(
-            refused.contains("already has a chassis, `chassis`"),
+            refused.starts_with("a wheel goes on the shaft of a motor"),
             "{refused}"
         );
-        let refused = place("jga25-370-encoder", Some(point)).unwrap_err();
-        assert!(refused.contains("the drive `base`"), "{refused}");
-        // Without a robot, only a chassis can start one.
-        let chassis = placement(
-            part("chassis-2wd-acrylic"),
-            "chassis".to_owned(),
-            None,
-            None,
+        // Even a second chassis kit can go on the robot.
+        assert!(place(&robot, "chassis-4wd-acrylic", spot).is_ok());
+
+        // On the chassis alone, a motor takes the closest free mount, and
+        // the robot's only driver powers it.
+        let (_tmp, edit) = project(
+            "name: rover\nparts:\n  base: { part: chassis-2wd-acrylic }\n  \
+             driver: { part: l298n, at: [-0.06, 0] }\nnodes:\n  brain:\n    use: avoid\n",
         );
+        let chassis = assembly(&edit);
+        let top = chassis.top();
+        let right = Some(Spot {
+            point: Point::new(top[0], top[1] - 0.05),
+            on_base: true,
+        });
+        let motor = place(&chassis, "tt-motor-1-48", right).unwrap();
+        assert_eq!(motor.hint(), "at: motor_right  power: driver");
+        let left = place(&chassis, "tt-motor-1-48", None).unwrap();
+        assert_eq!(left.entry.at, Some(At::Mount("motor_left".to_owned())));
+
+        // Without a robot, any part starts one, where it is.
+        let (entry, chassis) = Dragged::Part("chassis-2wd-acrylic".to_owned())
+            .entry(library, true)
+            .unwrap();
+        let first = placement(entry, &chassis, BASE.to_owned(), None, None).unwrap();
         assert_eq!(
-            chassis.unwrap().fields(),
+            first.fields(),
             vec![("part".to_owned(), json!("chassis-2wd-acrylic"))]
         );
+        assert_eq!(part("chassis-2wd-acrylic").kind, Kind::Chassis);
+        // A basic shape starts with sizes: a plate as the base, a bar on
+        // a robot.
+        let (entry, plate) = Dragged::Shape("box").entry(library, true).unwrap();
+        assert_eq!(plate.name, "box 200 × 150 × 3 mm, PLA");
+        assert_eq!(entry.size, Some(vec![0.2, 0.15, 0.003]));
+        let (_, bar) = Dragged::Shape("box").entry(library, false).unwrap();
+        assert_eq!(key_for(&bar), "box");
+        for name in SHAPES {
+            assert!(
+                Dragged::Shape(name).entry(library, false).is_some(),
+                "{name}"
+            );
+            assert!(
+                Dragged::Shape(name).entry(library, true).is_some(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1045,13 +1405,15 @@ nodes:
         assert_eq!(snap(0.0451), 0.045);
         assert_eq!(number(0.0).to_string(), "0");
         assert_eq!(number(snap(0.0451)).to_string(), "0.045");
+        assert_eq!(millimeters(0.0105), 0.011);
+        assert_eq!(millimeters(0.011), 0.011);
     }
 
     #[test]
     fn a_part_gets_a_name_no_node_or_part_has() {
         let (tmp, mut edit) = project(ROVER);
         let mut window = Window::new(&mut edit);
-        // `brain` is a node, `base` the drive: a second lidar is `lidar_2`.
+        // `brain` is a node, `base` a part: a second lidar is `lidar_2`.
         for at in [[0.04, 0.0], [-0.04, 0.0]] {
             let target = window.on_top(&edit, at);
             let row = window.row(&mut edit, "rplidar-a1");

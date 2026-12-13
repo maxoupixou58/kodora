@@ -341,7 +341,7 @@ fn start_simulator(
 }
 
 /// What the simulator says of a robot made of parts: how fast it goes
-/// and why, what its lidars are.
+/// and why, what its lidars are, and its notes.
 fn parts_lines(parts: &kodora_parts::Assembly) -> Vec<String> {
     let mut lines = Vec::new();
     match &parts.drive {
@@ -360,7 +360,8 @@ fn parts_lines(parts: &kodora_parts::Assembly) -> Vec<String> {
                 ));
             }
         }
-        None => lines.push("the robot has no drive: it does not move".to_owned()),
+        None => lines
+            .push("the robot does not drive: it needs wheels on motors on both sides".to_owned()),
     }
     for lidar in &parts.lidars {
         lines.push(format!(
@@ -374,6 +375,9 @@ fn parts_lines(parts: &kodora_parts::Assembly) -> Vec<String> {
             lidar.config.range_max
         ));
     }
+    // What the robot does not do as it may seem: wheels that do not
+    // drive, a lidar that leans.
+    lines.extend(parts.notes.iter().map(|note| format!("note: {note}")));
     lines
 }
 
@@ -1070,6 +1074,56 @@ mod tests {
                 line("published 2", Level::Info),
                 line("Traceback (most recent call last):", Level::Error),
             ]
+        );
+    }
+
+    #[test]
+    fn the_simulator_explains_the_robot_made_of_parts() {
+        let entries = |yaml: &str| serde_saphyr::from_str(yaml).unwrap();
+        let library = kodora_parts::Library::builtin();
+        let robot = kodora_parts::Assembly::build(
+            &entries(
+                "base: { part: chassis-2wd-acrylic }\n\
+                 motor_left: { part: tt-motor-1-48, at: motor_left }\n\
+                 motor_right: { part: tt-motor-1-48, at: motor_right }\n\
+                 wheel_left: { part: wheel-65mm, on: motor_left }\n\
+                 wheel_right: { part: wheel-65mm, on: motor_right }\n",
+            ),
+            library,
+        )
+        .unwrap();
+        let lines = parts_lines(&robot);
+        assert!(
+            lines[0].starts_with("base: top speed 0.85 m/s"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("  because nothing powers `motor_left`"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[2].ends_with("have no encoders: no /odom"),
+            "{lines:?}"
+        );
+
+        // One wheel: it does not drive, and says why.
+        let robot = kodora_parts::Assembly::build(
+            &entries(
+                "base: { part: chassis-2wd-acrylic }\n\
+                 motor: { part: tt-motor-1-48, at: motor_left }\n\
+                 wheel: { part: wheel-65mm, on: motor }\n",
+            ),
+            library,
+        )
+        .unwrap();
+        let lines = parts_lines(&robot);
+        assert_eq!(
+            lines[0],
+            "the robot does not drive: it needs wheels on motors on both sides"
+        );
+        assert!(
+            lines[1].starts_with("note: the wheels on motors (`wheel`) are on one side only"),
+            "{lines:?}"
         );
     }
 }

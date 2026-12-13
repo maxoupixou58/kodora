@@ -117,8 +117,11 @@ def test_a_robot_made_of_parts_moves_as_its_parts_allow(tmp_path: Path) -> None:
     robot = project(
         tmp_path,
         "name: rover\nparts:\n"
-        "  chassis: { part: chassis-2wd-acrylic }\n"
-        "  base: { drive: differential, motors: tt-motor-1-48, wheels: wheel-65mm }\n"
+        "  base: { part: chassis-2wd-acrylic }\n"
+        "  motor_left: { part: tt-motor-1-48, at: motor_left }\n"
+        "  motor_right: { part: tt-motor-1-48, at: motor_right }\n"
+        "  wheel_left: { part: wheel-65mm, on: motor_left }\n"
+        "  wheel_right: { part: wheel-65mm, on: motor_right }\n"
         "  lidar: { part: ld19, at: [0.03, 0, 0.002] }\n"
         "simulator:\n  world: world.yaml\n  noise: false\n"
         "nodes:\n  probe:\n    run: nodes/probe.py\n",
