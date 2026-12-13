@@ -328,7 +328,7 @@ pub(crate) fn mirrored(
 /// frame), on the part `holder`, now at `holder_frame`: its mirrored
 /// mount when `entry` was at a mount and the part has the mount of the
 /// other side right there, else a point from the holder's anchor.
-fn place(entry: &mut Entry, holder: &Placed, holder_frame: Frame3, world: Frame3) {
+pub(crate) fn place(entry: &mut Entry, holder: &Placed, holder_frame: Frame3, world: Frame3) {
     let near = |frame: &Frame3| frame.origin.iter().all(|value| value.abs() < 1e-6);
     if let Some(At::Mount(name)) = &entry.at {
         let other = swapped(name);

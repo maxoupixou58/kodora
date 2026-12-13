@@ -220,8 +220,15 @@ stranger. The blocks that remain become:
     follows the pointer until a click puts it down), M adds its mirror
     image on the other side: the second motor of a car, with its wheel,
     at the kit's other mount. Ctrl+Z undoes each in one step.
-  - **R3b.** A part dropped on any face of another is fixed on it, turned
-    to that face; a part selected is moved by dragging it.
+  - **R3b, done.** A part dropped on any face of another is fixed `on:`
+    it, against the face under the pointer, on a grid of 5 mm (1 mm
+    where 5 would put it off the face): on a top it stands, under a
+    plate it hangs, against a side a sensor looks out of it and a
+    motor's shaft comes out of it, any other part puts its bottom
+    against it. A motor still takes a free motor mount of a kit, a wheel
+    the motor under the pointer. A part selected is moved by dragging
+    it, with the parts on it; a copy keeps how it was turned on a face
+    that faces the same way.
   - **R3c.** Mechanical joints, the eleven standard joints of kinematic
     diagrams (ISO 3952): fixed, revolute, prismatic, cylindrical,
     helical, spherical, universal, planar, sphere-cylinder,

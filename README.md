@@ -315,9 +315,11 @@ running system, in tabs, even without a simulator:
 - **Robot**: the simulator, when there is one, seen from above or in 3D.
 - **Build** (in a project): the robot made of parts in 3D, with the library
   of parts beside it by type (Sensors › Lidars, then the models). Drag a
-  part onto the robot to add it to robot.yaml. Click a part to see its
-  card and change it; X removes it, R turns it, Shift+D copies it, M adds
-  its mirror image on the other side; Ctrl+Z undoes.
+  part onto any face of the robot to add it to robot.yaml: it is fixed on
+  the part under the pointer, turned to its face. Click a part to see its
+  card and change it; drag it to move it, X removes it, R turns it,
+  Shift+D copies it, M adds its mirror image on the other side; Ctrl+Z
+  undoes.
 
 ![The Graph tab: the cards of the simulator and the avoid node, wired by their topics, with each topic's rate and latest value, and the parameters of avoid as fields](docs/images/debug-window.png)
 

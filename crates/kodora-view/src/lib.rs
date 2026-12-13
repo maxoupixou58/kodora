@@ -38,6 +38,7 @@ mod logs_tab;
 mod node_card;
 mod panel;
 mod parts_edit;
+mod placing;
 mod project;
 mod robot;
 mod runner;

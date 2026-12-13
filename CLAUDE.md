@@ -63,6 +63,8 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      scene3d.rs (blocks in 3D), build_tab.rs (the
                      Build tab: the parts library, the robot in 3D, a
                      part dragged onto the robot, selected, its keys) +
+                     placing.rs (where a part dropped goes: on the face
+                     under the pointer, turned to it) +
                      build_card.rs (the card of the part selected) +
                      parts_edit.rs (parts removed, turned, copied and
                      mirrored with the parts on them),
@@ -241,11 +243,21 @@ Key decisions:
   names. A part is dragged with egui's drag and drop; the robot is built
   again with it (drawn tinted) and, once dropped, a line is added to
   `parts:` (`Change::AddPart`, a key no node or part has). The first part
-  dropped is the base (`base`); then a part goes on the base's top where it
-  is dropped (`at` on a grid of 5 mm, lifted to stand on it), a motor on a
-  free `motor_…` mount or on the top (turned on the right), a wheel `on:`
-  the closest motor without one, and a motor's or a driver's only possible
-  power source becomes its `power:`. A click selects a part (orange
+  dropped is the base (`base`); then a part goes `on:` the part under the
+  pointer, against the face under it (`placing.rs`; the face is picked by
+  ray, `scene3d::pick_hit`): turned to the face (on a top it stands, under
+  a plate it hangs, against a side a sensor looks out and a motor's shaft
+  comes out, any other part puts its bottom on it), its nearest point on
+  the face, `at` on a grid of 5 mm along the face (1 mm, or as it is,
+  where 5 would put it off the face). A motor goes on a free `motor_…`
+  mount of the part under the pointer (on a top or under a bottom, its
+  shaft outward), a wheel `on:` the motor under the pointer or the
+  closest one without a wheel, and a motor's or a driver's only possible
+  power source becomes its `power:`. A part selected is moved by dragging
+  it (`Action::Grab`, then `Moved`: placed again with the parts on it,
+  which are not under the pointer and leave their mounts free); a copy or
+  a part moved keeps how it was turned on a face that faces the same
+  way. A click selects a part (orange
   edges) and opens its card on the right, always there so that the robot
   does not move on the screen: where it is and how it is turned (mm and
   degrees), a shape's sizes, material and colour, its `power:`, its

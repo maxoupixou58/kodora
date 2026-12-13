@@ -110,10 +110,13 @@ nodes:
 ```
 
 The Build tab of the window writes these lines: the first part dropped
-is the base, a motor goes on a free mount, a wheel on the closest motor.
-It changes them too: a click on a part opens its card (where it is, its
-sizes, what powers it), X removes it with the parts on it, R turns it,
-Shift+D copies it and M adds its mirror image on the other side
+is the base; then a part goes `on:` the part under the pointer, against
+its face (a sensor on a side looks out of it, a part under a plate hangs
+from it), a motor on a free mount of a kit, a wheel on the motor under
+the pointer. It changes them too: a click on a part opens its card
+(where it is, its sizes, what powers it), a part selected is dragged
+elsewhere, X removes it with the parts on it, R turns it, Shift+D
+copies it and M adds its mirror image on the other side
 (`motor_left` gives `motor_right`, at the kit's other mount).
 
 - **The first part is the reference**, as the fixed part of an assembly

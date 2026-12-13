@@ -203,19 +203,6 @@ impl Camera {
         }
     }
 
-    /// The point of the level plane at `height` under `at`, a point of
-    /// `screen`; nothing when the plane is not in front of the camera
-    /// there.
-    pub fn on_plane(&self, screen: Rect, at: Pos2, height: f32) -> Option<Vec3> {
-        let lens = Lens::new(self, screen);
-        let ray = lens.ray(at);
-        if ray.z.abs() < 1e-6 {
-            return None;
-        }
-        let distance = (height - lens.eye.z) / ray.z;
-        (distance > 0.0).then(|| lens.eye + ray * distance)
-    }
-
     /// Comes closer by `factor` (more than 1), or goes away (less than 1).
     pub fn zoom(&mut self, factor: f32) {
         self.distance = (self.distance / factor).clamp(0.05, 200.0);
@@ -366,6 +353,11 @@ impl Place {
     /// The point `local`, given along the solid's own axes.
     pub fn point(&self, local: Vec3) -> Vec3 {
         self.origin + self.x * local.x + self.y * local.y + self.z * local.z
+    }
+
+    /// The direction `local`, given along the solid's own axes.
+    fn direction(&self, local: Vec3) -> Vec3 {
+        self.x * local.x + self.y * local.y + self.z * local.z
     }
 
     /// The direction `world`, along the solid's own axes.
@@ -638,6 +630,73 @@ impl Form {
     }
 }
 
+impl Form {
+    /// How far the ray from `from` in the direction `dir` (along its own
+    /// axes) goes before it meets the form, and the direction out of the
+    /// face it meets there, of length 1.
+    fn hit_normal(&self, from: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
+        match *self {
+            Form::Box { .. } | Form::Cylinder { .. } | Form::Sphere { .. } => {
+                let t = self.hit(from, dir)?;
+                Some((t, self.normal(from + dir * t)))
+            }
+            // The others by the triangle met.
+            Form::Torus { .. } | Form::Pyramid { .. } | Form::Cone { .. } => {
+                let mut nearest: Option<(f32, Vec3)> = None;
+                self.faces(|corners, _| {
+                    for k in 1..corners.len() - 1 {
+                        let [a, b, c] = [corners[0], corners[k], corners[k + 1]];
+                        if let Some(t) = triangle_hit([a, b, c], from, dir)
+                            && nearest.is_none_or(|(best, _)| t < best)
+                        {
+                            nearest = Some((t, (b - a).cross(c - a).normalized()));
+                        }
+                    }
+                });
+                nearest
+            }
+        }
+    }
+
+    /// The direction out of a box, a cylinder or a ball at `point`, a
+    /// point of its surface: out of the face it is the closest to.
+    fn normal(&self, point: Vec3) -> Vec3 {
+        match *self {
+            Form::Box { size } => {
+                let middle = point - Vec3::UP * (size.z / 2.0);
+                let half = size * 0.5;
+                let away = [
+                    (
+                        half.x - middle.x.abs(),
+                        Vec3::new(middle.x.signum(), 0.0, 0.0),
+                    ),
+                    (
+                        half.y - middle.y.abs(),
+                        Vec3::new(0.0, middle.y.signum(), 0.0),
+                    ),
+                    (
+                        half.z - middle.z.abs(),
+                        Vec3::new(0.0, 0.0, middle.z.signum()),
+                    ),
+                ];
+                away.into_iter()
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map_or(Vec3::UP, |(_, normal)| normal)
+            }
+            Form::Cylinder { radius, height } => {
+                let side = radius - point.x.hypot(point.y);
+                if point.z.min(height - point.z) < side.abs() {
+                    Vec3::new(0.0, 0.0, if point.z < height / 2.0 { -1.0 } else { 1.0 })
+                } else {
+                    Vec3::new(point.x, point.y, 0.0).normalized()
+                }
+            }
+            Form::Sphere { radius } => (point - Vec3::UP * radius).normalized(),
+            _ => Vec3::UP,
+        }
+    }
+}
+
 /// How far the ray from `from` in the direction `dir` goes before it
 /// meets `triangle`, if it does (the Möller–Trumbore test).
 fn triangle_hit([a, b, c]: [Vec3; 3], from: Vec3, dir: Vec3) -> Option<f32> {
@@ -704,6 +763,13 @@ impl Solid {
         // Along the solid's own axes, distances stay the same.
         let from = self.place.direction_in(origin - self.place.origin);
         self.form.hit(from, self.place.direction_in(dir))
+    }
+
+    /// The same, with the direction out of the face met.
+    fn hit_normal(&self, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
+        let from = self.place.direction_in(origin - self.place.origin);
+        let (t, normal) = self.form.hit_normal(from, self.place.direction_in(dir))?;
+        Some((t, self.place.direction(normal)))
     }
 }
 
@@ -916,6 +982,40 @@ fn shade(color: Color32, facing: f32, lit: bool) -> Color32 {
 fn scale(color: Color32, factor: f32) -> Color32 {
     let channel = |value: u8| (f32::from(value) * factor).round().clamp(0.0, 255.0) as u8;
     Color32::from_rgb(channel(color.r()), channel(color.g()), channel(color.b()))
+}
+
+/// The face of a block under the pointer: which block, where, and the
+/// direction out of the face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hit {
+    /// The block, by its index in the scene's blocks.
+    pub index: usize,
+    pub point: Vec3,
+    /// Out of the face, of length 1.
+    pub normal: Vec3,
+}
+
+/// The face under `at`, a point of `screen`: on the nearest block.
+pub fn pick_hit(camera: &Camera, scene: &Scene, screen: Rect, at: Pos2) -> Option<Hit> {
+    let lens = Lens::new(camera, screen);
+    let dir = lens.ray(at);
+    scene
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let (t, normal) = block.solid.hit_normal(lens.eye, dir)?;
+            Some((
+                t,
+                Hit {
+                    index,
+                    point: lens.eye + dir * t,
+                    normal,
+                },
+            ))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, hit)| hit)
 }
 
 /// The block under `at`, a point of `screen`: the nearest one.
@@ -1200,6 +1300,66 @@ mod tests {
     }
 
     #[test]
+    fn the_face_under_the_pointer_says_which_way_it_faces() {
+        let camera = Camera::fit(4.0, 4.0);
+        let lens = Lens::new(&camera, screen());
+        let toward = |point: Vec3| lens.project(point).unwrap().0;
+        let plate = Block {
+            solid: Solid::cuboid(Vec3::new(2.0, 2.0, 0.0), Vec3::new(1.0, 1.0, 0.2), 0.3),
+            color: Color32::GRAY,
+            name: "plate".to_owned(),
+        };
+        let rod = Block {
+            solid: Solid::cylinder(Vec3::new(2.0, 1.0, 0.0), 0.1, 0.6, Vec3::UP),
+            color: Color32::GRAY,
+            name: "rod".to_owned(),
+        };
+        let scene = Scene {
+            blocks: vec![plate, rod],
+            ..Scene::default()
+        };
+        let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-3;
+        // The plate's top: up, at the height of its top.
+        let top = pick_hit(&camera, &scene, screen(), toward(Vec3::new(2.1, 2.2, 0.2))).unwrap();
+        assert_eq!(top.index, 0);
+        assert!(close(top.normal, Vec3::UP), "{top:?}");
+        assert!((top.point.z - 0.2).abs() < 1e-3, "{top:?}");
+        // The rod's side, seen from the south: toward the camera, level.
+        let side = pick_hit(&camera, &scene, screen(), toward(Vec3::new(2.0, 0.9, 0.3))).unwrap();
+        assert_eq!(side.index, 1);
+        assert!(
+            side.normal.z.abs() < 1e-3 && side.normal.y < -0.9,
+            "{side:?}"
+        );
+        // Its top.
+        let end = pick_hit(&camera, &scene, screen(), toward(Vec3::new(2.0, 1.0, 0.6))).unwrap();
+        assert!(close(end.normal, Vec3::UP), "{end:?}");
+        // A pyramid's face, by its triangles: out of it, toward the camera.
+        let pyramid = Scene {
+            blocks: vec![Block {
+                solid: Solid {
+                    form: Form::Pyramid {
+                        size: Vec3::new(1.0, 1.0, 1.0),
+                    },
+                    place: Place::standing(Vec3::new(2.0, 2.0, 0.0), 0.0),
+                },
+                color: Color32::GRAY,
+                name: "pyramid".to_owned(),
+            }],
+            ..Scene::default()
+        };
+        let face = pick_hit(
+            &camera,
+            &pyramid,
+            screen(),
+            toward(Vec3::new(2.0, 1.75, 0.5)),
+        )
+        .unwrap();
+        assert!(face.normal.y < -0.5 && face.normal.z > 0.3, "{face:?}");
+        assert!(face.normal.dot(camera.eye() - face.point) > 0.0);
+    }
+
+    #[test]
     fn the_nearest_block_under_the_pointer_is_picked() {
         let camera = Camera::fit(4.0, 4.0);
         let scene = Scene {
@@ -1288,19 +1448,6 @@ mod tests {
         camera.pan(vec2(0.0, 30.0), screen());
         let below = camera.project(point, screen()).unwrap().0;
         assert!(below.y > after.y + 15.0, "{after:?} → {below:?}");
-    }
-
-    #[test]
-    fn the_pointer_finds_its_point_on_a_plane() {
-        let mut camera = Camera::fit(1.0, 1.0);
-        camera.orbit(vec2(40.0, 20.0));
-        for point in [Vec3::new(0.3, 0.6, 0.05), Vec3::new(0.8, 0.1, 0.05)] {
-            let (at, _) = camera.project(point, screen()).unwrap();
-            let found = camera.on_plane(screen(), at, 0.05).unwrap();
-            assert!((found - point).length() < 1e-4, "{point:?} → {found:?}");
-        }
-        // Above the horizon, the floor is not under the pointer.
-        assert_eq!(camera.on_plane(screen(), pos2(400.0, -5000.0), 0.0), None);
     }
 
     #[test]

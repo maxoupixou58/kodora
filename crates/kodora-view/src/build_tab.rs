@@ -2,8 +2,8 @@
 //! parts beside it. The first part dropped is the robot's base, the
 //! reference the others are fixed on; each part dropped next is written
 //! in robot.yaml's `parts:` where it was dropped (Ctrl+Z undoes it): on
-//! the base's top, a motor on a free mount of a chassis kit, a wheel on
-//! the shaft of the closest motor without one. The robot shown is the
+//! the part under the pointer, against its face (see `placing`). A click
+//! selects a part, a drag moves the part selected. The robot shown is the
 //! one `kd run` builds from robot.yaml, so what is seen here is what is
 //! simulated.
 
@@ -16,16 +16,16 @@ use eframe::egui::{
 };
 use kodora_core::msgs::Pose;
 use kodora_parts::{
-    Assembly, At, CATEGORIES, Entry, Kind, Library, Material, Part, SHAPES, Sizes, Turn, shape_part,
+    Assembly, CATEGORIES, Entry, Library, Material, Part, SHAPES, Sizes, shape_part,
 };
 use kodora_project::edit::Change;
-use kodora_sim::geometry::{Point, polygon_contains};
-use serde_json::Value;
+use kodora_sim::{Block3, Frame3, RobotLook};
 
 use crate::build_card::{self, CardAction};
 use crate::graph_edit::{ProjectGraph, unique_name};
 use crate::graph_tab::{REDO, UNDO};
 use crate::parts_edit;
+use crate::placing::{self, BASE, Hit, Target, key_for};
 use crate::robot::{BACKGROUND, FLOOR, parts_3d};
 use crate::scene3d::{self, Camera, Floor, Scene, Vec3};
 use crate::style::{ERROR, GOOD, MUTED, WARNING};
@@ -33,12 +33,8 @@ use crate::style::{ERROR, GOOD, MUTED, WARNING};
 /// The floor under the robot, in meters (a square), and its grid.
 const FLOOR_SIZE: f32 = 0.6;
 const GRID_STEP: f32 = 0.05;
-/// Parts are placed on a grid of this many millimeters.
-const SNAP_MM: f64 = 5.0;
 /// The part being placed is drawn in its colours mixed with this one.
 const GHOST: Color32 = Color32::from_rgb(120, 230, 150);
-/// The name of the first part, the reference the others are fixed on.
-const BASE: &str = "base";
 
 /// What is dragged from the library.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,228 +106,6 @@ fn shape_label(name: &str) -> &'static str {
     }
 }
 
-/// Where a part dropped on the robot goes, as robot.yaml says it.
-#[derive(Debug, Clone, PartialEq)]
-struct Placement {
-    /// Its name in `parts:`.
-    key: String,
-    /// Its entry: its part or its shape, and where it is.
-    entry: Entry,
-}
-
-impl Placement {
-    /// The fields of its line in robot.yaml, in the order they are
-    /// written: `{ part: …, on: …, at: [x, y], turn: 180, power: … }`.
-    fn fields(&self) -> Vec<(String, Value)> {
-        parts_edit::fields(&self.entry)
-    }
-
-    /// Where it goes, as shown while it is dragged: `on: motor_left`,
-    /// `at: [0.04, 0]  turn: 180`.
-    fn hint(&self) -> String {
-        let shown: Vec<String> = self
-            .fields()
-            .into_iter()
-            .filter(|(name, _)| ["on", "at", "turn", "power"].contains(&name.as_str()))
-            .map(|(name, value)| match value {
-                Value::String(text) => format!("{name}: {text}"),
-                value => format!("{name}: {}", value.to_string().replace(',', ", ")),
-            })
-            .collect();
-        shown.join("  ")
-    }
-}
-
-/// `meters` on the grid of [`SNAP_MM`] millimeters. Counted in whole
-/// millimeters, so that robot.yaml gets `0.045` and not `0.04500000001`.
-fn snap(meters: f64) -> f64 {
-    let millimeters = (meters * 1000.0 / SNAP_MM).round() * SNAP_MM;
-    millimeters / 1000.0
-}
-
-/// A length in whole millimeters, rounded up, for robot.yaml.
-fn millimeters(meters: f64) -> f64 {
-    // Less a hair: 0.011 m is not 11.000000001 mm, so not 12.
-    (meters * 1000.0 - 1e-6).ceil() / 1000.0
-}
-
-/// The name a part gets in `parts:`, before it is made unique.
-fn key_for(part: &Part) -> &'static str {
-    match part.kind {
-        Kind::Computer => "computer",
-        Kind::Microcontroller => "board",
-        Kind::Lidar => "lidar",
-        Kind::Distance => "distance",
-        Kind::Imu => "imu",
-        Kind::Line => "line_sensor",
-        Kind::Bumper => "bumper",
-        Kind::Camera => "camera",
-        Kind::Motor => "motor",
-        Kind::Servo => "servo",
-        Kind::Driver => "driver",
-        Kind::ServoDriver => "servo_driver",
-        Kind::Battery => "battery",
-        Kind::Regulator => "regulator",
-        Kind::Chassis => "chassis",
-        Kind::Wheel => "wheel",
-        Kind::Caster => "caster",
-        Kind::Shape => match part.id.as_str() {
-            "sphere" => "ball",
-            "torus" => "ring",
-            "cylinder" => "cylinder",
-            "pyramid" => "pyramid",
-            "cone" => "cone",
-            _ => "box",
-        },
-    }
-}
-
-/// Where the pointer is over the robot: the point under it on the plane
-/// of its base's top, in the robot's frame, and whether it is over the
-/// base.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Spot {
-    point: Point,
-    on_base: bool,
-}
-
-/// Where the part `part` of `entry` (before it is placed), named `key`,
-/// goes when it is dropped on `robot` (`None`: robot.yaml has no parts
-/// yet: it becomes the base), or why it cannot go there.
-fn placement(
-    entry: Entry,
-    part: &Part,
-    key: String,
-    robot: Option<&Assembly>,
-    spot: Option<Spot>,
-) -> Result<Placement, String> {
-    let Some(robot) = robot else {
-        return Ok(Placement { key, entry });
-    };
-    let mut entry = entry;
-    let base = robot.reference();
-    // On the base's top, where it is dropped, standing on it.
-    let on_top = |entry: &mut Entry| -> Result<f64, String> {
-        let spot = spot
-            .filter(|spot| spot.on_base)
-            .ok_or_else(|| format!("drop it on `{}`, the base: parts go on its top", base.key))?;
-        let top = robot.top();
-        let (x, y) = (snap(spot.point.x - top[0]), snap(spot.point.y - top[1]));
-        // A motor's origin is its shaft: it is lifted to stand on the top.
-        let lift = millimeters(-lowest(part).min(0.0));
-        entry.at = Some(At::Point(if lift > 0.0 {
-            vec![x, y, lift]
-        } else {
-            vec![x, y]
-        }));
-        Ok(y)
-    };
-    match part.kind {
-        Kind::Wheel => {
-            let motor = free_motor(robot, spot).ok_or(
-                "a wheel goes on the shaft of a motor that has none: put a motor on the robot \
-                 first",
-            )?;
-            entry.on = Some(motor.to_owned());
-        }
-        Kind::Motor => {
-            if let Some(mount) = free_mount(robot, "motor_", spot) {
-                entry.at = Some(At::Mount(mount));
-            } else if on_top(&mut entry)? < 0.0 {
-                // On the right, its shaft points to the right.
-                entry.turn = Some(Turn::Around(180.0));
-            }
-        }
-        Kind::Caster => match free_mount(robot, "caster", spot) {
-            Some(mount) => entry.at = Some(At::Mount(mount)),
-            None => {
-                on_top(&mut entry)?;
-            }
-        },
-        _ => {
-            on_top(&mut entry)?;
-        }
-    }
-    entry.power = power_for(robot, part.kind);
-    Ok(Placement { key, entry })
-}
-
-/// The lowest point of `part` from its origin (m): below 0 for a motor,
-/// whose origin is its shaft.
-fn lowest(part: &Part) -> f64 {
-    part.shape
-        .iter()
-        .map(|block| {
-            let (form, frame) = block.solid();
-            let block = kodora_sim::Block3 {
-                name: String::new(),
-                form,
-                frame,
-                color: [0; 3],
-            };
-            block.bottom()
-        })
-        .fold(0.0, f64::min)
-}
-
-/// The motor of `robot` without a wheel closest to `spot` (the first one
-/// without a spot).
-fn free_motor(robot: &Assembly, spot: Option<Spot>) -> Option<&str> {
-    let free = robot.parts.iter().filter(|placed| {
-        placed.part.kind == Kind::Motor
-            && !robot.parts.iter().any(|other| {
-                other.part.kind == Kind::Wheel && other.on.as_deref() == Some(&placed.key)
-            })
-    });
-    let distance = |placed: &&kodora_parts::Placed| {
-        spot.map_or(0.0, |spot| {
-            let [x, y, _] = placed.frame.origin;
-            (x - spot.point.x).hypot(y - spot.point.y)
-        })
-    };
-    free.min_by(|a, b| distance(a).total_cmp(&distance(b)))
-        .map(|placed| placed.key.as_str())
-}
-
-/// The mount of the base whose name starts with `prefix` that no part
-/// uses yet, closest to `spot` (the first one without a spot).
-fn free_mount(robot: &Assembly, prefix: &str, spot: Option<Spot>) -> Option<String> {
-    let base = robot.reference();
-    let used = |name: &str| {
-        robot.entries.values().any(|entry| {
-            entry.at == Some(At::Mount(name.to_owned()))
-                && entry.on.as_deref().is_none_or(|on| on == base.key)
-        })
-    };
-    let distance = |at: [f64; 3]| {
-        spot.map_or(0.0, |spot| {
-            let [x, y, _] = base.frame.point(at);
-            (x - spot.point.x).hypot(y - spot.point.y)
-        })
-    };
-    base.part
-        .mounts
-        .iter()
-        .filter(|(name, _)| name.starts_with(prefix) && !used(name))
-        .min_by(|(_, a), (_, b)| distance(a.at()).total_cmp(&distance(b.at())))
-        .map(|(name, _)| name.clone())
-}
-
-/// What powers a part of `kind` dropped on `robot`, when the robot has
-/// only one part that can: a motor's driver, a driver's battery, a
-/// servo's servo driver.
-fn power_for(robot: &Assembly, kind: Kind) -> Option<String> {
-    let sources = parts_edit::power_sources(kind);
-    let mut found = robot
-        .parts
-        .iter()
-        .filter(|placed| sources.contains(&placed.part.kind));
-    match (found.next(), found.next()) {
-        (Some(only), None) => Some(only.key.clone()),
-        _ => None,
-    }
-}
-
 /// The robot of robot.yaml, as last read.
 struct Built {
     /// The text of robot.yaml it was built from.
@@ -357,6 +131,9 @@ struct Carried {
     entries: Vec<(String, Entry)>,
     /// The part of the first.
     part: Part,
+    /// How the first was turned, in the robot's frame: the copy stays so
+    /// on a face that faces the same way.
+    frame: Frame3,
 }
 
 /// What the user asked for in the tab, done once it is drawn.
@@ -379,9 +156,17 @@ enum Action {
         entries: Vec<(String, Entry)>,
         done: String,
     },
+    /// Start moving this part: the pointer pressed on it is dragged.
+    Grab(String),
+    /// The part moved was let go: its entry where it goes (boxed: an
+    /// entry is large), or why it cannot go there.
+    Moved {
+        key: String,
+        entry: Result<Box<Entry>, String>,
+    },
     /// What was asked cannot be done, for this reason.
     Refused(String),
-    /// Put the parts carried away.
+    /// Put the parts carried away, or the part moved back.
     Cancel,
 }
 
@@ -402,6 +187,8 @@ pub struct BuildTab {
     draft: Option<Draft>,
     /// Parts copied, carried under the pointer.
     carried: Option<Carried>,
+    /// The part being moved, dragged with the pointer.
+    moving: Option<String>,
 }
 
 impl BuildTab {
@@ -455,6 +242,7 @@ impl BuildTab {
             selected,
             draft,
             carried,
+            moving,
         } = self;
         let library = built.as_ref().map(|built| &built.library);
         egui::Panel::left("build_library")
@@ -525,6 +313,7 @@ impl BuildTab {
             shown,
             selected: selected.as_deref(),
             carried: carried.as_ref(),
+            moving: moving.as_deref(),
         };
         let asked = egui::CentralPanel::no_frame()
             .show(ui, |ui| scene(ui, camera, edit, library, view))
@@ -537,15 +326,17 @@ impl BuildTab {
 
     /// The keys of the part selected: X (or Delete) removes it, R turns
     /// it (Shift+R: by 15°), Shift+D copies it, M mirrors it; Esc puts the
-    /// copy carried away, or selects nothing.
+    /// copy carried away or the part moved back, or selects nothing.
     fn keys(&self, ui: &egui::Ui, actions: &mut Vec<Action>) {
         let pressed = |key: Key, modifiers: Modifiers| {
             ui.input(|input| input.key_pressed(key) && input.modifiers == modifiers)
         };
         if pressed(Key::Escape, Modifiers::NONE) {
-            actions.push(match self.carried {
-                Some(_) => Action::Cancel,
-                None => Action::Select(None),
+            let busy = self.carried.is_some() || self.moving.is_some();
+            actions.push(if busy {
+                Action::Cancel
+            } else {
+                Action::Select(None)
             });
         }
         let Some(key) = self.selected.clone() else {
@@ -600,7 +391,22 @@ impl BuildTab {
         };
         match action {
             Action::Select(key) => self.selected = key,
-            Action::Cancel => self.carried = None,
+            Action::Cancel => (self.carried, self.moving) = (None, None),
+            Action::Grab(key) => self.moving = Some(key),
+            Action::Moved { key, entry } => {
+                self.moving = None;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(why) => return refused(edit, why),
+                };
+                let Some(now) = robot.and_then(|robot| robot.entries.get(&key)) else {
+                    return;
+                };
+                let changes = parts_edit::changes(&key, now, &entry);
+                if !changes.is_empty() {
+                    apply_all(edit, &changes, format!("moved `{key}`"));
+                }
+            }
             Action::Refused(why) => refused(edit, why),
             Action::Remove(key) => {
                 let Some(robot) = robot else { return };
@@ -645,6 +451,7 @@ impl BuildTab {
                 self.carried = Some(Carried {
                     entries,
                     part: placed.part.clone(),
+                    frame: placed.frame,
                 });
             }
             Action::Mirror(key) => {
@@ -855,12 +662,18 @@ struct View<'a> {
     shown: Option<&'a Assembly>,
     selected: Option<&'a str>,
     carried: Option<&'a Carried>,
+    /// The part being moved.
+    moving: Option<&'a str>,
 }
 
-/// Parts being added under the pointer, as they would be written.
+/// Parts being added or moved under the pointer, as they would be
+/// written.
 struct Adding {
     /// Their entries; the first is the one placed under the pointer.
     entries: Vec<(String, Entry)>,
+    /// The parts drawn tinted: those added, or the part moved and the
+    /// parts on it.
+    tinted: Vec<String>,
     /// Where the first goes: `on: motor_left`.
     hint: String,
 }
@@ -875,10 +688,12 @@ fn owners(robot: &Assembly) -> Vec<&str> {
         .collect()
 }
 
-/// The robot in 3D on a small floor, where parts are dropped, selected
-/// with a click, and put down when copied. A drag turns around it, a
-/// right or middle drag (or Shift and a drag) moves, the wheel zooms, a
-/// double-click shows it all again. Returns what the user asked for.
+/// The robot in 3D on a small floor, where parts are dropped against the
+/// face under the pointer, selected with a click, moved by dragging them
+/// once selected, and put down when copied. A drag elsewhere turns around
+/// it, a right or middle drag (or Shift and a drag) moves, the wheel
+/// zooms, a double-click shows it all again. Returns what the user asked
+/// for.
 fn scene(
     ui: &mut egui::Ui,
     camera: &mut Option<Camera>,
@@ -889,6 +704,9 @@ fn scene(
     let (area, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
     let response = ui.interact(area.rect, scene_id(), Sense::click_and_drag());
     let screen = response.rect;
+    // The robot stands in the middle of the floor, facing +x.
+    let middle = f64::from(FLOOR_SIZE) / 2.0;
+    let pose = Pose::planar(middle, middle, 0.0);
     // The robot from the front, a little to its right, close enough
     // for its parts to be seen.
     let fit = || {
@@ -903,7 +721,12 @@ fn scene(
     if response.double_clicked() {
         *camera = fit();
     }
-    camera.steer(ui, &response);
+    // A drag that starts on the part selected moves it; elsewhere it
+    // turns the view.
+    let grab = grabbed(ui, &response, camera, &pose, &view);
+    if grab.is_none() && view.moving.is_none() {
+        camera.steer(ui, &response);
+    }
     let camera = *camera;
 
     let config = edit.robot();
@@ -912,19 +735,38 @@ fn scene(
         _ => None,
     };
     let robot = view.robot;
-    // The robot stands in the middle of the floor, facing +x.
-    let middle = f64::from(FLOOR_SIZE) / 2.0;
-    let pose = Pose::planar(middle, middle, 0.0);
 
-    // What is dragged over the scene or carried, and where it would go.
+    // What is dragged over the scene, carried or moved, and where it
+    // would go.
     let pointer = ui.input(|input| input.pointer.latest_pos());
-    let spot_now = || pointer.and_then(|at| spot(&camera, screen, at, robot));
     let dragged = response.dnd_hover_payload::<Dragged>();
     let dropped = response.dnd_release_payload::<Dragged>();
     let held = dropped.clone().or(dragged);
     let from_library = held.is_some();
-    let adding: Option<Result<Adding, String>> = match (held, view.carried) {
-        (Some(held), _) => Some(match (library, config) {
+    let moving = view
+        .moving
+        .filter(|_| !from_library && view.carried.is_none());
+    // The part moved and the parts on it: their faces are not under the
+    // pointer, their mounts are free.
+    let moved: Vec<String> = match (moving, robot) {
+        (Some(key), Some(robot)) => parts_edit::subtree(robot, key),
+        _ => Vec::new(),
+    };
+    let placing = from_library || view.carried.is_some() || moving.is_some();
+    let hit = match (placing, robot, pointer) {
+        (true, Some(robot), Some(at)) if screen.contains(at) => {
+            face(&camera, screen, at, &pose, robot, &moved)
+        }
+        _ => None,
+    };
+    let target = Target {
+        robot,
+        hit: hit.as_ref(),
+        moved: &moved,
+        was: None,
+    };
+    let adding: Option<Result<Adding, String>> = match (held, view.carried, moving) {
+        (Some(held), _, _) => Some(match (library, config) {
             (Some(library), Some(config)) if problem.is_none() => {
                 match held.entry(library, robot.is_none()) {
                     Some((entry, part)) => {
@@ -932,8 +774,9 @@ fn scene(
                             Some(_) => unique_name(config, key_for(&part)),
                             None => unique_name(config, BASE),
                         };
-                        placement(entry, &part, key, robot, spot_now()).map(|placement| Adding {
+                        placing::placement(entry, &part, key, &target).map(|placement| Adding {
                             hint: placement.hint(),
+                            tinted: vec![placement.key.clone()],
                             entries: vec![(placement.key, placement.entry)],
                         })
                     }
@@ -945,30 +788,43 @@ fn scene(
                 None => "robot.yaml is still being read".to_owned(),
             }),
         }),
-        (None, Some(carried)) => carried.entries.first().map(|(key, first)| {
+        (None, Some(carried), _) => carried.entries.first().map(|(key, first)| {
             // Placed again where the pointer is, as a part of the library,
-            // with what powers it.
-            let mut entry = first.clone();
-            (entry.on, entry.at) = (None, None);
-            let (turn, power) = (entry.turn.take(), entry.power.take());
-            placement(entry, &carried.part, key.clone(), robot, spot_now()).map(|placement| {
-                let mut first = placement.entry.clone();
-                first.power = first.power.or(power);
-                // Turned as it was, but a motor: its side says how.
-                if carried.part.kind != Kind::Motor {
-                    first.turn = first.turn.or(turn);
-                }
-                let mut entries = vec![(placement.key.clone(), first)];
+            // turned as it was and with what powers it.
+            let target = Target {
+                was: Some(carried.frame),
+                ..target
+            };
+            placing::again(first, &carried.part, key.clone(), &target).map(|placement| {
+                let mut entries = vec![(placement.key.clone(), placement.entry.clone())];
                 entries.extend(carried.entries.iter().skip(1).cloned());
                 Adding {
                     hint: placement.hint(),
+                    tinted: entries.iter().map(|(key, _)| key.clone()).collect(),
                     entries,
                 }
             })
         }),
-        (None, None) => None,
+        (None, None, Some(key)) => robot.and_then(|robot| {
+            let placed = robot.placed(key)?;
+            let first = robot.entries.get(key)?;
+            let target = Target {
+                was: Some(placed.frame),
+                ..target
+            };
+            Some(
+                placing::again(first, &placed.part, key.to_owned(), &target).map(|placement| {
+                    Adding {
+                        hint: placement.hint(),
+                        tinted: moved.clone(),
+                        entries: vec![(placement.key, placement.entry)],
+                    }
+                }),
+            )
+        }),
+        (None, None, None) => None,
     };
-    // The robot with the parts added, as it would be built.
+    // The robot with the parts added or moved, as it would be built.
     let ghost: Option<Result<(Adding, Assembly), String>> = adding.map(|adding| {
         let adding = adding?;
         let library = library.ok_or("the parts are still being read")?;
@@ -989,33 +845,32 @@ fn scene(
         }),
         ..Scene::default()
     };
-    let (drawn, added): (Option<&Assembly>, Vec<&str>) = match &ghost {
-        Some(Ok((adding, built))) => (
-            Some(built),
-            adding.entries.iter().map(|(key, _)| key.as_str()).collect(),
-        ),
-        _ => (view.shown, Vec::new()),
+    let (drawn, tinted): (Option<&Assembly>, &[String]) = match &ghost {
+        Some(Ok((adding, built))) => (Some(built), &adding.tinted),
+        _ => (view.shown, &[]),
     };
     let owners = drawn.map(owners).unwrap_or_default();
     if let Some(drawn) = drawn {
         parts_3d(&mut scene, &pose, &drawn.look());
         for (index, (block, owner)) in scene.blocks.iter_mut().zip(&owners).enumerate() {
-            if added.contains(owner) {
+            if tinted.iter().any(|key| key == owner) {
                 block.color = mix(block.color, GHOST);
             } else if Some(*owner) == view.selected {
                 scene.selected.push(index);
             }
         }
     }
-    // Where parts can go, while one is dragged: the base's top.
-    if let (Some(_), Some(robot)) = (&ghost, robot) {
-        let outline = robot.outline(&robot.reference().key);
-        let height = robot.top()[2] as f32 + 0.001;
-        let lift =
-            |point: &Point| Vec3::new((point.x + middle) as f32, (point.y + middle) as f32, height);
-        for (a, b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
-            scene.lines.push((lift(a), lift(b), Stroke::new(1.5, GOOD)));
-        }
+    // The face under the pointer: a dot, and a line out of it.
+    if let Some(hit) = &hit {
+        let at = Vec3::new(
+            (hit.point[0] + middle) as f32,
+            (hit.point[1] + middle) as f32,
+            hit.point[2] as f32,
+        );
+        let [x, y, z] = hit.normal.map(|value| value as f32);
+        let out = at + Vec3::new(x, y, z) * 0.02;
+        scene.lines.push((at, out, Stroke::new(2.0, GOOD)));
+        scene.dots.push((at, 3.5, GOOD));
     }
 
     painter.rect_filled(screen, 0.0, BACKGROUND);
@@ -1035,11 +890,11 @@ fn scene(
         );
     }
     let help = if view.selected.is_some() {
-        "X: remove · R: turn (Shift+R: 15°) · Shift+D: copy · M: mirror · Esc: done · \
-         drag: turn the view · wheel: zoom · Ctrl+Z: undo"
+        "drag the part: move it onto any face · X: remove · R: turn (Shift+R: 15°) · Shift+D: \
+         copy · M: mirror · Esc: done · drag around it: turn the view · wheel: zoom · Ctrl+Z: undo"
     } else {
-        "drag a part from the library onto the robot · click: select · drag: turn · right \
-         drag: move · wheel: zoom · double-click: see all · Ctrl+Z: undo"
+        "drag a part from the library onto any face of the robot · click: select · drag: turn · \
+         right drag: move · wheel: zoom · double-click: see all · Ctrl+Z: undo"
     };
     // On as many lines as the view needs.
     let help = painter.layout(
@@ -1055,11 +910,12 @@ fn scene(
     );
     // What the parts would be, by the pointer.
     if let (Some(ghost), Some(at)) = (&ghost, pointer) {
-        let carrying = view.carried.is_some() && !from_library;
         let (text, color) = match ghost {
             Ok((adding, _)) => {
                 let mut text = format!("{}  {}", adding.entries[0].0, adding.hint);
-                if carrying {
+                if moving.is_some() {
+                    text.push_str("\nlet go: put it here · Esc: leave it where it was");
+                } else if !from_library {
                     text.push_str("\nclick: put it here · Esc: cancel");
                 }
                 (text, GOOD)
@@ -1074,6 +930,26 @@ fn scene(
             .on_hover_text_at_pointer(&scene.blocks[index].name);
     }
 
+    if let Some(key) = grab {
+        return Some(Action::Grab(key));
+    }
+    if let Some(key) = moving {
+        if response.drag_stopped() {
+            let entry = match ghost {
+                Some(Ok((mut adding, _))) => Ok(Box::new(adding.entries.swap_remove(0).1)),
+                Some(Err(why)) => Err(why),
+                None => Err("the robot is still being read".to_owned()),
+            };
+            return Some(Action::Moved {
+                key: key.to_owned(),
+                entry,
+            });
+        }
+        if !response.dragged() {
+            return Some(Action::Cancel);
+        }
+        return None;
+    }
     let put = dropped.is_some() || (view.carried.is_some() && response.clicked());
     if put {
         return match ghost {
@@ -1112,6 +988,88 @@ fn scene(
     None
 }
 
+/// The part selected, when a drag with the left button (without Shift)
+/// starts on it: it is moved. Not the reference, the robot's frame.
+fn grabbed(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    camera: &Camera,
+    pose: &Pose,
+    view: &View,
+) -> Option<String> {
+    let starts = response.drag_started_by(egui::PointerButton::Primary)
+        && !ui.input(|input| input.modifiers.shift)
+        && view.carried.is_none()
+        && view.moving.is_none();
+    if !starts {
+        return None;
+    }
+    let selected = view.selected?;
+    let shown = view.shown?;
+    if selected == shown.reference().key {
+        return None;
+    }
+    let pressed = ui.input(|input| input.pointer.press_origin())?;
+    let mut scene = Scene::default();
+    parts_3d(&mut scene, pose, &shown.look());
+    let index = scene3d::pick(camera, &scene, response.rect, pressed)?;
+    (owners(shown).get(index) == Some(&selected)).then(|| selected.to_owned())
+}
+
+/// The face under `at`, a point of `screen`, on a part of `robot` but
+/// those `moved`, in the robot's frame (the robot at `pose`, not turned).
+fn face(
+    camera: &Camera,
+    screen: Rect,
+    at: Pos2,
+    pose: &Pose,
+    robot: &Assembly,
+    moved: &[String],
+) -> Option<Hit> {
+    let mut keys = Vec::new();
+    let mut look = RobotLook::default();
+    for placed in robot
+        .parts
+        .iter()
+        .filter(|placed| !moved.contains(&placed.key))
+    {
+        for block in placed.blocks() {
+            keys.push(placed.key.as_str());
+            look.blocks.push(block);
+        }
+    }
+    let mut scene = Scene::default();
+    parts_3d(&mut scene, pose, &look);
+    let hit = scene3d::pick_hit(camera, &scene, screen, at)?;
+    let block: &Block3 = look.blocks.get(hit.index)?;
+    let point = [hit.point.x, hit.point.y, hit.point.z].map(f64::from);
+    Some(Hit {
+        key: keys.get(hit.index)?.to_string(),
+        block: block.clone(),
+        point: [
+            point[0] - pose.position.x,
+            point[1] - pose.position.y,
+            point[2],
+        ],
+        normal: cleaned([hit.normal.x, hit.normal.y, hit.normal.z]),
+    })
+}
+
+/// `normal` of length 1, without the noise of the view's `f32`: a face
+/// that faces up is written as facing up.
+fn cleaned(normal: [f32; 3]) -> [f64; 3] {
+    let normal = normal.map(|value| {
+        let value = f64::from(value);
+        if value.abs() < 1e-4 { 0.0 } else { value }
+    });
+    let length = normal.iter().map(|value| value * value).sum::<f64>().sqrt();
+    if length < 1e-9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        normal.map(|value| value / length)
+    }
+}
+
 /// The id of the 3D view, where parts are dropped.
 fn scene_id() -> egui::Id {
     egui::Id::unique("kodora_build_scene")
@@ -1130,22 +1088,6 @@ fn shape_id(name: &str) -> egui::Id {
 /// The id of the part `id` in the library, dragged onto the robot.
 fn part_id(id: &str) -> egui::Id {
     egui::Id::unique(("kodora_build_part", id))
-}
-
-/// Where `at`, a point of `screen`, is over the robot: the point under
-/// it on the plane of the base's top, in the robot's frame, and whether
-/// it is over the base.
-fn spot(camera: &Camera, screen: Rect, at: Pos2, robot: Option<&Assembly>) -> Option<Spot> {
-    if !screen.contains(at) {
-        return None;
-    }
-    let robot = robot?;
-    let top = robot.top();
-    let hit = camera.on_plane(screen, at, top[2] as f32)?;
-    let middle = f64::from(FLOOR_SIZE) / 2.0;
-    let point = Point::new(f64::from(hit.x) - middle, f64::from(hit.y) - middle);
-    let on_base = polygon_contains(&robot.outline(&robot.reference().key), point);
-    Some(Spot { point, on_base })
 }
 
 /// A part of the library, in one line: its name, then what it is. It is
@@ -1311,8 +1253,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use eframe::egui::{Key, Modifiers, PointerButton, vec2};
+    use kodora_parts::At;
     use kodora_project::config::FILE_NAME;
-    use serde_json::json;
 
     use super::*;
 
@@ -1577,7 +1519,9 @@ nodes:
         assert_eq!(
             edit.message,
             Some(Err(
-                "drop it on `base`, the base: parts go on its top".to_owned()
+                "drop it on a part of the robot: it goes against the face \
+                      under the pointer"
+                    .to_owned()
             ))
         );
     }
@@ -1617,9 +1561,15 @@ nodes:
         );
         assert_eq!(assembly(&edit).drive, None);
 
-        // A wheel goes on the closest motor without one: the right first.
-        for at in [[0.05, -0.09], [0.05, 0.09]] {
-            let target = window.on_top(&edit, at);
+        // A wheel goes on the motor it is dropped on: the right first.
+        for motor in ["motor_2", "motor"] {
+            let body = assembly(&edit)
+                .placed(motor)
+                .unwrap()
+                .blocks()
+                .next()
+                .unwrap();
+            let target = window.on_screen(body.center());
             let row = window.row(&mut edit, "wheel-65mm");
             window.drag(&mut edit, row, target);
             reread(&tmp, &mut edit);
@@ -1641,85 +1591,13 @@ nodes:
     }
 
     #[test]
-    fn each_kind_of_part_has_its_place() {
-        let (_tmp, edit) = project(ROVER);
-        let robot = assembly(&edit);
+    fn a_part_of_the_library_starts_as_its_entry() {
         let library = Library::builtin();
-        let part = |id: &str| library.get(id).unwrap();
-        let place = |robot: &Assembly, id: &str, spot: Option<Spot>| {
-            let (entry, part) = Dragged::Part(id.to_owned()).entry(library, false).unwrap();
-            placement(entry, &part, key_for(&part).to_owned(), Some(robot), spot)
-        };
-        let top = robot.top();
-        let on_base = |x: f64, y: f64| {
-            Some(Spot {
-                point: Point::new(top[0] + x, top[1] + y),
-                on_base: true,
-            })
-        };
-        let spot = on_base(-0.0412, 0.0274);
-
-        // A board goes where it is dropped, on a grid of 5 mm.
-        let pi = place(&robot, "raspberry-pi-4b", spot).unwrap();
-        assert_eq!(pi.key, "computer");
-        assert_eq!(pi.hint(), "at: [-0.04, 0.025]");
-        assert_eq!(
-            pi.fields(),
-            vec![
-                ("part".to_owned(), json!("raspberry-pi-4b")),
-                ("at".to_owned(), json!([-0.04, 0.025])),
-            ]
-        );
-        let refused = place(&robot, "raspberry-pi-4b", None).unwrap_err();
-        assert_eq!(refused, "drop it on `base`, the base: parts go on its top");
-        let beside = spot.map(|spot| Spot {
-            on_base: false,
-            ..spot
-        });
-        assert!(place(&robot, "raspberry-pi-4b", beside).is_err());
-        // A caster goes on the chassis's caster mount, while it is free.
-        let caster = place(&robot, "ball-caster", spot).unwrap();
-        assert_eq!(caster.entry.at, Some(At::Mount("caster".to_owned())));
-        // The motor mounts are taken: a motor stands on the top, turned
-        // around on the right.
-        let motor = place(&robot, "jga25-370-encoder", on_base(0.0, -0.05)).unwrap();
-        assert_eq!(motor.hint(), "at: [0, -0.05, 0.013]  turn: 180");
-        // Each motor has its wheel.
-        let refused = place(&robot, "wheel-65mm", spot).unwrap_err();
-        assert!(
-            refused.starts_with("a wheel goes on the shaft of a motor"),
-            "{refused}"
-        );
-        // Even a second chassis kit can go on the robot.
-        assert!(place(&robot, "chassis-4wd-acrylic", spot).is_ok());
-
-        // On the chassis alone, a motor takes the closest free mount, and
-        // the robot's only driver powers it.
-        let (_tmp, edit) = project(
-            "name: rover\nparts:\n  base: { part: chassis-2wd-acrylic }\n  \
-             driver: { part: l298n, at: [-0.06, 0] }\nnodes:\n  brain:\n    use: avoid\n",
-        );
-        let chassis = assembly(&edit);
-        let top = chassis.top();
-        let right = Some(Spot {
-            point: Point::new(top[0], top[1] - 0.05),
-            on_base: true,
-        });
-        let motor = place(&chassis, "tt-motor-1-48", right).unwrap();
-        assert_eq!(motor.hint(), "at: motor_right  power: driver");
-        let left = place(&chassis, "tt-motor-1-48", None).unwrap();
-        assert_eq!(left.entry.at, Some(At::Mount("motor_left".to_owned())));
-
-        // Without a robot, any part starts one, where it is.
         let (entry, chassis) = Dragged::Part("chassis-2wd-acrylic".to_owned())
             .entry(library, true)
             .unwrap();
-        let first = placement(entry, &chassis, BASE.to_owned(), None, None).unwrap();
-        assert_eq!(
-            first.fields(),
-            vec![("part".to_owned(), json!("chassis-2wd-acrylic"))]
-        );
-        assert_eq!(part("chassis-2wd-acrylic").kind, Kind::Chassis);
+        assert_eq!(chassis.kind, kodora_parts::Kind::Chassis);
+        assert_eq!(entry.part.as_deref(), Some("chassis-2wd-acrylic"));
         // A basic shape starts with sizes: a plate as the base, a bar on
         // a robot.
         let (entry, plate) = Dragged::Shape("box").entry(library, true).unwrap();
@@ -1740,22 +1618,13 @@ nodes:
     }
 
     #[test]
-    fn lengths_are_written_as_people_write_them() {
-        assert_eq!(snap(0.0412), 0.04);
-        assert_eq!(snap(-0.0274), -0.025);
-        assert_eq!(snap(0.0451), 0.045);
-        assert_eq!(parts_edit::number(0.0).to_string(), "0");
-        assert_eq!(parts_edit::number(snap(0.0451)).to_string(), "0.045");
-        assert_eq!(millimeters(0.0105), 0.011);
-        assert_eq!(millimeters(0.011), 0.011);
-    }
-
-    #[test]
     fn a_part_gets_a_name_no_node_or_part_has() {
         let (tmp, mut edit) = project(ROVER);
         let mut window = Window::new(&mut edit);
         // `brain` is a node, `base` a part: a second lidar is `lidar_2`.
-        for at in [[0.04, 0.0], [-0.04, 0.0]] {
+        // (The front one second: from the view, the first hides what is
+        // behind it.)
+        for at in [[-0.04, 0.0], [0.04, 0.0]] {
             let target = window.on_top(&edit, at);
             let row = window.row(&mut edit, "rplidar-a1");
             window.drag(&mut edit, row, target);
@@ -1763,7 +1632,7 @@ nodes:
         }
         let yaml = robot_yaml(&tmp);
         assert!(
-            yaml.contains("  lidar_2: { part: rplidar-a1, at: [-0.04, 0] }"),
+            yaml.contains("  lidar_2: { part: rplidar-a1, at: [0.04, 0] }"),
             "{yaml}"
         );
     }
@@ -1884,11 +1753,11 @@ nodes:
         // puts it down.
         window.key(&mut edit, Key::D, Modifiers::SHIFT);
         assert!(window.tab.carried.is_some());
-        let target = window.on_top(&edit, [-0.04, 0.03]);
+        let target = window.on_top(&edit, [0.07, 0.03]);
         window.click(&mut edit, target);
         let yaml = robot_yaml(&tmp);
         assert!(
-            yaml.contains("  lidar_2: { part: rplidar-a1, at: [-0.04, 0.03], turn: 105 }\n"),
+            yaml.contains("  lidar_2: { part: rplidar-a1, at: [0.07, 0.03], turn: 105 }\n"),
             "{yaml}"
         );
         assert!(window.tab.carried.is_none());
@@ -1922,5 +1791,80 @@ nodes:
         );
         window.key(&mut edit, Key::Escape, Modifiers::NONE);
         assert_eq!(window.tab.selected, None);
+    }
+
+    #[test]
+    fn a_part_dropped_on_a_side_looks_out_of_it() {
+        let (tmp, mut edit) = project(PLATE);
+        let mut window = Window::new(&mut edit);
+        // The front of the block, in its middle.
+        let row = window.row(&mut edit, "hc-sr04");
+        let block = assembly(&edit)
+            .placed("block")
+            .unwrap()
+            .blocks()
+            .next()
+            .unwrap();
+        let front = window.on_screen(block.frame.point([0.02, 0.0, 0.01]));
+        window.drag(&mut edit, row, front);
+        assert_eq!(
+            edit.message,
+            Some(Ok(
+                "added `distance` (HC-SR04 ultrasonic distance sensor) to robot.yaml".to_owned()
+            ))
+        );
+        reread(&tmp, &mut edit);
+        let robot = assembly(&edit);
+        let entry = &robot.entries["distance"];
+        assert_eq!(entry.on.as_deref(), Some("block"));
+        // Its board against the face (1 mm thick), from the block's top.
+        assert_eq!(entry.at, Some(At::Point(vec![0.021, 0.0, -0.01])));
+        assert_eq!(entry.turn, None);
+        let sensor = robot.placed("distance").unwrap();
+        assert!(sensor.frame.x[0] > 0.99, "it looks forward");
+    }
+
+    #[test]
+    fn a_part_selected_is_moved_by_dragging_it() {
+        let (tmp, mut edit) = project(HALF);
+        let mut window = Window::new(&mut edit);
+        window.tab.selected = Some("lidar".to_owned());
+        window.settle(&mut edit);
+        let lidar = |edit: &ProjectGraph| {
+            let robot = assembly(edit);
+            let block = robot.placed("lidar").unwrap().blocks().next().unwrap();
+            block.center()
+        };
+        let camera = window.tab.camera;
+
+        // Dragged from where it is to the back of the chassis: the view
+        // does not turn, robot.yaml changes once it is let go.
+        let from = window.on_screen(lidar(&edit));
+        let to = window.on_top(&edit, [-0.04, 0.03]);
+        window.drag(&mut edit, from, to);
+        let yaml = robot_yaml(&tmp);
+        assert!(
+            yaml.contains("  lidar: { part: rplidar-a1, at: [-0.04, 0.03] }\n"),
+            "{yaml}"
+        );
+        assert_eq!(edit.message, Some(Ok("moved `lidar`".to_owned())));
+        assert_eq!(window.tab.camera, camera);
+        assert_eq!(window.tab.moving, None);
+        window.key(&mut edit, Key::Z, Modifiers::COMMAND);
+        assert_eq!(robot_yaml(&tmp), HALF);
+        reread(&tmp, &mut edit);
+
+        // Let go beside the robot, it stays where it was.
+        let from = window.on_screen(lidar(&edit));
+        let floor = window.on_screen([0.22, 0.0, 0.0]);
+        window.drag(&mut edit, from, floor);
+        assert_eq!(robot_yaml(&tmp), HALF);
+        assert!(matches!(&edit.message, Some(Err(_))), "{:?}", edit.message);
+
+        // A drag that starts beside the part selected turns the view.
+        let beside = window.screen().left_top() + vec2(40.0, 40.0);
+        window.drag(&mut edit, beside, beside + vec2(60.0, 0.0));
+        assert_ne!(window.tab.camera, camera);
+        assert_eq!(robot_yaml(&tmp), HALF);
     }
 }
