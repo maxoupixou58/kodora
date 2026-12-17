@@ -8,8 +8,9 @@ Full context: [VISION.md](VISION.md) and [ROADMAP.md](ROADMAP.md).
 An open-source, simpler alternative to ROS 2: from a fresh laptop to a moving
 robot in five minutes, Windows first. Rust core, CLI and simulator; users
 write Python (later also visual blocks). Zenoh transport. ROS 2
-interoperability instead of reimplementing its ecosystem. Next: build the
-robot itself from a library of real parts (ROADMAP v0.5). License Apache-2.0.
+interoperability instead of reimplementing its ecosystem. The robot is
+built from a library of real parts (v0.5); next: talk to ROS 2 (ROADMAP
+v0.6). License Apache-2.0.
 
 Primary users right now: students. Every change is judged against one
 question: **does it keep the first five minutes simple?**

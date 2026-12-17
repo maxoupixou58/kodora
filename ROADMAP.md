@@ -154,7 +154,12 @@ changes a node's code, starts the robot and debugs it.
 
 ## v0.5 — "Build your robot" (parts library and 3D builder)
 
-**Status: in progress.** The prototype of the 3D view is built: the Robot
+**Status: done**: version 0.5.0, tagged `v0.5.0`. Tested on Linux (the Rust
+and Python tests, the window on a virtual screen) and by the CI on Windows
+and Linux; not yet tried by hand on a Windows PC. Not on PyPI yet and no
+public release. What it does not do yet is listed under R6 below.
+
+The prototype of the 3D view came first: the Robot
 tab shows the simulated world and robot in 3D (blocks with flat shading,
 an orbit camera, the block under the pointer named), drawn with egui's
 painter and no new dependency. Its cost is small: under 100 faces for the

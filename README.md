@@ -5,11 +5,15 @@ obstacles in a few minutes, on Windows and Linux. Create, run and debug your
 robot in the Kodora app; write its nodes in Python. No ROS install, no build
 step, no workspace to source.
 
-> **Status: pre-alpha** (version 0.4.0). What v0.4 planned works: the Windows installer,
-> the app with its code editor and its node editor, Python nodes,
-> ready-made nodes, the 2D simulator and the debugging tools. Next, v0.5:
-> build your robot from real parts in a 3D view. See the
-> [roadmap](ROADMAP.md) and the [vision](VISION.md).
+> **Status: pre-alpha** (version 0.5.0). What v0.5 planned works: build
+> your robot from a library of real parts in a 3D view (cars, arms, any
+> mechanism with its joints), check that the real one would work, list
+> what to buy, and code it with `robot.lidar.closest()` or
+> `robot.shoulder.angle = 45`; the simulator moves its wheels, servos and
+> sensors. Also: the Windows installer, the app with its code editor and
+> its node editor, Python nodes, ready-made nodes and the debugging tools.
+> Next, v0.6: talk to ROS 2. See the [roadmap](ROADMAP.md) and the
+> [vision](VISION.md).
 
 ## Install
 
@@ -153,7 +157,7 @@ kd run
 ```
 
 ```text
-kodora 0.4.0 · robot `my_robot` · 1 node(s) + simulator · router 127.0.0.1:53012
+kodora 0.5.0 · robot `my_robot` · 1 node(s) + simulator · router 127.0.0.1:53012
 [sim ] world worlds/room.yaml (8 × 6 m), robot at (1.0, 1.0)
 [sim ] base: top speed 0.33 m/s, turns at up to 3.7 rad/s
 [sim ]   because 7.2 V from the battery `battery` less 1.8 V lost in the L298N dual motor driver (board) = 5.4 V on 6 V motors: 97 rpm × π × 0.065 m = 0.33 m/s

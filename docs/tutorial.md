@@ -969,7 +969,7 @@ parts:
 > kd new arm --template robot-arm
 > cd arm
 > kd run
-kodora 0.4.0 · robot `arm` · 1 node(s) + simulator · router 127.0.0.1:42509
+kodora 0.5.0 · robot `arm` · 1 node(s) + simulator · router 127.0.0.1:42509
 [sim ] world worlds/table.yaml (3 × 2 m), robot at (1.5, 1.0)
 [sim ] the robot stays where it is: only wheels on motors, on both sides, drive it
 [sim ] robot: 0.81 kg, about 117 EUR, `battery` lasts about 1.0 h (2.4 A)
