@@ -165,3 +165,33 @@ def test_the_arm_moves_when_the_robot_runs(arm: Path) -> None:
     assert "the robot stays where it is" in out, out
     # main.py reads back the angles the simulator turned its servos to.
     assert "[main] shoulder at " in out, out
+
+
+def test_distance_sensors_and_an_imu_measure_when_the_robot_runs(rover: Path) -> None:
+    robot_yaml = rover / "robot.yaml"
+    sensors = (
+        "  sonar:       { part: hc-sr04, at: [0.09, 0, 0], power: regulator, port: pi.gpio }\n"
+        "  imu:         { part: mpu-6050, power: regulator, port: pi.i2c }\n"
+    )
+    robot_yaml.write_text(robot_yaml.read_text().replace("nodes:\n", sensors + "nodes:\n", 1))
+    (rover / "main.py").write_text(
+        "from kodora import Robot\n"
+        "\n"
+        "robot = Robot()\n"
+        "\n"
+        "\n"
+        "@robot.every(seconds=1.0)\n"
+        "def report() -> None:\n"
+        "    heading = robot.imu.heading\n"
+        "    if heading is not None:\n"
+        "        print(f'sonar {robot.sonar.range:.2f} m, heading {heading:.0f} deg')\n"
+        "\n"
+        "\n"
+        "robot.spin()\n"
+    )
+    result = kd_run(rover, seconds=8)
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    # The room's start: the robot heads 0.6 rad (34 degrees).
+    assert "heading 34 deg" in out, out
+    assert "[main] sonar " in out, out

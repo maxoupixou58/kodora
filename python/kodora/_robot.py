@@ -12,7 +12,7 @@ from typing import Any
 from kodora import _core
 from kodora._errors import PartError
 from kodora._node import Node, Publisher
-from kodora.msgs import Float64, JointState, LaserScan, Odometry, Pose, Twist
+from kodora.msgs import Float64, Imu, JointState, LaserScan, Odometry, Pose, Range, Twist
 
 
 class Part:
@@ -155,6 +155,38 @@ class Part:
             key=lambda i: abs(math.remainder(scan.angle(i) - wanted, math.tau)),
         )
         return scan.ranges[index]
+
+    # -- distance sensor --------------------------------------------------------
+
+    @property
+    def range(self) -> float:
+        """What the distance sensor sees (m): the closest thing in its cone;
+        ``math.inf`` when nothing is within its range, or before its first
+        measure."""
+        measure: Range | None = self._listen("range", Range, "is a distance sensor")
+        return math.inf if measure is None else measure.range
+
+    # -- IMU --------------------------------------------------------------------
+
+    @property
+    def measure(self) -> Imu | None:
+        """The latest measure of the IMU (an ``Imu``), or ``None`` before
+        the first one."""
+        return self._listen("imu", Imu, "is an IMU")
+
+    @property
+    def heading(self) -> float | None:
+        """Where the robot heads, from the IMU (degrees, turning left is
+        positive), or ``None`` before its first measure."""
+        measure = self.measure
+        return None if measure is None else math.degrees(measure.orientation.z)
+
+    @property
+    def turn(self) -> float | None:
+        """How fast the robot turns, from the IMU (rad/s, left is positive),
+        or ``None`` before its first measure."""
+        measure = self.measure
+        return None if measure is None else measure.angular_velocity.z
 
     # -- servo ------------------------------------------------------------------
 

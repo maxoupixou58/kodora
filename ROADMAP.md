@@ -270,10 +270,11 @@ stranger. The blocks that remain become:
   angles of all of them on `/joint_states`; the parts on a servo, and a
   lidar on it (a turret), turn with it, in 2D and 3D. `robot.shoulder.angle
   = 45` in `main.py`. New standard messages `Float64`, `JointState`,
-  `Range`, `Imu`. A robot-arm template (three MG996R on a PCA9685). Not
+  `Range`, `Imu`. A robot-arm template (three MG996R on a PCA9685).
+  Distance sensors (`/<sensor>/range`, `robot.sonar.range`, their cones in
+  the window) and IMUs (`/imu`, `robot.imu.heading`) in the simulator. Not
   yet: a servo in a closed loop (a gripper whose fingers are linked) is
-  not turned; the world editor; the distance sensors and the IMU in the
-  simulator.
+  not turned; the world editor; cameras, line sensors and bumpers.
 
 **Goal**: a student builds their robot from real parts with industry
 references, in a simplified 3D digital twin made of coloured blocks, then

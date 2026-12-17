@@ -299,6 +299,24 @@ turned, and its `notes` say so. A robot without wheels on motors on both
 sides stays where it is: the window shows it up close, without the keys
 that drive.
 
+## Sensors in the simulator
+
+- **Distance sensors** (ultrasonic, infrared, time of flight) look along
+  their x, as a lidar: the simulator casts five rays across their
+  `field_of_view` (15° when the part does not say) and the closest hit
+  within `range_min` to `range_max` is the measure, published as `Range`
+  on `/<sensor>/range` at their `rate` (20 Hz when the part does not say).
+  Nothing in range is `+inf`, as in ROS 2. On a servo, they turn with it.
+  The window draws their cones.
+- **IMUs** publish `Imu` on `/imu` at their `rate` (50 Hz when the part
+  does not say): the robot's heading (the true one: the simulated IMU does
+  not drift), how fast it turns and its acceleration, forward and towards
+  the inside of a turn, without gravity, with a little noise. The
+  simulated robot changes speed at once, so a start is one step of large
+  acceleration. Mounted turned, an IMU still measures in the robot's axes.
+- Cameras, line sensors and bumpers are not simulated yet: their parts
+  are built and checked, but publish nothing.
+
 ## In the code: `Robot()`
 
 `main.py` gets one handle per part, named as in `parts:`:
@@ -325,6 +343,8 @@ robot.spin()
 | the reference, when it drives | `drive(speed, turn)`, `stop()`, `pose`, `odom`, `max_speed`, `max_turn` |
 | a lidar                   | `closest(width, towards)`, `distance(angle)`, `scan` (angles in degrees) |
 | a servo                   | `angle` (read: where it is; set: where to go, in degrees), `asked`, `min_angle`, `max_angle` |
+| a distance sensor         | `range`: the closest thing in its cone (m), `math.inf` when nothing |
+| an IMU                    | `heading` (degrees), `turn` (rad/s), `measure` (the `Imu` message)     |
 | every part                | `name`, `part`, `kind`                                                 |
 
 A handle listens or publishes when it is first used: messages go straight

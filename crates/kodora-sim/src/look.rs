@@ -391,6 +391,9 @@ fn normalized(v: [f64; 3]) -> [f64; 3] {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RobotTopics {
     pub scans: Vec<ScanTopic>,
+    /// The topics of its distance sensors, and where they are.
+    #[serde(default)]
+    pub ranges: Vec<ScanTopic>,
     /// `None`: the robot has no encoders, so no odometry.
     pub odom: Option<String>,
     /// Where the servos' angles are published (`/joint_states`); `None`:
@@ -436,6 +439,7 @@ impl Default for RobotTopics {
                 moved_by: Vec::new(),
                 frame: Frame3::default(),
             }],
+            ranges: Vec::new(),
             odom: Some("/odom".to_owned()),
             joints: None,
             still: false,

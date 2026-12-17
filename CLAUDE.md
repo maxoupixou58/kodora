@@ -277,6 +277,12 @@ Key decisions:
   collisions between parts. A robot that does not drive is `still` in its
   topics: the window shows it up close, with its servos' angles, without
   the keys that drive. Python handles take degrees; the wire, radians.
+- Sensors: a distance sensor is a lidar of five rays across its field of
+  view (`SimConfig::rangers`, `LidarMount`), the closest hit published as
+  `Range` on `/<sensor>/range` (`+inf`: nothing in range); an IMU
+  publishes `Imu` on `/imu` from the robot's true motion (no drift, a
+  little noise). Both are nodes named as their parts; the window draws
+  the cones. Cameras, line sensors and bumpers publish nothing yet.
 - The Graph tab is a node editor, used like Blender's but with a look of
   its own: a space zoomed and moved by hand (`canvas.rs`, not
   `egui::Scene`, whose text blurs), nodes as cards that fold (outputs on

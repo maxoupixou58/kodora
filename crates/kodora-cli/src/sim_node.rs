@@ -20,8 +20,10 @@
 //! has one node per part instead, named as in `parts:`: each lidar
 //! publishes its `/scan` at its own rate, the drive listens to `/cmd_vel`
 //! and publishes `/odom` if its motors have encoders, with the topics
-//! renamed by robot.yaml, and each servo listens to `/<servo>/angle`
-//! (`Float64`, radians). The hidden node `_sim` keeps `/sim/pose`,
+//! renamed by robot.yaml, each distance sensor publishes `/<sensor>/range`
+//! (`Range`) and each IMU `/imu` (`Imu`) at their rates, and each servo
+//! listens to `/<servo>/angle` (`Float64`, radians). The hidden node `_sim`
+//! keeps `/sim/pose`,
 //! `/sim/reset`, the world and the keyboard, and publishes where the servos
 //! are on `/joint_states` (`JointState`, 25 Hz).
 
@@ -31,7 +33,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kodora_core::log::{Level, LogBook};
-use kodora_core::msgs::{Empty, Float64, JointState, LaserScan, Message, Odometry, Pose, Twist};
+use kodora_core::msgs::{
+    Empty, Float64, Imu, JointState, LaserScan, Message, Odometry, Pose, Range, Twist,
+};
 use kodora_core::{Inbox, Node, Offer, Publisher, Received, Service};
 use kodora_parts::Assembly;
 use kodora_sim::{RobotTopics, SimConfig, SimInfo, Simulation};
@@ -73,6 +77,10 @@ struct Running {
     /// `None`: the robot has no encoders.
     odom: Option<Publisher>,
     scans: Vec<Scan>,
+    /// The distance sensors, and the IMUs (their `index` is unused: the
+    /// simulator measures the robot's motion once for all).
+    ranges: Vec<Scan>,
+    imus: Vec<Scan>,
     /// The subscriber of each servo's angle, and the servo's index; where
     /// the servos are (`None`: the robot has none).
     servos: Vec<(u64, usize)>,
@@ -84,8 +92,8 @@ struct Running {
     reported_publish_error: bool,
 }
 
-/// A lidar's publisher: it publishes the turns of the lidar `index` of the
-/// simulation, every `every` steps.
+/// A sensor's publisher: it publishes the measures of the sensor `index`
+/// of the simulation (a lidar's turns...), every `every` steps.
 struct Scan {
     publisher: Publisher,
     index: usize,
@@ -127,6 +135,8 @@ impl SimNode {
         let mut subscribers = vec![];
         let mut nodes = Vec::new();
         let mut scans = Vec::new();
+        let mut ranges = Vec::new();
+        let mut imus = Vec::new();
         let mut servos = Vec::new();
         let odom = match parts {
             None => {
@@ -168,6 +178,24 @@ impl SimNode {
                     });
                     nodes.push(node);
                 }
+                for (index, ranger) in parts.rangers.iter().enumerate() {
+                    let node = connect(&ranger.key)?;
+                    ranges.push(Scan {
+                        publisher: node.publisher(&ranger.topic("range"), Range::schema())?,
+                        index,
+                        every: steps(ranger.config.rate),
+                    });
+                    nodes.push(node);
+                }
+                for (index, imu) in parts.imus.iter().enumerate() {
+                    let node = connect(&imu.key)?;
+                    imus.push(Scan {
+                        publisher: node.publisher(&imu.topic("imu"), Imu::schema())?,
+                        index,
+                        every: steps(imu.rate),
+                    });
+                    nodes.push(node);
+                }
                 for (index, servo) in parts.servos.servos.iter().enumerate() {
                     let Some(topic) = parts.servo_topic(&servo.name) else {
                         continue;
@@ -205,6 +233,8 @@ impl SimNode {
             pose,
             odom,
             scans,
+            ranges,
+            imus,
             servos,
             joints,
             told: Vec::new(),
@@ -279,6 +309,20 @@ impl Running {
                     && let Some(measured) = self.sim.scan(index)
                 {
                     self.publish(Which::Scan(scan), &measured.to_value());
+                }
+            }
+            for range in 0..self.ranges.len() {
+                let (index, every) = (self.ranges[range].index, self.ranges[range].every);
+                if steps.is_multiple_of(every)
+                    && let Some(measured) = self.sim.range(index)
+                {
+                    self.publish(Which::Range(range), &measured.to_value());
+                }
+            }
+            for imu in 0..self.imus.len() {
+                if steps.is_multiple_of(self.imus[imu].every) {
+                    let measured = self.sim.imu();
+                    self.publish(Which::Imu(imu), &measured.to_value());
                 }
             }
             // Keep pace with real time. After a long pause (computer
@@ -363,6 +407,8 @@ impl Running {
     fn publish(&mut self, which: Which, value: &kodora_core::Value) {
         let publisher = match which {
             Which::Scan(scan) => self.scans.get(scan).map(|scan| &scan.publisher),
+            Which::Range(range) => self.ranges.get(range).map(|range| &range.publisher),
+            Which::Imu(imu) => self.imus.get(imu).map(|imu| &imu.publisher),
             Which::Odom => self.odom.as_ref(),
             Which::Pose => Some(&self.pose),
             Which::Joints => self.joints.as_ref(),
@@ -392,8 +438,10 @@ impl Running {
 
 #[derive(Clone, Copy)]
 enum Which {
-    /// The publisher number `n` of `scans`.
+    /// The publisher number `n` of `scans`, `ranges`, `imus`.
     Scan(usize),
+    Range(usize),
+    Imu(usize),
     Odom,
     Pose,
     Joints,
@@ -460,7 +508,9 @@ mod tests {
              motor_right: { part: jga25-370-encoder, at: motor_right }\n  \
              wheel_left: { part: wheel-65mm, on: motor_left }\n  \
              wheel_right: { part: wheel-65mm, on: motor_right }\n  \
-             front: { part: ld19, at: [0.06, 0, 0], topics: { scan: front/scan } }\n",
+             front: { part: ld19, at: [0.06, 0, 0], topics: { scan: front/scan } }\n  \
+             sonar: { part: hc-sr04, at: [0.1, 0, 0] }\n  \
+             imu: { part: mpu-6050, at: [-0.03, 0, 0] }\n",
             dir.path(),
         )
         .unwrap();
@@ -474,11 +524,13 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let running = loop {
             let nodes = graph.nodes();
-            let ready = ["base", "front", HIDDEN_NAME].iter().all(|name| {
-                nodes
-                    .iter()
-                    .any(|node| node.name == *name && !node.publishers.is_empty())
-            });
+            let ready = ["base", "front", "sonar", "imu", HIDDEN_NAME]
+                .iter()
+                .all(|name| {
+                    nodes
+                        .iter()
+                        .any(|node| node.name == *name && !node.publishers.is_empty())
+                });
             if ready {
                 break nodes;
             }
@@ -495,6 +547,7 @@ mod tests {
         .unwrap();
         sim.stop();
         assert_eq!(info.topics.scans[0].topic, "/front/scan");
+        assert_eq!(info.topics.ranges[0].topic, "/sonar/range");
         assert_eq!(info.topics.odom.as_deref(), Some("/odom"));
         assert!(info.robot.is_some_and(|look| !look.blocks.is_empty()));
         assert!(

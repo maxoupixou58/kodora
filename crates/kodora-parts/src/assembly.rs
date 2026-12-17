@@ -226,7 +226,8 @@ pub struct Drive {
     topics: IndexMap<String, String>,
 }
 
-/// A lidar of the robot.
+/// A sensor of the robot that casts rays: a lidar, or a distance sensor
+/// (a few rays across its field of view, the closest is its measure).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lidar {
     /// Its key in `parts:`: the name of its node.
@@ -243,6 +244,17 @@ pub struct Lidar {
     /// move it, the outer one first, and its frame as built.
     pub moved_by: Vec<usize>,
     pub frame: Frame3,
+    topics: IndexMap<String, String>,
+}
+
+/// An inertial measurement unit (IMU) of the robot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImuSensor {
+    /// Its key in `parts:`: the name of its node.
+    pub key: String,
+    pub part: Part,
+    /// How many measures it publishes per second (Hz).
+    pub rate: f64,
     topics: IndexMap<String, String>,
 }
 
@@ -295,6 +307,10 @@ pub struct Assembly {
     pub mobility: Mobility,
     pub drive: Option<Drive>,
     pub lidars: Vec<Lidar>,
+    /// Its distance sensors, on `range`.
+    pub rangers: Vec<Lidar>,
+    /// Its IMUs, on `imu`.
+    pub imus: Vec<ImuSensor>,
     /// The outline of the robot seen from above (counter-clockwise).
     pub footprint: Vec<Point>,
     /// The parts that are nodes, in the order of robot.yaml.
@@ -536,6 +552,42 @@ impl Assembly {
             });
         }
 
+        // Distance sensors look along their x, as lidars; IMUs feel how the
+        // robot moves.
+        let mut rangers = Vec::new();
+        let mut imus = Vec::new();
+        for (index, placed) in placed.iter().enumerate() {
+            let renames = &entries[placed.key.as_str()].topics;
+            match placed.part.kind {
+                Kind::Distance => rangers.push(Lidar {
+                    key: placed.key.clone(),
+                    part: placed.part.clone(),
+                    at: Point::new(placed.frame.origin[0], placed.frame.origin[1]),
+                    yaw: placed.frame.yaw(),
+                    height: placed.frame.origin[2],
+                    config: range_config(&placed.part),
+                    moved_by: moved_by[index].clone(),
+                    frame: placed.frame,
+                    // A robot often has several: each on its own topic.
+                    topics: {
+                        let mut renamed = topics(&placed.key, renames, &["range"])?;
+                        (renamed.entry("/range".to_owned()))
+                            .or_insert_with(|| format!("/{}/range", placed.key));
+                        renamed
+                    },
+                }),
+                Kind::Imu => imus.push(ImuSensor {
+                    key: placed.key.clone(),
+                    part: placed.part.clone(),
+                    rate: (placed.part.spec("rate").and_then(Spec::typical))
+                        .filter(|rate| *rate > 0.0)
+                        .unwrap_or(IMU_RATE),
+                    topics: topics(&placed.key, renames, &["imu"])?,
+                }),
+                _ => {}
+            }
+        }
+
         // The topics each part has, renamed by robot.yaml: a lidar's
         // `scan`, the reference's `cmd_vel` and `odom` (it drives, once it
         // has wheels on motors).
@@ -544,6 +596,8 @@ impl Assembly {
             match parts[key.as_str()].kind {
                 Kind::Lidar => names.push("scan"),
                 Kind::Servo => names.push("angle"),
+                Kind::Distance => names.push("range"),
+                Kind::Imu => names.push("imu"),
                 _ => {}
             }
             if key == reference {
@@ -568,6 +622,8 @@ impl Assembly {
             mobility,
             drive,
             lidars,
+            rangers,
+            imus,
             nodes: Vec::new(),
             entries: entries.clone(),
             notes,
@@ -620,6 +676,12 @@ impl Assembly {
         };
         if let Some(lidar) = self.lidars.iter().find(|lidar| lidar.key == key) {
             publishers.push((lidar.topic("scan"), "LaserScan".to_owned()));
+        }
+        if let Some(ranger) = self.rangers.iter().find(|ranger| ranger.key == key) {
+            publishers.push((ranger.topic("range"), "Range".to_owned()));
+        }
+        if let Some(imu) = self.imus.iter().find(|imu| imu.key == key) {
+            publishers.push((imu.topic("imu"), "Imu".to_owned()));
         }
         if let Some(topic) = self.servo_topic(key) {
             subscribers.push((topic, "Float64".to_owned()));
@@ -677,6 +739,15 @@ impl Assembly {
                     frame: lidar.frame,
                 })
                 .collect(),
+            rangers: (self.rangers.iter())
+                .map(|ranger| LidarMount {
+                    config: ranger.config.clone(),
+                    at: ranger.at,
+                    yaw: ranger.yaw,
+                    moved_by: ranger.moved_by.clone(),
+                    frame: ranger.frame,
+                })
+                .collect(),
             servos: self.servos.clone(),
             noise,
             seed: None,
@@ -716,6 +787,12 @@ impl Assembly {
                 if let Some(lidar) = self.lidars.iter().find(|lidar| lidar.key == placed.key) {
                     topics.insert("scan".to_owned(), lidar.topic("scan"));
                 }
+                if let Some(ranger) = self.rangers.iter().find(|r| r.key == placed.key) {
+                    topics.insert("range".to_owned(), ranger.topic("range"));
+                }
+                if let Some(imu) = self.imus.iter().find(|imu| imu.key == placed.key) {
+                    topics.insert("imu".to_owned(), imu.topic("imu"));
+                }
                 let (mut min_angle, mut max_angle) = (None, None);
                 if let Some(topic) = self.servo_topic(&placed.key) {
                     topics.insert("angle".to_owned(), topic);
@@ -752,6 +829,16 @@ impl Assembly {
                     height: lidar.height,
                     moved_by: lidar.moved_by.clone(),
                     frame: lidar.frame,
+                })
+                .collect(),
+            ranges: (self.rangers.iter())
+                .map(|ranger| ScanTopic {
+                    topic: ranger.topic("range"),
+                    at: ranger.at,
+                    yaw: ranger.yaw,
+                    height: ranger.height,
+                    moved_by: ranger.moved_by.clone(),
+                    frame: ranger.frame,
                 })
                 .collect(),
             odom: self
@@ -803,6 +890,13 @@ impl Drive {
 
 impl Lidar {
     /// The topic the lidar publishes on, renamed by robot.yaml.
+    pub fn topic(&self, name: &str) -> String {
+        renamed(&self.topics, name)
+    }
+}
+
+impl ImuSensor {
+    /// The topic the IMU publishes on, renamed by robot.yaml.
     pub fn topic(&self, name: &str) -> String {
         renamed(&self.topics, name)
     }
@@ -1628,6 +1722,35 @@ fn source_voltage(
 }
 
 /// The settings of the simulated lidar, from the part's values.
+/// How many measures an IMU publishes per second when its part does not
+/// say (Hz): the simulator's own rate.
+const IMU_RATE: f64 = 50.0;
+
+/// The rays of a distance sensor across its field of view: the closest
+/// is its measure.
+const RANGE_RAYS: usize = 5;
+
+/// A distance sensor as the simulator casts it: a few rays across its
+/// field of view (15° when its part does not say), at its rate (20 Hz).
+fn range_config(part: &Part) -> LidarConfig {
+    let value = |name: &str| part.spec(name).and_then(Spec::typical);
+    let noise = value("accuracy").unwrap_or_default();
+    let noise_relative = value("accuracy_relative").unwrap_or_default() / 100.0;
+    LidarConfig {
+        rays: RANGE_RAYS,
+        range_min: value("range_min").unwrap_or(0.02),
+        range_max: value("range_max").unwrap_or(2.0),
+        field_of_view: value("field_of_view").unwrap_or(15.0).to_radians(),
+        noise: if noise == 0.0 && noise_relative == 0.0 {
+            0.01
+        } else {
+            noise
+        },
+        noise_relative,
+        rate: value("rate").filter(|rate| *rate > 0.0).unwrap_or(20.0),
+    }
+}
+
 fn lidar_config(part: &Part) -> LidarConfig {
     let value = |name: &str| part.spec(name).and_then(Spec::typical);
     let defaults = LidarConfig::default();
@@ -1667,9 +1790,9 @@ fn topics(
                 format!("in robot.yaml, `parts: {key}`: {message}"),
             )
             .with_fix(if names.is_empty() {
-                "it has no topics: only lidars (`scan`), servos (`angle`) and the reference, \
-                 the first part (`cmd_vel`, `odom`, once it drives), have topics; remove \
-                 `topics:`"
+                "it has no topics: only lidars (`scan`), distance sensors (`range`), IMUs \
+                 (`imu`), servos (`angle`) and the reference, the first part (`cmd_vel`, \
+                 `odom`, once it drives), have topics; remove `topics:`"
                     .to_owned()
             } else {
                 format!(
@@ -2148,6 +2271,54 @@ wheel_right: { part: wheel-65mm, on: motor_right }
         .unwrap();
         assert_eq!(robot.servo_topic("turret").as_deref(), Some("/head/turn"));
         assert_eq!(robot.servo_topic("base"), None);
+    }
+
+    #[test]
+    fn distance_sensors_and_imus_are_nodes() {
+        let robot = build(
+            "base:  { shape: box, size: [0.2, 0.15, 0.003] }\n\
+             sonar: { part: hc-sr04, at: [0.1, 0, 0] }\n\
+             tof:   { part: vl53l0x, at: [0, 0.07, 0], turn: [0, 0, 90], \
+                      topics: { range: left/range } }\n\
+             imu:   { part: mpu-6050 }\n",
+        )
+        .unwrap();
+        // The sonar as its datasheet says: 2 cm to 4 m in a cone of 15°.
+        let sonar = &robot.rangers[0];
+        assert_eq!(sonar.key, "sonar");
+        assert_eq!(
+            (sonar.config.range_min, sonar.config.range_max),
+            (0.02, 4.0)
+        );
+        assert!((sonar.config.field_of_view - 15f64.to_radians()).abs() < 1e-12);
+        assert_eq!(sonar.config.rate, 16.0);
+        // The other looks to the left.
+        let tof = &robot.rangers[1];
+        assert!((tof.yaw - PI / 2.0).abs() < 1e-9, "{}", tof.yaw);
+        assert_eq!(tof.topic("range"), "/left/range");
+        assert_eq!(robot.imus[0].rate, IMU_RATE);
+        let config = robot.sim_config(false);
+        assert_eq!(config.rangers.len(), 2);
+        // One node each.
+        let nodes: Vec<(&str, &str, &str)> = robot
+            .nodes
+            .iter()
+            .map(|node| {
+                let (topic, kind) = &node.publishers[0];
+                (node.name.as_str(), topic.as_str(), kind.as_str())
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                ("sonar", "/sonar/range", "Range"),
+                ("tof", "/left/range", "Range"),
+                ("imu", "/imu", "Imu"),
+            ]
+        );
+        let handles = robot.handles();
+        assert_eq!(handles[1].topics["range"], "/sonar/range");
+        assert_eq!(handles[3].topics["imu"], "/imu");
     }
 
     #[test]

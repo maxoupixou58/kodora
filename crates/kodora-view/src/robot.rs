@@ -8,7 +8,7 @@ use eframe::egui::{
     self, Color32, ColorImage, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle,
     TextureOptions, Vec2,
 };
-use kodora_core::msgs::{LaserScan, Pose};
+use kodora_core::msgs::{LaserScan, Pose, Range};
 use kodora_sim::geometry::{Point, Segment};
 use kodora_sim::{Block3, Form3, Grid, RobotLook, SimInfo, World};
 use std::time::Duration;
@@ -25,7 +25,12 @@ const OBSTACLE: Color32 = Color32::from_rgb(110, 116, 128);
 const ROBOT: Color32 = Color32::from_rgb(64, 156, 255);
 const LIDAR: Color32 = Color32::from_rgb(255, 84, 84);
 const LIDAR_RAY: Color32 = Color32::from_rgba_premultiplied(60, 20, 20, 40);
+/// A distance sensor's cone: what it sees, and its range when it sees
+/// nothing.
+const RANGE_SEEN: Color32 = Color32::from_rgba_premultiplied(90, 70, 20, 90);
+const RANGE_EMPTY: Color32 = Color32::from_rgba_premultiplied(90, 80, 50, 90);
 const ODOMETRY: Color32 = Color32::from_rgb(255, 170, 60);
+const RANGE: Color32 = Color32::from_rgb(230, 190, 70);
 const TRAIL: Color32 = Color32::from_rgba_premultiplied(32, 78, 128, 128);
 
 const WHEEL: Color32 = Color32::from_rgb(52, 55, 62);
@@ -224,6 +229,14 @@ impl RobotTab {
                     draw_scan(&painter, &view, origin, yaw, scan);
                 }
             }
+            for (index, range) in latest.ranges.iter().enumerate() {
+                if let Some((range, (at, yaw))) =
+                    range.as_ref().zip(sim.range_place(index, &angles))
+                {
+                    let (origin, yaw) = (on_robot(&pose, at), pose.yaw() + yaw);
+                    draw_range(&painter, &view, origin, yaw, range);
+                }
+            }
         }
         match (&sim.robot, running) {
             (Some(look), _) => {
@@ -262,6 +275,7 @@ impl RobotTab {
                 // Right to left: the last entry comes first. Only what the
                 // robot has.
                 let legend = [
+                    (RANGE, "distance sensor", !sim.topics.ranges.is_empty()),
                     (LIDAR, "lidar", !sim.topics.scans.is_empty()),
                     (
                         ODOMETRY,
@@ -463,6 +477,25 @@ fn draw_scan(painter: &Painter, view: &View, origin: Point, yaw: f64, scan: &Las
         let hit = view.to_screen(hit);
         painter.line_segment([start, hit], Stroke::new(1.0, LIDAR_RAY));
         painter.circle_filled(hit, 2.5, LIDAR);
+    }
+}
+
+/// A distance sensor's cone, to what it sees (filled) or to the end of its
+/// range (an outline, when it sees nothing).
+fn draw_range(painter: &Painter, view: &View, origin: Point, yaw: f64, range: &Range) {
+    let seen = range.range.is_finite();
+    let length = if seen { range.range } else { range.max_range };
+    let half = range.field_of_view / 2.0;
+    // The arc in a few segments.
+    let mut points = vec![view.to_screen(origin)];
+    for step in 0..=8 {
+        let angle = yaw - half + range.field_of_view * f64::from(step) / 8.0;
+        points.push(view.to_screen(origin + Point::from_angle(angle) * length));
+    }
+    if seen {
+        painter.add(Shape::convex_polygon(points, RANGE_SEEN, Stroke::NONE));
+    } else {
+        painter.add(Shape::closed_line(points, Stroke::new(1.0, RANGE_EMPTY)));
     }
 }
 
@@ -951,6 +984,7 @@ mod tests {
                     moved_by: Vec::new(),
                     frame: Frame3::default(),
                 }],
+                ranges: Vec::new(),
                 odom: None,
                 joints: None,
                 still: false,

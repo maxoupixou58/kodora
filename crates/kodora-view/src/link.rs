@@ -21,7 +21,7 @@ use eframe::egui;
 use kodora_core::diagnose::{self, Warning};
 use kodora_core::graph::{Graph, NodeInfo, TopicSummary, topics};
 use kodora_core::log::LogFeed;
-use kodora_core::msgs::{JointState, LaserScan, Message, Odometry, Pose, Twist};
+use kodora_core::msgs::{JointState, LaserScan, Message, Odometry, Pose, Range, Twist};
 use kodora_core::{Inbox, Node, Publisher, Subscriber};
 use kodora_sim::SimInfo;
 use kodora_sim::geometry::Point;
@@ -61,6 +61,9 @@ pub struct Latest {
     pub scans: Vec<Option<(Pose, LaserScan)>>,
     /// Where its servos are (`/joint_states`), if it has some.
     pub joints: Option<JointState>,
+    /// The latest measure of each distance sensor (in the order of
+    /// [`kodora_sim::RobotTopics::ranges`]).
+    pub ranges: Vec<Option<Range>>,
     /// Where the robot went, oldest first.
     pub trail: VecDeque<Point>,
     pub last_message: Option<Instant>,
@@ -83,6 +86,8 @@ struct SimTopics {
     scans: Vec<u64>,
     /// `None`: the robot has no servos.
     joints: Option<u64>,
+    /// One per distance sensor.
+    ranges: Vec<u64>,
 }
 
 /// What the window and its simulator thread share.
@@ -296,16 +301,25 @@ fn connect_simulator(node: &Node, shared: &Shared) -> Option<(Inbox, SimTopics)>
                 .ok()?,
         );
     }
+    let mut ranges = Vec::new();
+    for range in &info.topics.ranges {
+        ranges.push(
+            node.subscriber(&range.topic, Range::schema(), &inbox)
+                .ok()?,
+        );
+    }
     let ids = SimTopics {
         pose: pose.id(),
         odom: odom.as_ref().map(Subscriber::id),
         scans: scans.iter().map(Subscriber::id).collect(),
         joints: joints.as_ref().map(Subscriber::id),
+        ranges: ranges.iter().map(Subscriber::id).collect(),
     };
     let mut subscribers = vec![pose];
     subscribers.extend(odom);
     subscribers.extend(joints);
     subscribers.extend(scans);
+    subscribers.extend(ranges);
     let teleop = node.publisher("cmd_vel/teleop", Twist::schema()).ok()?;
     *lock(&shared.sim) = Some(SimLink {
         info: Arc::new(info),
@@ -352,6 +366,11 @@ fn receive(inbox: &Inbox, ids: &SimTopics, latest: &Mutex<Latest>, ctx: &egui::C
             latest.scans.resize(ids.scans.len(), None);
         }
         latest.scans[index] = latest.pose.zip(scan);
+    } else if let Some(index) = ids.ranges.iter().position(|id| *id == received.subscriber) {
+        if latest.ranges.len() < ids.ranges.len() {
+            latest.ranges.resize(ids.ranges.len(), None);
+        }
+        latest.ranges[index] = Range::from_value(&value);
     }
     latest.last_message = Some(Instant::now());
     drop(latest);

@@ -75,16 +75,26 @@ impl SimInfo {
     /// Where the lidar number `index` is on the robot, and where its angle
     /// 0 points (radians from the robot's front), the servos at `angles`.
     pub fn lidar_place(&self, index: usize, angles: &[f64]) -> Option<(geometry::Point, f64)> {
-        let scan = self.topics.scans.get(index)?;
+        Some(self.place(self.topics.scans.get(index)?, angles))
+    }
+
+    /// Where the distance sensor number `index` is on the robot, and where
+    /// it looks (radians from the robot's front), the servos at `angles`.
+    pub fn range_place(&self, index: usize, angles: &[f64]) -> Option<(geometry::Point, f64)> {
+        Some(self.place(self.topics.ranges.get(index)?, angles))
+    }
+
+    /// Where the sensor of `topic` is, turned by the servos at `angles`.
+    fn place(&self, topic: &ScanTopic, angles: &[f64]) -> (geometry::Point, f64) {
         match &self.robot {
-            Some(look) if !scan.moved_by.is_empty() => {
-                let posed = look.servos.pose(&scan.frame, &scan.moved_by, angles);
-                Some((
+            Some(look) if !topic.moved_by.is_empty() => {
+                let posed = look.servos.pose(&topic.frame, &topic.moved_by, angles);
+                (
                     geometry::Point::new(posed.origin[0], posed.origin[1]),
                     posed.yaw(),
-                ))
+                )
             }
-            _ => Some((scan.at, scan.yaw)),
+            _ => (topic.at, topic.yaw),
         }
     }
 

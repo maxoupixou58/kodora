@@ -3,7 +3,7 @@
 //! parts) or the outline of its parts, with any number of lidars, and
 //! encoders on its wheels or not.
 
-use kodora_core::msgs::{LaserScan, Odometry, Pose, Twist};
+use kodora_core::msgs::{Imu, LaserScan, Odometry, Pose, Range, Twist, Vector3};
 
 use crate::error::SimError;
 use crate::geometry::{Footprint, Point, wrap_angle};
@@ -23,6 +23,11 @@ pub const TELEOP_TIMEOUT: f64 = 0.3;
 /// Standard deviation of the error of each wheel speed measure, relative to
 /// the speed (2 %). It makes the odometry drift, as on a real robot.
 const WHEEL_NOISE: f64 = 0.02;
+
+/// Standard deviations of an IMU's errors: its turn (rad/s) and its
+/// acceleration (m/s²), of the order of an MPU-6050's.
+const GYRO_NOISE: f64 = 0.002;
+const ACCEL_NOISE: f64 = 0.02;
 
 /// The shape and limits of the simulated robot.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +72,9 @@ pub struct SimConfig {
     pub robot: RobotConfig,
     /// The lidars of the robot, each with its place.
     pub lidars: Vec<LidarMount>,
+    /// Its distance sensors: each a few rays across its field of view, the
+    /// closest hit is its measure.
+    pub rangers: Vec<LidarMount>,
     /// Its servos, and the parts they turn.
     pub servos: Servos,
     /// Add noise to the lidar and to the odometry, like real sensors.
@@ -80,6 +88,7 @@ impl Default for SimConfig {
         Self {
             robot: RobotConfig::default(),
             lidars: vec![LidarMount::default()],
+            rangers: Vec::new(),
             servos: Servos::default(),
             noise: true,
             seed: None,
@@ -115,6 +124,10 @@ pub struct Simulation {
     /// Where each servo is, and the angle it is asked for (radians).
     servo_angles: Vec<f64>,
     servo_targets: Vec<f64>,
+    /// How the robot really moves: forward (m/s) and turn (rad/s), and
+    /// how fast its forward speed changes (m/s²), for an IMU.
+    motion: (f64, f64),
+    acceleration: f64,
 }
 
 impl Simulation {
@@ -156,6 +169,8 @@ impl Simulation {
             teleop: None,
             touching: false,
             collisions: 0,
+            motion: (0.0, 0.0),
+            acceleration: 0.0,
         })
     }
 
@@ -194,6 +209,8 @@ impl Simulation {
         self.collisions = 0;
         self.servo_angles = self.config.servos.starts();
         self.servo_targets = self.servo_angles.clone();
+        self.motion = (0.0, 0.0);
+        self.acceleration = 0.0;
     }
 
     /// Asks the servo `index` to turn to `angle` (radians), within its
@@ -275,14 +292,16 @@ impl Simulation {
             self.yaw = target_yaw;
         }
         self.time += dt;
+        let real_speed = if moved { speed } else { 0.0 };
+        let real_turn = if turned { turn } else { 0.0 };
+        self.acceleration = (real_speed - self.motion.0) / dt;
+        self.motion = (real_speed, real_turn);
 
         // Odometry: integrate the wheel speeds, measured with a small error
         // and counted by the encoders.
         let Some(encoders) = robot.encoders else {
             return;
         };
-        let real_speed = if moved { speed } else { 0.0 };
-        let real_turn = if turned { turn } else { 0.0 };
         let half = robot.wheel_separation / 2.0;
         let (mut left, mut right) = (real_speed - real_turn * half, real_speed + real_turn * half);
         if self.config.noise {
@@ -332,7 +351,60 @@ impl Simulation {
     /// the robot; `None` if the robot has no such lidar.
     pub fn scan(&mut self, index: usize) -> Option<LaserScan> {
         let mount = self.config.lidars.get(index)?;
-        // On a servo, it scans from where the servo turned it.
+        let (position, yaw) = self.place(mount);
+        let rng = self.config.noise.then_some(&mut self.rng);
+        Some(mount.config.scan(&self.world, position, yaw, rng))
+    }
+
+    /// The measure of the distance sensor number `index`: the closest of
+    /// its rays, `+inf` when nothing is in its range (as ROS 2 does);
+    /// `None` if the robot has no such sensor.
+    pub fn range(&mut self, index: usize) -> Option<Range> {
+        let mount = self.config.rangers.get(index)?;
+        let (position, yaw) = self.place(mount);
+        let rng = self.config.noise.then_some(&mut self.rng);
+        let scan = mount.config.scan(&self.world, position, yaw, rng);
+        let closest = scan.ranges.iter().copied().fold(f64::INFINITY, f64::min);
+        Some(Range {
+            field_of_view: mount.config.field_of_view,
+            min_range: mount.config.range_min,
+            max_range: mount.config.range_max,
+            range: closest,
+        })
+    }
+
+    /// What an IMU on the robot measures: its heading (the true one: the
+    /// simulated IMU does not drift), how fast it turns, and its
+    /// acceleration (forward, and towards the inside of a turn), without
+    /// gravity. With noise, as a real one.
+    pub fn imu(&mut self) -> Imu {
+        let (speed, turn) = self.motion;
+        let mut measured = Imu {
+            orientation: Vector3 {
+                z: self.yaw,
+                ..Vector3::default()
+            },
+            angular_velocity: Vector3 {
+                z: turn,
+                ..Vector3::default()
+            },
+            linear_acceleration: Vector3 {
+                x: self.acceleration,
+                y: speed * turn,
+                z: 0.0,
+            },
+        };
+        if self.config.noise {
+            measured.angular_velocity.z += self.rng.normal(GYRO_NOISE);
+            measured.linear_acceleration.x += self.rng.normal(ACCEL_NOISE);
+            measured.linear_acceleration.y += self.rng.normal(ACCEL_NOISE);
+        }
+        measured
+    }
+
+    /// Where a sensor mounted at `mount` is in the world, and where its
+    /// angle 0 points; on a servo, where the servo turned it.
+    fn place(&self, mount: &LidarMount) -> (Point, f64) {
         let (at, yaw) = if mount.moved_by.is_empty() {
             (mount.at, mount.yaw)
         } else {
@@ -342,13 +414,7 @@ impl Simulation {
                 .pose(&mount.frame, &mount.moved_by, &self.servo_angles);
             (Point::new(posed.origin[0], posed.origin[1]), posed.yaw())
         };
-        let position = self.position + at.rotated(self.yaw);
-        let rng = self.config.noise.then_some(&mut self.rng);
-        Some(
-            mount
-                .config
-                .scan(&self.world, position, self.yaw + yaw, rng),
-        )
+        (self.position + at.rotated(self.yaw), self.yaw + yaw)
     }
 }
 
@@ -611,6 +677,61 @@ mod tests {
         // The lidar is at x = 0.8; its "right" is the robot's front.
         assert!(close(scan.ranges[1], 0.8, 1e-9), "{:?}", scan.ranges);
         assert!(close(scan.ranges[3], 9.2, 1e-9) || scan.ranges[3] == f64::INFINITY);
+    }
+
+    #[test]
+    fn a_distance_sensor_measures_the_closest_thing_in_its_cone() {
+        let mut world = World::empty(10.0, 4.0);
+        world.start = Point::new(1.0, 2.0);
+        // Facing the wall at y = 4: 2 m ahead, 1 m to its left.
+        world.start_yaw = PI / 2.0;
+        let sensor = |yaw: f64| LidarMount {
+            config: crate::LidarConfig {
+                rays: 5,
+                range_min: 0.02,
+                range_max: 1.5,
+                field_of_view: 15f64.to_radians(),
+                ..crate::LidarConfig::default()
+            },
+            at: Point::new(0.1, 0.0),
+            yaw,
+            ..LidarMount::default()
+        };
+        let config = SimConfig {
+            rangers: vec![sensor(0.0), sensor(PI / 2.0)],
+            ..exact()
+        };
+        let mut sim = sim_in(world, config);
+        // Ahead: 1.9 m, beyond its range.
+        let ahead = sim.range(0).unwrap();
+        assert_eq!(ahead.range, f64::INFINITY);
+        assert_eq!((ahead.min_range, ahead.max_range), (0.02, 1.5));
+        assert!(close(ahead.field_of_view, 15f64.to_radians(), 1e-12));
+        // On the left, the wall at x = 0, 1 m away; the middle ray is the
+        // closest.
+        let left = sim.range(1).unwrap();
+        assert!(close(left.range, 1.0, 1e-9), "{}", left.range);
+        assert_eq!(sim.range(2), None);
+    }
+
+    #[test]
+    fn an_imu_measures_the_turn_and_the_acceleration() {
+        let mut sim = sim_in(World::empty(10.0, 10.0), exact());
+        let still = sim.imu();
+        assert_eq!(still.angular_velocity.z, 0.0);
+        assert_eq!(still.linear_acceleration.x, 0.0);
+        // Starting to drive: a step from 0 to 0.2 m/s.
+        sim.set_command(Twist::drive(0.2, 0.5));
+        sim.step(DT);
+        let started = sim.imu();
+        assert!(close(started.linear_acceleration.x, 0.2 / DT, 1e-9));
+        drive(&mut sim, Twist::drive(0.2, 0.5), 1.0);
+        let turning = sim.imu();
+        assert!(close(turning.angular_velocity.z, 0.5, 1e-12));
+        assert!(close(turning.linear_acceleration.x, 0.0, 1e-12));
+        // Towards the inside of the turn: v × ω.
+        assert!(close(turning.linear_acceleration.y, 0.1, 1e-12));
+        assert!(close(turning.orientation.z, sim.pose().yaw(), 1e-12));
     }
 
     #[test]

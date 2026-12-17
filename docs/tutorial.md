@@ -721,6 +721,8 @@ robot.spin()
 | `robot.lidar.closest(60, towards=90)`  | the same on its left                                              |
 | `robot.lidar.distance(-90)`            | what the lidar sees on its right (m)                              |
 | `robot.lidar.scan`                     | its latest turn: a `LaserScan`                                    |
+| `robot.sonar.range`                    | what a distance sensor sees (m), `math.inf` when nothing          |
+| `robot.imu.heading`                    | where an IMU says the robot heads (degrees)                       |
 
 A part that cannot do what the code asks says which one can:
 
