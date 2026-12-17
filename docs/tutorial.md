@@ -958,6 +958,66 @@ own with any paint program.
 > `wander`; compare `robot.base.pose` with `sim/pose` to see the drift of
 > the wheels; drive the robot back to its start.
 
+### An arm instead of a car
+
+A robot does not have to drive. Create an arm of three servos, made of real
+parts:
+
+```console
+> kd new arm --template robot-arm
+> cd arm
+> kd run
+kodora 0.4.0 · robot `arm` · 1 node(s) + simulator · router 127.0.0.1:42509
+[sim ] world worlds/table.yaml (3 × 2 m), robot at (1.5, 1.0)
+[sim ] the robot stays where it is: only wheels on motors, on both sides, drive it
+[sim ] robot: 0.81 kg, about 117 EUR, `battery` lasts about 1.0 h (2.4 A)
+[main] started (main.py)
+[main] shoulder at -49°, elbow at 67°
+[main] shoulder at -6°, elbow at -15°
+```
+
+In the app, the arm is a project template too. The **Robot** tab shows it
+up close, with where each servo is; in 3D, the arm sweeps. A part on a
+servo is on its horn: it turns with it, and so do the parts on it.
+
+`main.py` turns the servos by their names in `robot.yaml`:
+
+```python
+robot.shoulder.angle = 60 * math.sin(phase)  # degrees, 0 in the middle
+```
+
+| Code                          | What it does                                                    |
+|-------------------------------|-----------------------------------------------------------------|
+| `robot.shoulder.angle = 45`   | turn the servo to 45° (it gets there at its own speed)          |
+| `robot.shoulder.angle`        | where the servo is (degrees), `None` before the first measure   |
+| `robot.shoulder.asked`        | the last angle the code asked                                   |
+| `robot.shoulder.max_angle`    | how far it turns each way (degrees): 90 for the MG996R          |
+
+Each servo is a node that listens to `/<servo>/angle` (`Float64`, in
+radians), and the simulator publishes where they all are on
+`/joint_states`:
+
+```console
+> kd node list
+NODE      PROGRAM       PUBLISHES                                  LISTENS TO
+elbow     part: mg996r  -                                          /elbow/angle
+main      main.py       /shoulder/angle /elbow/angle /wrist/angle  /joint_states
+shoulder  part: mg996r  -                                          /shoulder/angle
+wrist     part: mg996r  -                                          /wrist/angle
+> kd topic echo joint_states --once
+--- /joint_states (JointState from _sim)
+name: ["shoulder", "elbow", "wrist"]
+position: [0.5234303566660942, -1.0578226826607176, -0.6046645986559845]
+```
+
+A servo asked beyond its travel stops at its end, and `kd run` says so
+once. Its speed comes from its datasheet (the MG996R turns 60° in
+0.17 s). The simulation is kinematic: no gravity, no forces. Whether the
+real servos hold what they carry is for `kd parts --check` (the arm
+stretched out, the worst case).
+
+A lidar on a servo is a turret: it scans from where the servo turns it.
+
 ## 8. Several computers
 
 A robot often runs on one computer (a Raspberry Pi on the robot) and is
@@ -1052,7 +1112,7 @@ is set in the node at once and saved in `robot.yaml`.
 | `node.call("name", request, returns=Type)` | call a service of another node |
 | `node.spin()` | run until the robot stops (last line of the node) |
 | `@msg class Name: field: type` | a message: `bool`, `int`, `float`, `str`, `bytes`, `list[...]`, other messages |
-| `from kodora.msgs import Twist, LaserScan, Odometry, Pose, Empty` | the standard messages |
+| `from kodora.msgs import Twist, LaserScan, Odometry, Pose, Empty` | the standard messages (also `Float64`, `JointState`, `Range`, `Imu`) |
 
 ### Commands
 

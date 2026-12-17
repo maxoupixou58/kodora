@@ -33,6 +33,21 @@ impl View {
         }
     }
 
+    /// The view that shows `size` meters around `center` in `screen`,
+    /// centered on it: a robot that stays where it is, up close.
+    pub fn around(center: Point, size: f64, screen: Rect) -> Self {
+        let usable = screen.size() * (1.0 - 2.0 * MARGIN);
+        let scale = (usable.x.min(usable.y) / size.max(0.01) as f32).max(1e-3);
+        let middle = screen.center();
+        Self {
+            scale,
+            origin: pos2(
+                middle.x - center.x as f32 * scale,
+                middle.y + center.y as f32 * scale,
+            ),
+        }
+    }
+
     pub fn to_screen(self, p: Point) -> Pos2 {
         pos2(
             self.origin.x + p.x as f32 * self.scale,
@@ -83,6 +98,16 @@ mod tests {
         let top_right = view.to_screen(Point::new(8.0, 4.0));
         assert!(close(bottom_left.y, 475.0) && close(top_right.y, 25.0));
         assert!(close((bottom_left.x + top_right.x) / 2.0, 500.0));
+    }
+
+    #[test]
+    fn around_centers_a_point() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(1000.0, 500.0));
+        let view = View::around(Point::new(1.0, 1.0), 0.5, screen);
+        // 0.5 m on the 450 points of the height.
+        assert!(close(view.scale, 900.0));
+        let middle = view.to_screen(Point::new(1.0, 1.0));
+        assert!(close(middle.x, 500.0) && close(middle.y, 250.0));
     }
 
     #[test]

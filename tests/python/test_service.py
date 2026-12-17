@@ -68,8 +68,10 @@ def test_a_node_calls_a_service(router, doubler) -> None:
 
 def test_a_failing_service_reports_its_error_and_keeps_running(router, doubler, capfd) -> None:
     caller = Node("caller", endpoint=router.endpoint)
+    # More than the 2 s of a call: printing the traceback can take long on
+    # a busy Windows machine, and this test is about the error, not the time.
     with pytest.raises(ServiceError) as failed:
-        caller.call("double", Number(value=-1), returns=Number)
+        caller.call("double", Number(value=-1), returns=Number, timeout=10)
     assert failed.value.code == "KD0904"
     assert "ValueError: negative numbers are not allowed" in failed.value.message
     # The traceback is printed by the node offering the service...
@@ -77,11 +79,11 @@ def test_a_failing_service_reports_its_error_and_keeps_running(router, doubler, 
     assert "error in service `/double` of node `doubler`" in err
     assert "Traceback" in err
     # ...which still answers.
-    assert caller.call("double", Number(value=1), returns=Number) == Number(value=2)
+    assert caller.call("double", Number(value=1), returns=Number, timeout=10) == Number(value=2)
 
     # Answering the wrong type is a failure of the service too.
     with pytest.raises(ServiceError, match="wrong message") as failed:
-        caller.call("wrong", Number(value=1), returns=Number)
+        caller.call("wrong", Number(value=1), returns=Number, timeout=10)
     assert failed.value.code == "KD0904"
 
 

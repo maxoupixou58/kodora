@@ -278,6 +278,27 @@ from its no-load current to its stall current while it drives.
 price; `--csv` writes it for a spreadsheet (the Build tab's "Shopping
 list" button writes `shopping-list.csv` in the project).
 
+## Servos in the simulator
+
+A part on a servo is on its horn: it turns with it, and so do the parts on
+it (an arm, a lidar: a turret). The simulator turns each servo:
+
+- to the angle asked on `/<servo>/angle` (`Float64`, radians, 0 in the
+  middle of its travel; renamed with `topics: { angle: ... }`), one node
+  per servo, named as in `parts:`;
+- at its speed (its `speed` specification, the time for 60°; 60° in
+  0.15 s when it has none), within its travel (`travel`, ±90° when it has
+  none): asked beyond, it stops at its end, and `kd run` says so once;
+- from its `start:` (the angle the Build tab gives its part, 0 by default).
+
+It publishes where every servo is on `/joint_states` (`JointState`: their
+names and angles in radians, 25 times a second), which the window follows
+to draw the robot. The simulation is kinematic: no gravity, no forces, no
+collisions between parts. A servo in a closed loop (`link:`) is not
+turned, and its `notes` say so. A robot without wheels on motors on both
+sides stays where it is: the window shows it up close, without the keys
+that drive.
+
 ## In the code: `Robot()`
 
 `main.py` gets one handle per part, named as in `parts:`:
@@ -303,6 +324,7 @@ robot.spin()
 |---------------------------|------------------------------------------------------------------------|
 | the reference, when it drives | `drive(speed, turn)`, `stop()`, `pose`, `odom`, `max_speed`, `max_turn` |
 | a lidar                   | `closest(width, towards)`, `distance(angle)`, `scan` (angles in degrees) |
+| a servo                   | `angle` (read: where it is; set: where to go, in degrees), `asked`, `min_angle`, `max_angle` |
 | every part                | `name`, `part`, `kind`                                                 |
 
 A handle listens or publishes when it is first used: messages go straight

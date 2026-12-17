@@ -9,6 +9,7 @@ use crate::error::SimError;
 use crate::geometry::{Footprint, Point, wrap_angle};
 use crate::lidar::LidarMount;
 use crate::rng::Rng;
+use crate::servo::Servos;
 use crate::world::World;
 
 /// Without a new command for this long (seconds), the robot stops: a
@@ -66,6 +67,8 @@ pub struct SimConfig {
     pub robot: RobotConfig,
     /// The lidars of the robot, each with its place.
     pub lidars: Vec<LidarMount>,
+    /// Its servos, and the parts they turn.
+    pub servos: Servos,
     /// Add noise to the lidar and to the odometry, like real sensors.
     pub noise: bool,
     /// Seed of the noise, for reproducible runs; `None`: different each run.
@@ -77,6 +80,7 @@ impl Default for SimConfig {
         Self {
             robot: RobotConfig::default(),
             lidars: vec![LidarMount::default()],
+            servos: Servos::default(),
             noise: true,
             seed: None,
         }
@@ -108,6 +112,9 @@ pub struct Simulation {
     teleop: Option<(Twist, f64)>,
     touching: bool,
     collisions: u64,
+    /// Where each servo is, and the angle it is asked for (radians).
+    servo_angles: Vec<f64>,
+    servo_targets: Vec<f64>,
 }
 
 impl Simulation {
@@ -130,7 +137,10 @@ impl Simulation {
             });
         }
         let rng = config.seed.map_or_else(Rng::from_time, Rng::new);
+        let servo_angles = config.servos.starts();
         Ok(Self {
+            servo_targets: servo_angles.clone(),
+            servo_angles,
             world,
             config,
             rng,
@@ -182,6 +192,29 @@ impl Simulation {
         self.teleop = None;
         self.touching = false;
         self.collisions = 0;
+        self.servo_angles = self.config.servos.starts();
+        self.servo_targets = self.servo_angles.clone();
+    }
+
+    /// Asks the servo `index` to turn to `angle` (radians), within its
+    /// travel: it gets there at its speed. Returns the angle it goes to,
+    /// `None` if the robot has no such servo.
+    pub fn set_servo(&mut self, index: usize, angle: f64) -> Option<f64> {
+        let servo = self.config.servos.servos.get(index)?;
+        let angle = if angle.is_finite() {
+            angle
+        } else {
+            servo.start
+        };
+        let target = angle.clamp(servo.min, servo.max);
+        self.servo_targets[index] = target;
+        Some(target)
+    }
+
+    /// Where each servo is now (radians, in the order of
+    /// `config().servos`).
+    pub fn servo_angles(&self) -> &[f64] {
+        &self.servo_angles
     }
 
     /// A speed command from a node (`/cmd_vel`).
@@ -207,6 +240,12 @@ impl Simulation {
 
     /// Moves the simulation forward by `dt` seconds.
     pub fn step(&mut self, dt: f64) {
+        // Servos turn towards their target at their speed.
+        for (index, servo) in self.config.servos.servos.iter().enumerate() {
+            let (angle, target) = (self.servo_angles[index], self.servo_targets[index]);
+            let most = servo.speed * dt;
+            self.servo_angles[index] = angle + (target - angle).clamp(-most, most);
+        }
         let robot = &self.config.robot;
         let command = self.active_command();
         let speed = command.linear.x.clamp(-robot.max_speed, robot.max_speed);
@@ -293,12 +332,22 @@ impl Simulation {
     /// the robot; `None` if the robot has no such lidar.
     pub fn scan(&mut self, index: usize) -> Option<LaserScan> {
         let mount = self.config.lidars.get(index)?;
-        let position = self.position + mount.at.rotated(self.yaw);
+        // On a servo, it scans from where the servo turned it.
+        let (at, yaw) = if mount.moved_by.is_empty() {
+            (mount.at, mount.yaw)
+        } else {
+            let posed = self
+                .config
+                .servos
+                .pose(&mount.frame, &mount.moved_by, &self.servo_angles);
+            (Point::new(posed.origin[0], posed.origin[1]), posed.yaw())
+        };
+        let position = self.position + at.rotated(self.yaw);
         let rng = self.config.noise.then_some(&mut self.rng);
         Some(
             mount
                 .config
-                .scan(&self.world, position, self.yaw + mount.yaw, rng),
+                .scan(&self.world, position, self.yaw + yaw, rng),
         )
     }
 }
@@ -553,6 +602,7 @@ mod tests {
                 },
                 at: Point::new(0.2, 0.0), // 0.2 m in front of the wheels
                 yaw: std::f64::consts::FRAC_PI_2, // its angle 0 to the left
+                ..LidarMount::default()
             }],
             ..exact()
         };
@@ -561,6 +611,69 @@ mod tests {
         // The lidar is at x = 0.8; its "right" is the robot's front.
         assert!(close(scan.ranges[1], 0.8, 1e-9), "{:?}", scan.ranges);
         assert!(close(scan.ranges[3], 9.2, 1e-9) || scan.ranges[3] == f64::INFINITY);
+    }
+
+    #[test]
+    fn a_servo_turns_at_its_speed_and_carries_its_lidar() {
+        use crate::{Frame3, Servo, Turning};
+        use std::f64::consts::FRAC_PI_2;
+        let mut world = World::empty(10.0, 4.0);
+        world.start = Point::new(1.0, 2.0);
+        world.start_yaw = PI; // facing the wall at x = 0
+        // A turret in the robot's middle, turning around z at 60°/s, with
+        // a lidar 0.2 m in front of its axis.
+        let servos = Servos {
+            servos: vec![Servo {
+                name: "turret".to_owned(),
+                start: 0.0,
+                min: -FRAC_PI_2,
+                max: FRAC_PI_2,
+                speed: PI / 3.0,
+            }],
+            turnings: vec![Turning {
+                servo: 0,
+                point: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                start: 0.0,
+            }],
+        };
+        let config = SimConfig {
+            lidars: vec![LidarMount {
+                config: crate::LidarConfig {
+                    rays: 4, // behind, right, ahead, left (of the lidar)
+                    ..crate::LidarConfig::default()
+                },
+                at: Point::new(0.2, 0.0),
+                yaw: 0.0,
+                moved_by: vec![0],
+                frame: Frame3::standing([0.2, 0.0, 0.1], 0.0),
+            }],
+            servos,
+            ..exact()
+        };
+        let mut sim = sim_in(world, config);
+        // As built, it looks ahead: the wall is 0.8 m away.
+        assert!(close(sim.scan(0).unwrap().ranges[2], 0.8, 1e-9));
+        // Asked too far, it stops at the end of its travel.
+        assert_eq!(sim.set_servo(0, 2.0), Some(FRAC_PI_2));
+        assert_eq!(sim.set_servo(1, 0.0), None);
+        // Half a second: 30 degrees.
+        for _ in 0..25 {
+            sim.step(DT);
+        }
+        assert!(close(sim.servo_angles()[0], PI / 6.0, 1e-9));
+        for _ in 0..50 {
+            sim.step(DT);
+        }
+        assert!(close(sim.servo_angles()[0], FRAC_PI_2, 1e-9));
+        // Turned to the robot's left (the world's -y), 1.8 m from the wall
+        // at y = 0; its right is the robot's front, 1 m from x = 0.
+        let scan = sim.scan(0).unwrap();
+        assert!(close(scan.ranges[2], 1.8, 1e-9), "{:?}", scan.ranges);
+        assert!(close(scan.ranges[1], 1.0, 1e-9), "{:?}", scan.ranges);
+        // A reset puts it back.
+        sim.reset();
+        assert_eq!(sim.servo_angles(), [0.0]);
     }
 
     #[test]

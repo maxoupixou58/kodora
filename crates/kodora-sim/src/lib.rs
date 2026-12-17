@@ -8,6 +8,8 @@
 //! - [`Simulation`]: a differential-drive robot (two wheels) moved by speed
 //!   commands: a disc, or the outline of its parts, with lidars where they
 //!   are, encoders or not, and optional sensor noise;
+//! - [`Servos`]: servos that turn to the angle asked, at their speed, and
+//!   the parts on them (a lidar on a turret scans where it points);
 //! - [`RobotLook`]: the blocks of a robot made of parts, for the window.
 //!
 //! `kd run` wraps a [`Simulation`] in nodes that publish `/scan`, `/odom`
@@ -18,6 +20,7 @@ pub mod geometry;
 mod lidar;
 mod look;
 mod rng;
+mod servo;
 mod sim;
 mod world;
 
@@ -26,6 +29,7 @@ pub use geometry::Footprint;
 pub use lidar::{LidarConfig, LidarMount};
 pub use look::{Block3, Form3, Frame3, RobotLook, RobotTopics, ScanTopic};
 pub use rng::Rng;
+pub use servo::{Servo, Servos, Turning};
 pub use sim::{Encoders, RobotConfig, SimConfig, Simulation};
 pub use world::{Grid, World};
 
@@ -47,6 +51,43 @@ pub struct SimInfo {
 }
 
 impl SimInfo {
+    /// The angle of each servo of the robot (radians, in the order of
+    /// its look's servos) in `joints`; those it does not give, at their
+    /// start.
+    pub fn servo_angles(&self, joints: Option<&kodora_core::msgs::JointState>) -> Vec<f64> {
+        let Some(look) = &self.robot else {
+            return Vec::new();
+        };
+        look.servos
+            .servos
+            .iter()
+            .map(|servo| {
+                joints
+                    .and_then(|joints| {
+                        let at = joints.name.iter().position(|name| *name == servo.name)?;
+                        joints.position.get(at).copied()
+                    })
+                    .unwrap_or(servo.start)
+            })
+            .collect()
+    }
+
+    /// Where the lidar number `index` is on the robot, and where its angle
+    /// 0 points (radians from the robot's front), the servos at `angles`.
+    pub fn lidar_place(&self, index: usize, angles: &[f64]) -> Option<(geometry::Point, f64)> {
+        let scan = self.topics.scans.get(index)?;
+        match &self.robot {
+            Some(look) if !scan.moved_by.is_empty() => {
+                let posed = look.servos.pose(&scan.frame, &scan.moved_by, angles);
+                Some((
+                    geometry::Point::new(posed.origin[0], posed.origin[1]),
+                    posed.yaw(),
+                ))
+            }
+            _ => Some((scan.at, scan.yaw)),
+        }
+    }
+
     /// What the simulator of `config` in `world` tells the window, with
     /// the look of its parts if it has some, and its topics.
     pub fn new(

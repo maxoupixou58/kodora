@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::geometry::{Point, convex_hull};
+use crate::servo::Servos;
 
 /// The look of a robot made of parts, in the robot's frame: x forward, y to
 /// the left, z up, the origin on the floor under the point it turns around.
@@ -14,7 +15,33 @@ use crate::geometry::{Point, convex_hull};
 pub struct RobotLook {
     /// Its outline seen from above (the polygon it collides with).
     pub footprint: Vec<Point>,
+    /// Its blocks as it was built, every servo at its start.
     pub blocks: Vec<Block3>,
+    /// Its servos, and the turns they give its parts.
+    #[serde(default)]
+    pub servos: Servos,
+    /// For each block, the turnings of [`Servos`] that move it, the outer
+    /// one first; empty for a block that no servo moves.
+    #[serde(default)]
+    pub moved_by: Vec<Vec<usize>>,
+}
+
+impl RobotLook {
+    /// Its blocks with the servos at `angles` (radians, in the order of
+    /// `servos`).
+    pub fn posed(&self, angles: &[f64]) -> Vec<Block3> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| match self.moved_by.get(index) {
+                Some(chain) if !chain.is_empty() => Block3 {
+                    frame: self.servos.pose(&block.frame, chain, angles),
+                    ..block.clone()
+                },
+                _ => block.clone(),
+            })
+            .collect()
+    }
 }
 
 /// One coloured block of a part.
@@ -366,6 +393,14 @@ pub struct RobotTopics {
     pub scans: Vec<ScanTopic>,
     /// `None`: the robot has no encoders, so no odometry.
     pub odom: Option<String>,
+    /// Where the servos' angles are published (`/joint_states`); `None`:
+    /// the robot has no servos.
+    #[serde(default)]
+    pub joints: Option<String>,
+    /// The robot does not drive (no wheels on motors, an arm on a table):
+    /// the window shows it up close, without the keys that drive.
+    #[serde(default)]
+    pub still: bool,
 }
 
 /// The topic of a lidar, and where it is on the robot (in its frame).
@@ -380,6 +415,12 @@ pub struct ScanTopic {
     /// where its lidar is).
     #[serde(default)]
     pub height: f64,
+    /// On a servo (a turret): the turnings of the robot's servos that move
+    /// it, the outer one first, and its frame as built.
+    #[serde(default)]
+    pub moved_by: Vec<usize>,
+    #[serde(default)]
+    pub frame: Frame3,
 }
 
 impl Default for RobotTopics {
@@ -392,8 +433,12 @@ impl Default for RobotTopics {
                 at: Point::default(),
                 yaw: 0.0,
                 height: 0.0,
+                moved_by: Vec::new(),
+                frame: Frame3::default(),
             }],
             odom: Some("/odom".to_owned()),
+            joints: None,
+            still: false,
         }
     }
 }

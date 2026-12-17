@@ -148,6 +148,18 @@ impl Camera {
         }
     }
 
+    /// A camera that shows what is `size` meters wide around `target`, from
+    /// the south-east and a little above: a robot that stays where it is
+    /// (an arm), up close.
+    pub fn around(target: Vec3, size: f32) -> Self {
+        Self {
+            target,
+            yaw: -FRAC_PI_2 + 0.6,
+            pitch: 0.55,
+            distance: size.max(0.05) * 0.7 / (FOV / 2.0).tan(),
+        }
+    }
+
     /// Where the camera is.
     pub fn eye(&self) -> Vec3 {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();

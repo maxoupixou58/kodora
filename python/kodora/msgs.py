@@ -18,7 +18,18 @@ from dataclasses import field
 
 from kodora._msg import msg
 
-__all__ = ["Empty", "LaserScan", "Odometry", "Pose", "Twist", "Vector3"]
+__all__ = [
+    "Empty",
+    "Float64",
+    "Imu",
+    "JointState",
+    "LaserScan",
+    "Odometry",
+    "Pose",
+    "Range",
+    "Twist",
+    "Vector3",
+]
 
 
 @msg
@@ -138,3 +149,51 @@ class LaserScan:
             f"range_min={self.range_min}, range_max={self.range_max}, "
             f"ranges=[{len(self.ranges)} values{closest}])"
         )
+
+
+@msg
+class Float64:
+    """A number: the angle asked of a servo (radians), for example."""
+
+    data: float = 0.0
+
+
+@msg
+class JointState:
+    """Where the joints of a robot are: ``position[i]`` is the angle of the
+    joint ``name[i]`` in radians (its servos, for example)."""
+
+    name: list[str] = field(default_factory=list)
+    position: list[float] = field(default_factory=list)
+
+    def angle(self, joint: str) -> float | None:
+        """The angle of ``joint`` in radians, ``None`` if it is not there."""
+        for name, position in zip(self.name, self.position, strict=False):
+            if name == joint:
+                return position
+        return None
+
+
+@msg
+class Range:
+    """What a distance sensor sees (ultrasonic, infrared, time of flight):
+    the distance in meters to the closest thing in its cone of
+    ``field_of_view`` radians. ``math.inf`` means nothing within
+    ``max_range``."""
+
+    field_of_view: float = 0.0
+    min_range: float = 0.0
+    max_range: float = 0.0
+    range: float = 0.0
+
+
+@msg
+class Imu:
+    """What an inertial measurement unit (IMU) measures: its orientation as
+    roll, pitch and yaw (radians, in ``orientation.x``, ``.y`` and ``.z``),
+    how fast it turns (``angular_velocity``, rad/s) and its acceleration
+    (``linear_acceleration``, m/s², without gravity)."""
+
+    orientation: Vector3 = field(default_factory=Vector3)
+    angular_velocity: Vector3 = field(default_factory=Vector3)
+    linear_acceleration: Vector3 = field(default_factory=Vector3)

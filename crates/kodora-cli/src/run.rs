@@ -367,8 +367,10 @@ fn parts_lines(parts: &kodora_parts::Assembly) -> Vec<String> {
                 ));
             }
         }
-        None => lines
-            .push("the robot does not drive: it needs wheels on motors on both sides".to_owned()),
+        None => lines.push(
+            "the robot stays where it is: only wheels on motors, on both sides, drive it"
+                .to_owned(),
+        ),
     }
     for lidar in &parts.lidars {
         lines.push(format!(
@@ -1127,7 +1129,7 @@ mod tests {
         let lines = parts_lines(&robot);
         assert_eq!(
             lines[0],
-            "the robot does not drive: it needs wheels on motors on both sides"
+            "the robot stays where it is: only wheels on motors, on both sides, drive it"
         );
         // What it weighs and costs, then why.
         assert_eq!(lines[1], "robot: 0.15 kg, about 17 EUR");

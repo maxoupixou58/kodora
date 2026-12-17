@@ -264,9 +264,16 @@ stranger. The blocks that remain become:
   count), battery life. `kd parts --check`, `kd run` and the Build tab
   (status bar, the part's card, a `port:` list) show them; `kd parts
   --shopping-list` (`--csv`) and the Build tab's button list what to buy.
-- **R6.** Servos moved in the simulator (kinematic joints: no gravity, no
-  forces, no 3D collisions), a turret and a gripper, the world editor,
-  more sensors.
+- **R6, servos done.** Servos turned in the simulator (kinematic joints:
+  no gravity, no forces, no 3D collisions): one node per servo on
+  `/<servo>/angle`, at the speed of its datasheet, within its travel; the
+  angles of all of them on `/joint_states`; the parts on a servo, and a
+  lidar on it (a turret), turn with it, in 2D and 3D. `robot.shoulder.angle
+  = 45` in `main.py`. New standard messages `Float64`, `JointState`,
+  `Range`, `Imu`. A robot-arm template (three MG996R on a PCA9685). Not
+  yet: a servo in a closed loop (a gripper whose fingers are linked) is
+  not turned; the world editor; the distance sensors and the IMU in the
+  simulator.
 
 **Goal**: a student builds their robot from real parts with industry
 references, in a simplified 3D digital twin made of coloured blocks, then

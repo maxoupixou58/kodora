@@ -43,7 +43,7 @@ use kodora_core::names::{check_node_name, did_you_mean, normalize_topic};
 use kodora_sim::geometry::{Point, convex_hull};
 use kodora_sim::{
     Block3, Encoders, Footprint, Form3, Frame3, LidarConfig, LidarMount, RobotConfig, RobotLook,
-    RobotTopics, ScanTopic, SimConfig,
+    RobotTopics, ScanTopic, Servo, Servos, SimConfig, Turning,
 };
 use serde::Deserialize;
 
@@ -239,6 +239,10 @@ pub struct Lidar {
     /// block, its turning head.
     pub height: f64,
     pub config: LidarConfig,
+    /// On a servo (a turret): the turnings of [`Assembly::servos`] that
+    /// move it, the outer one first, and its frame as built.
+    pub moved_by: Vec<usize>,
+    pub frame: Frame3,
     topics: IndexMap<String, String>,
 }
 
@@ -269,6 +273,9 @@ pub struct Handle {
     /// Its top speed (m/s) and turn (rad/s), when it drives the robot.
     pub max_speed: Option<f64>,
     pub max_turn: Option<f64>,
+    /// How far a servo turns each way (degrees).
+    pub min_angle: Option<f64>,
+    pub max_angle: Option<f64>,
 }
 
 /// A robot made of parts.
@@ -297,6 +304,11 @@ pub struct Assembly {
     /// What the robot does not do as it may seem, and why: wheels that do
     /// not drive, a lidar that leans.
     pub notes: Vec<String>,
+    /// Its servos, in the order of robot.yaml, and the parts they turn.
+    pub servos: Servos,
+    /// For each part (in the order of `parts`), the turnings of `servos`
+    /// that move it, the outer one first.
+    moved_by: Vec<Vec<usize>>,
     /// Spacers drawn above casters, to what holds them.
     spacers: Vec<Block3>,
 }
@@ -494,11 +506,13 @@ impl Assembly {
         let mut drive = found
             .and_then(|found| build_drive(reference, found, &placed, entries, &parts, &mut notes));
 
+        let (servos, moved_by) = servos_of(&placed, &joints, &links, &mut notes);
+
         let mut lidars = Vec::new();
-        for placed in placed
-            .iter()
-            .filter(|placed| placed.part.kind == Kind::Lidar)
-        {
+        for (index, placed) in placed.iter().enumerate() {
+            if placed.part.kind != Kind::Lidar {
+                continue;
+            }
             if placed.frame.z[2] < 0.98 {
                 notes.push(format!(
                     "{}: it leans, but the simulator scans a flat plane all the same",
@@ -516,6 +530,8 @@ impl Assembly {
                 yaw: placed.frame.yaw(),
                 height,
                 config: lidar_config(&placed.part),
+                moved_by: moved_by[index].clone(),
+                frame: placed.frame,
                 topics: topics(&placed.key, &entries[placed.key.as_str()].topics, &["scan"])?,
             });
         }
@@ -525,8 +541,10 @@ impl Assembly {
         // has wheels on motors).
         for (key, entry) in entries {
             let mut names = Vec::new();
-            if parts[key.as_str()].kind == Kind::Lidar {
-                names.push("scan");
+            match parts[key.as_str()].kind {
+                Kind::Lidar => names.push("scan"),
+                Kind::Servo => names.push("angle"),
+                _ => {}
             }
             if key == reference {
                 names.extend(["cmd_vel", "odom"]);
@@ -553,6 +571,8 @@ impl Assembly {
             nodes: Vec::new(),
             entries: entries.clone(),
             notes,
+            servos,
+            moved_by,
             spacers,
         };
         assembly.nodes = keys.iter().filter_map(|key| assembly.node(key)).collect();
@@ -600,6 +620,9 @@ impl Assembly {
         };
         if let Some(lidar) = self.lidars.iter().find(|lidar| lidar.key == key) {
             publishers.push((lidar.topic("scan"), "LaserScan".to_owned()));
+        }
+        if let Some(topic) = self.servo_topic(key) {
+            subscribers.push((topic, "Float64".to_owned()));
         }
         if let Some(drive) = self.drive.as_ref().filter(|drive| drive.key == key) {
             if drive.encoder_step.is_some() {
@@ -650,11 +673,29 @@ impl Assembly {
                     config: lidar.config.clone(),
                     at: lidar.at,
                     yaw: lidar.yaw,
+                    moved_by: lidar.moved_by.clone(),
+                    frame: lidar.frame,
                 })
                 .collect(),
+            servos: self.servos.clone(),
             noise,
             seed: None,
         }
+    }
+
+    /// The topic the servo `key` is asked its angle on (`/shoulder/angle`,
+    /// renamed by robot.yaml); `None` if `key` is not a servo.
+    pub fn servo_topic(&self, key: &str) -> Option<String> {
+        self.servos.index(key)?;
+        let entry = self.entries.get(key)?;
+        // `build` checked the names: they are valid.
+        let renamed = topics(key, &entry.topics, &["angle"]).ok()?;
+        Some(
+            renamed
+                .get("/angle")
+                .cloned()
+                .unwrap_or_else(|| format!("/{key}/angle")),
+        )
     }
 
     /// Every part as the code sees it, in the order of robot.yaml.
@@ -675,6 +716,15 @@ impl Assembly {
                 if let Some(lidar) = self.lidars.iter().find(|lidar| lidar.key == placed.key) {
                     topics.insert("scan".to_owned(), lidar.topic("scan"));
                 }
+                let (mut min_angle, mut max_angle) = (None, None);
+                if let Some(topic) = self.servo_topic(&placed.key) {
+                    topics.insert("angle".to_owned(), topic);
+                    topics.insert("joint_states".to_owned(), JOINT_STATES.to_owned());
+                    if let Some(servo) = self.servos.servos.iter().find(|s| s.name == placed.key) {
+                        min_angle = Some(servo.min.to_degrees());
+                        max_angle = Some(servo.max.to_degrees());
+                    }
+                }
                 Handle {
                     name: placed.key.clone(),
                     part: placed.part.id.clone(),
@@ -682,6 +732,8 @@ impl Assembly {
                     topics,
                     max_speed,
                     max_turn,
+                    min_angle,
+                    max_angle,
                 }
             })
             .collect()
@@ -698,6 +750,8 @@ impl Assembly {
                     at: lidar.at,
                     yaw: lidar.yaw,
                     height: lidar.height,
+                    moved_by: lidar.moved_by.clone(),
+                    frame: lidar.frame,
                 })
                 .collect(),
             odom: self
@@ -705,17 +759,28 @@ impl Assembly {
                 .as_ref()
                 .filter(|drive| drive.encoder_step.is_some())
                 .map(|drive| drive.topic("odom")),
+            joints: (!self.servos.is_empty()).then(|| JOINT_STATES.to_owned()),
+            still: self.drive.is_none(),
         }
     }
 
     /// The blocks of every part, for the window, and the spacers above
     /// casters.
     pub fn look(&self) -> RobotLook {
-        let mut blocks: Vec<Block3> = self.parts.iter().flat_map(Placed::blocks).collect();
+        let mut blocks: Vec<Block3> = Vec::new();
+        let mut moved_by: Vec<Vec<usize>> = Vec::new();
+        for (index, placed) in self.parts.iter().enumerate() {
+            for block in placed.blocks() {
+                blocks.push(block);
+                moved_by.push(self.moved_by.get(index).cloned().unwrap_or_default());
+            }
+        }
         blocks.extend(self.spacers.iter().cloned());
         RobotLook {
             footprint: self.footprint.clone(),
             blocks,
+            servos: self.servos.clone(),
+            moved_by,
         }
     }
 }
@@ -741,6 +806,123 @@ impl Lidar {
     pub fn topic(&self, name: &str) -> String {
         renamed(&self.topics, name)
     }
+}
+
+/// The topic the simulator publishes the servos' angles on.
+pub const JOINT_STATES: &str = "/joint_states";
+
+/// A servo's speed when its part does not say (rad/s): 60° in 0.15 s.
+const SERVO_SPEED: f64 = PI / 3.0 / 0.15;
+
+/// The servos of the robot (`placed`, with its `joints` and `links`), and
+/// for each part, the turnings of the servos that move it, the outer one
+/// first. A servo in a closed loop is not turned: the loop would open.
+fn servos_of(
+    placed: &[Placed],
+    joints: &[Joint],
+    links: &[Link],
+    notes: &mut Vec<String>,
+) -> (Servos, Vec<Vec<usize>>) {
+    let mut servos = Servos::default();
+    for part in placed.iter().filter(|part| part.part.kind == Kind::Servo) {
+        let travel = part
+            .part
+            .spec("travel")
+            .and_then(Spec::typical)
+            .unwrap_or(180.0)
+            .to_radians();
+        let speed = part
+            .part
+            .spec("speed")
+            .and_then(Spec::typical)
+            .filter(|seconds| *seconds > 0.0)
+            .map_or(SERVO_SPEED, |seconds| (PI / 3.0) / seconds);
+        servos.servos.push(Servo {
+            name: part.key.clone(),
+            start: 0.0,
+            min: -travel / 2.0,
+            max: travel / 2.0,
+            speed,
+        });
+    }
+    // The turning of each part on a servo's output, by part.
+    let holder = |key: &str| {
+        placed
+            .iter()
+            .find(|part| part.key == key)
+            .and_then(|part| part.on.clone())
+    };
+    let mut turning_of: IndexMap<String, usize> = IndexMap::new();
+    for joint in joints.iter().filter(|joint| joint.output) {
+        let Some(on) = holder(&joint.key) else {
+            continue;
+        };
+        let Some(servo) = servos.index(&on) else {
+            continue;
+        };
+        let start = joint
+            .values
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .to_radians();
+        if !turning_of
+            .values()
+            .any(|index| servos.turnings[*index].servo == servo)
+        {
+            servos.servos[servo].start = start;
+        }
+        turning_of.insert(joint.key.clone(), servos.turnings.len());
+        servos.turnings.push(Turning {
+            servo,
+            point: joint.frame.origin,
+            axis: joint.frame.z,
+            start,
+        });
+    }
+    // The chain of each part: its own turning and those of the parts that
+    // carry it, up to the reference.
+    let chain = |key: &str| {
+        let mut chain = Vec::new();
+        let mut at = Some(key.to_owned());
+        let mut steps = 0;
+        while let Some(key) = at {
+            if let Some(index) = turning_of.get(&key) {
+                chain.push(*index);
+            }
+            at = holder(&key);
+            steps += 1;
+            if steps > placed.len() {
+                break;
+            }
+        }
+        chain.reverse();
+        chain
+    };
+    let mut moved_by: Vec<Vec<usize>> = placed.iter().map(|part| chain(&part.key)).collect();
+    // In a loop, a servo stays where it was built.
+    let mut stuck: Vec<usize> = Vec::new();
+    for link in links {
+        for key in [&link.key, &link.to] {
+            for index in chain(key) {
+                let servo = servos.turnings[index].servo;
+                if !stuck.contains(&servo) {
+                    stuck.push(servo);
+                    notes.push(format!(
+                        "{}: it is in a closed loop (the link of `{}`): the simulator \
+                         does not turn it",
+                        servos.servos[servo].name, link.key
+                    ));
+                }
+            }
+        }
+    }
+    if !stuck.is_empty() {
+        for chain in &mut moved_by {
+            chain.retain(|index| !stuck.contains(&servos.turnings[*index].servo));
+        }
+    }
+    (servos, moved_by)
 }
 
 /// `/name`, or what robot.yaml renames it to.
@@ -1485,8 +1667,9 @@ fn topics(
                 format!("in robot.yaml, `parts: {key}`: {message}"),
             )
             .with_fix(if names.is_empty() {
-                "it has no topics: only lidars (`scan`) and the reference, the first part \
-                 (`cmd_vel`, `odom`, once it drives), have topics; remove `topics:`"
+                "it has no topics: only lidars (`scan`), servos (`angle`) and the reference, \
+                 the first part (`cmd_vel`, `odom`, once it drives), have topics; remove \
+                 `topics:`"
                     .to_owned()
             } else {
                 format!(
@@ -1855,8 +2038,18 @@ wheel_right: { part: wheel-65mm, on: motor_right }
         // Nothing drives: the arm stays where it is.
         assert_eq!(robot.drive, None);
         assert_eq!(robot.notes, Vec::<String>::new());
-        assert_eq!(robot.nodes, []);
         assert!(close(robot.sim_config(false).robot.max_turn, 0.0));
+        // The servo is a node: it is asked its angle.
+        assert_eq!(
+            robot.nodes,
+            [PartNode {
+                name: "shoulder".to_owned(),
+                program: "part: mg996r".to_owned(),
+                publishers: vec![],
+                subscribers: vec![("/shoulder/angle".to_owned(), "Float64".to_owned())],
+            }]
+        );
+        assert_eq!(robot.topics().joints.as_deref(), Some("/joint_states"));
     }
 
     #[test]
@@ -1889,6 +2082,72 @@ wheel_right: { part: wheel-65mm, on: motor_right }
         assert_eq!(joint.values, [90.0]);
         assert!(close3(joint.frame.origin, [0.0055, 0.0, 0.0465]));
         assert!(close3(joint.frame.z, [0.0, 0.0, 1.0]));
+        // The simulator turns it: 180° of travel, 60° in 0.1 s.
+        let servo = &robot.servos.servos[0];
+        assert_eq!(servo.name, "shoulder");
+        assert!(close(servo.start, PI / 2.0) && close(servo.max, PI / 2.0));
+        assert!(close(servo.speed, PI / 3.0 / 0.1));
+        // At 0, the arm and the hand are back where they were placed.
+        let look = robot.look();
+        let posed = look.posed(&[0.0]);
+        let arm = robot.placed("arm").unwrap();
+        // The hand has no joint: it stays on the arm as it is now.
+        let hand = robot.placed("hand").unwrap();
+        let hand_rest = arm.rest.then(&arm.frame.seen(&hand.frame));
+        for (key, rest) in [("arm", arm.rest), ("hand", hand_rest)] {
+            let placed = robot.placed(key).unwrap();
+            let rest = Placed {
+                frame: rest,
+                ..placed.clone()
+            };
+            let at_rest: Vec<Block3> = rest.blocks().collect();
+            let moved: Vec<&Block3> = posed
+                .iter()
+                .filter(|block| block.name.starts_with(&format!("{key} ")))
+                .collect();
+            assert_eq!(moved.len(), at_rest.len());
+            for (moved, rest) in moved.iter().zip(&at_rest) {
+                assert!(close3(moved.frame.origin, rest.frame.origin), "{key}");
+                assert!(close3(moved.frame.x, rest.frame.x), "{key}");
+            }
+        }
+        // The base and the servo do not move.
+        assert!(look.moved_by[0].is_empty());
+        // In the code: `robot.shoulder.angle`.
+        let handle = robot
+            .handles()
+            .into_iter()
+            .find(|handle| handle.name == "shoulder")
+            .unwrap();
+        assert_eq!(handle.topics["angle"], "/shoulder/angle");
+        assert_eq!(handle.topics["joint_states"], "/joint_states");
+        assert_eq!(
+            (handle.min_angle, handle.max_angle),
+            (Some(-90.0), Some(90.0))
+        );
+    }
+
+    #[test]
+    fn a_lidar_on_a_servo_is_a_turret() {
+        let robot = build(
+            "base:   { shape: box, size: [0.2, 0.15, 0.003] }\n\
+             turret: { part: sg90, at: [0.05, 0, 0] }\n\
+             lidar:  { part: ld19, on: turret, topics: { scan: front } }\n",
+        )
+        .unwrap();
+        let lidar = &robot.lidars[0];
+        assert_eq!(lidar.moved_by, [0]);
+        let config = robot.sim_config(false);
+        assert_eq!(config.lidars[0].moved_by, [0]);
+        assert_eq!(config.servos.servos[0].name, "turret");
+        // Renamed, as for any part.
+        let robot = build(
+            "base:   { shape: box, size: [0.2, 0.15, 0.003] }\n\
+             turret: { part: sg90, at: [0.05, 0, 0], topics: { angle: head/turn } }\n",
+        )
+        .unwrap();
+        assert_eq!(robot.servo_topic("turret").as_deref(), Some("/head/turn"));
+        assert_eq!(robot.servo_topic("base"), None);
     }
 
     #[test]

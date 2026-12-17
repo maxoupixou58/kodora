@@ -520,6 +520,9 @@ impl Assembly {
                 continue;
             };
             let (allowed, what) = match (part.spec("supply_voltage"), part.kind) {
+                // A servo driver's `power:` goes to its servos' terminal:
+                // its chip is powered by the board it is connected to.
+                (_, Kind::ServoDriver) => (None, String::new()),
                 (Some(spec), _) => (range(spec, TOLERANCE), volts_text(spec)),
                 (None, Kind::Motor) => match value(part, "rated_voltage") {
                     Some(rated) => (
@@ -748,9 +751,17 @@ impl Assembly {
             .parts
             .iter()
             .filter(|placed| {
+                let entry = &self.entries[placed.key.as_str()];
+                // A servo on a servo driver gets its signal from it.
+                let driven = entry
+                    .power
+                    .as_deref()
+                    .and_then(|power| self.part_of(power))
+                    .is_some_and(|power| power.kind == Kind::ServoDriver);
                 !placed.part.interface.is_empty()
                     && placed.part.ports.is_empty()
-                    && self.entries[placed.key.as_str()].port.is_none()
+                    && entry.port.is_none()
+                    && !driven
             })
             .collect();
         if boards.is_empty() {
@@ -1036,12 +1047,16 @@ impl Assembly {
         let mut shapes: Vec<Line> = Vec::new();
         for placed in &self.parts {
             let part = &placed.part;
+            // Shapes of the same sizes and material are the same piece.
             let (list, id) = if part.kind == Kind::Shape {
-                (&mut shapes, format!("{} ({})", part.id, part.summary))
+                (&mut shapes, part.id.clone())
             } else {
                 (&mut lines, part.id.clone())
             };
-            match list.iter_mut().find(|line| line.part == id) {
+            match list
+                .iter_mut()
+                .find(|line| line.part == id && line.name == part.name)
+            {
                 Some(line) => {
                     line.quantity += 1;
                     line.keys.push(placed.key.clone());
@@ -1311,6 +1326,38 @@ regulator:   { part: lm2596, at: [0.0, -0.055, -0.003], turn: [180, 0, 0], power
     }
 
     #[test]
+    fn servos_on_a_servo_driver_are_driven_by_it() {
+        // The PCA9685 drives the servo (no `port:` for it) and powers it
+        // from its terminal: its chip takes 3.3 to 5 V from the Pi, the
+        // AA cells' 6 V go to the servo.
+        let robot = build(
+            "plate: { shape: box, size: [0.2, 0.15, 0.004] }\n\
+             pan: { part: sg90, power: servos }\n\
+             servos: { part: pca9685, at: [-0.06, 0, 0], power: cells, port: pi.i2c }\n\
+             cells: { part: holder-4xaa, at: [0, 0.05, 0] }\n\
+             pi: { part: raspberry-pi-4b, at: [0, -0.05, 0], power: regulator }\n\
+             regulator: { part: lm2596, at: [0.06, 0.05, 0], power: battery, voltage: 5.1 }\n\
+             battery: { part: holder-2x18650, at: [-0.06, 0.05, -0.002], turn: [180, 0, 0] }\n",
+        );
+        assert_eq!(codes(&robot), Vec::<&str>::new(), "{:#?}", robot.checks());
+        // 7.2 V on the servos' terminal: too much for SG90s.
+        let robot = build(
+            "plate: { shape: box, size: [0.2, 0.15, 0.004] }\n\
+             pan: { part: sg90, power: servos }\n\
+             servos: { part: pca9685, at: [-0.06, 0, 0], power: battery, port: pi.i2c }\n\
+             pi: { part: raspberry-pi-4b, at: [0, -0.05, 0], power: regulator }\n\
+             regulator: { part: lm2596, at: [0.06, 0.05, 0], power: battery, voltage: 5.1 }\n\
+             battery: { part: holder-2x18650, at: [-0.06, 0.05, -0.002], turn: [180, 0, 0] }\n",
+        );
+        assert_eq!(codes(&robot), ["KD1250"]);
+        assert!(
+            robot.checks()[0]
+                .message
+                .starts_with("`pan` (SG90 micro servo) gets 7.2 V")
+        );
+    }
+
+    #[test]
     fn a_servo_holds_what_it_carries_or_says_so() {
         let arm = |servo: &str, length: f64| {
             format!(
@@ -1376,7 +1423,9 @@ aa: { part: holder-4xaa, at: [0, 0, 0] }
     #[test]
     fn the_shopping_list_counts_each_part() {
         let robot = build(&format!(
-            "{CAR}plate: {{ shape: box, size: [0.1, 0.05, 0.003], material: acrylic, at: [0, 0, 0.05] }}\n"
+            "{CAR}plate: {{ shape: box, size: [0.1, 0.05, 0.003], material: acrylic, at: [0, 0, 0.05] }}\n\
+             bar: {{ shape: box, size: [0.1, 0.01, 0.003], material: acrylic, on: plate }}\n\
+             twin: {{ shape: box, size: [0.1, 0.01, 0.003], material: acrylic, on: plate, at: [0, 0.02, 0] }}\n"
         ));
         let lines = robot.shopping_list();
         let motors = lines
@@ -1385,9 +1434,19 @@ aa: { part: holder-4xaa, at: [0, 0, 0] }
             .unwrap();
         assert_eq!(motors.quantity, 2);
         assert_eq!(motors.keys, ["motor_left", "motor_right"]);
-        let last = lines.last().unwrap();
-        assert!(last.part.starts_with("box ("), "{last:?}");
-        assert_eq!(last.price, None);
+        // Shapes of the same sizes and material are counted together.
+        let shapes: Vec<(&str, &str, usize)> = lines
+            .iter()
+            .filter(|line| line.price.is_none())
+            .map(|line| (line.part.as_str(), line.name.as_str(), line.quantity))
+            .collect();
+        assert_eq!(
+            shapes,
+            [
+                ("box", "box 100 × 50 × 3 mm, acrylic", 1),
+                ("box", "box 100 × 10 × 3 mm, acrylic", 2)
+            ]
+        );
         let text = csv(&lines);
         assert!(text.starts_with("part,name,quantity,price_each_eur,total_eur,parts\n"));
         assert!(text.contains("\njga25-370-encoder,"), "{text}");

@@ -6,9 +6,20 @@ import pytest
 
 from kodora import _core
 from kodora._msg import schema_of
-from kodora.msgs import Empty, LaserScan, Odometry, Pose, Twist, Vector3
+from kodora.msgs import (
+    Empty,
+    Float64,
+    Imu,
+    JointState,
+    LaserScan,
+    Odometry,
+    Pose,
+    Range,
+    Twist,
+    Vector3,
+)
 
-STANDARD = [Empty, Vector3, Twist, Pose, Odometry, LaserScan]
+STANDARD = [Empty, Vector3, Twist, Pose, Odometry, LaserScan, Float64, JointState, Range, Imu]
 
 
 def test_python_and_rust_define_the_same_messages() -> None:
@@ -65,3 +76,9 @@ def test_scan_repr_stays_short() -> None:
     text = repr(scan())
     assert "[5 values, closest 1.00 m]" in text
     assert "3.0" not in text
+
+
+def test_joint_state_gives_the_angle_of_a_joint() -> None:
+    state = JointState(name=["shoulder", "elbow"], position=[0.5, -1.0])
+    assert state.angle("elbow") == -1.0
+    assert state.angle("wrist") is None

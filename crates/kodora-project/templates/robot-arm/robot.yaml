@@ -1,0 +1,29 @@
+# Your robot: an arm of three servos on a plate, and the code that moves it
+# (main.py). See and change its parts in the Build tab.
+# Start it with the Start button of the Kodora app (or `kd run` in a terminal).
+name: {{name}}
+simulator:
+  world: worlds/table.yaml  # the arm stands at the start: it does not drive
+  noise: true
+parts:
+  # The first part is the reference: the others are fixed on it.
+  plate:     { shape: box, size: [0.24, 0.18, 0.006], material: wood }
+  foot:      { shape: cylinder, radius: 0.045, height: 0.03, at: [0.03, 0, 0] }
+  # A part on a servo is on its horn: it turns with it.
+  shoulder:  { part: mg996r, on: foot, at: [-0.01, 0, 0], power: servos }
+  upper_arm: { shape: box, size: [0.12, 0.025, 0.006], material: aluminium, on: shoulder, at: [0.05, 0, 0] }
+  elbow:     { part: mg996r, on: upper_arm, at: [0.04, 0, 0], power: servos }
+  forearm:   { shape: box, size: [0.1, 0.02, 0.005], material: aluminium, on: elbow, at: [0.04, 0, 0] }
+  wrist:     { part: mg996r, on: forearm, at: [0.03, 0, 0], turn: [90, 0, 0], power: servos }
+  hand:      { shape: box, size: [0.05, 0.02, 0.004], color: red, on: wrist, at: [0.02, 0, 0] }
+  # The electronics: a Raspberry Pi, a board that drives the servos, a
+  # battery, and a 5 V regulator for the Pi.
+  pi:        { part: raspberry-pi-4b, at: [-0.07, 0.04, 0], power: regulator }
+  servos:    { part: pca9685, at: [-0.07, -0.05, 0], power: battery, port: pi.i2c }
+  battery:   { part: holder-2x18650, at: [-0.02, 0, -0.003], turn: [180, 0, 0] }
+  regulator: { part: lm2596, at: [0.06, -0.06, -0.003], turn: [180, 0, 0], power: battery, voltage: 5.1 }
+nodes:
+  main:
+    run: main.py
+    params:
+      period: 6.0           # s: one sweep of the arm, there and back

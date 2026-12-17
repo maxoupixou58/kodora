@@ -32,6 +32,10 @@ pub fn all_schemas() -> Vec<Arc<Schema>> {
         Pose::schema(),
         Odometry::schema(),
         LaserScan::schema(),
+        Float64::schema(),
+        JointState::schema(),
+        Range::schema(),
+        Imu::schema(),
     ]
 }
 
@@ -83,6 +87,43 @@ pub struct LaserScan {
     pub range_min: f64,
     pub range_max: f64,
     pub ranges: Vec<f64>,
+}
+
+/// A number: the angle asked of a servo (radians), for example.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Float64 {
+    pub data: f64,
+}
+
+/// Where the joints of a robot are: `position[i]` is the angle of the
+/// joint `name[i]` (radians), for example its servos.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct JointState {
+    pub name: Vec<String>,
+    pub position: Vec<f64>,
+}
+
+/// What a distance sensor sees (an ultrasonic sensor, an infrared or a
+/// time-of-flight one): the distance to the closest thing in its cone of
+/// `field_of_view` radians, in meters. Infinity: nothing within
+/// `max_range`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Range {
+    pub field_of_view: f64,
+    pub min_range: f64,
+    pub max_range: f64,
+    pub range: f64,
+}
+
+/// What an inertial measurement unit measures: its orientation as roll,
+/// pitch and yaw (radians, in `orientation.x`, `.y` and `.z`; the yaw
+/// drifts on a real one without a compass), how fast it turns (rad/s) and
+/// its acceleration (m/s², without gravity).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Imu {
+    pub orientation: Vector3,
+    pub angular_velocity: Vector3,
+    pub linear_acceleration: Vector3,
 }
 
 impl Twist {
@@ -194,6 +235,42 @@ static LASER_SCAN: LazyLock<Arc<Schema>> = LazyLock::new(|| {
             float("range_min"),
             float("range_max"),
             Field::new("ranges", FieldType::List(Box::new(FieldType::F64))),
+        ],
+    ))
+});
+
+static FLOAT64: LazyLock<Arc<Schema>> =
+    LazyLock::new(|| Arc::new(Schema::trusted("Float64", vec![float("data")])));
+
+static JOINT_STATE: LazyLock<Arc<Schema>> = LazyLock::new(|| {
+    Arc::new(Schema::trusted(
+        "JointState",
+        vec![
+            Field::new("name", FieldType::List(Box::new(FieldType::String))),
+            Field::new("position", FieldType::List(Box::new(FieldType::F64))),
+        ],
+    ))
+});
+
+static RANGE: LazyLock<Arc<Schema>> = LazyLock::new(|| {
+    Arc::new(Schema::trusted(
+        "Range",
+        vec![
+            float("field_of_view"),
+            float("min_range"),
+            float("max_range"),
+            float("range"),
+        ],
+    ))
+});
+
+static IMU: LazyLock<Arc<Schema>> = LazyLock::new(|| {
+    Arc::new(Schema::trusted(
+        "Imu",
+        vec![
+            nested("orientation", Vector3::schema()),
+            nested("angular_velocity", Vector3::schema()),
+            nested("linear_acceleration", Vector3::schema()),
         ],
     ))
 });
@@ -350,6 +427,104 @@ impl Message for LaserScan {
     }
 }
 
+impl Message for Float64 {
+    fn schema() -> Arc<Schema> {
+        Arc::clone(&FLOAT64)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Message(vec![Value::F64(self.data)])
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        let [data] = fields(value, 1)? else {
+            return None;
+        };
+        Some(Self {
+            data: as_f64(data)?,
+        })
+    }
+}
+
+impl Message for JointState {
+    fn schema() -> Arc<Schema> {
+        Arc::clone(&JOINT_STATE)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Message(vec![
+            Value::List(self.name.iter().cloned().map(Value::String).collect()),
+            Value::List(self.position.iter().copied().map(Value::F64).collect()),
+        ])
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        let [Value::List(name), Value::List(position)] = fields(value, 2)? else {
+            return None;
+        };
+        let text = |value: &Value| match value {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        };
+        Some(Self {
+            name: name.iter().map(text).collect::<Option<Vec<_>>>()?,
+            position: position.iter().map(as_f64).collect::<Option<Vec<_>>>()?,
+        })
+    }
+}
+
+impl Message for Range {
+    fn schema() -> Arc<Schema> {
+        Arc::clone(&RANGE)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Message(vec![
+            Value::F64(self.field_of_view),
+            Value::F64(self.min_range),
+            Value::F64(self.max_range),
+            Value::F64(self.range),
+        ])
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        let [field_of_view, min_range, max_range, range] = fields(value, 4)? else {
+            return None;
+        };
+        Some(Self {
+            field_of_view: as_f64(field_of_view)?,
+            min_range: as_f64(min_range)?,
+            max_range: as_f64(max_range)?,
+            range: as_f64(range)?,
+        })
+    }
+}
+
+impl Message for Imu {
+    fn schema() -> Arc<Schema> {
+        Arc::clone(&IMU)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Message(vec![
+            self.orientation.to_value(),
+            self.angular_velocity.to_value(),
+            self.linear_acceleration.to_value(),
+        ])
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        let [orientation, angular_velocity, linear_acceleration] = fields(value, 3)? else {
+            return None;
+        };
+        Some(Self {
+            orientation: Vector3::from_value(orientation)?,
+            angular_velocity: Vector3::from_value(angular_velocity)?,
+            linear_acceleration: Vector3::from_value(linear_acceleration)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +579,34 @@ mod tests {
             range_min: 0.05,
             range_max: 6.0,
             ranges: vec![1.0, f64::INFINITY, 2.5],
+        });
+        round_trip(Float64 { data: 0.75 });
+        round_trip(JointState {
+            name: vec!["shoulder".to_owned(), "elbow".to_owned()],
+            position: vec![0.5, -1.0],
+        });
+        round_trip(Range {
+            field_of_view: 0.26,
+            min_range: 0.02,
+            max_range: 4.0,
+            range: 1.5,
+        });
+        round_trip(Imu {
+            orientation: Vector3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.2,
+            },
+            angular_velocity: Vector3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.5,
+            },
+            linear_acceleration: Vector3 {
+                x: 0.1,
+                y: 0.0,
+                z: 0.0,
+            },
         });
     }
 

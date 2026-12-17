@@ -8,7 +8,7 @@ import pytest
 from test_cli import kd, kd_run
 
 from kodora import Node, PartError, Robot, RobotError
-from kodora.msgs import LaserScan, Odometry, Pose, Twist
+from kodora.msgs import Float64, JointState, LaserScan, Odometry, Pose, Twist
 
 
 def spin_until(nodes: list[Node], condition, timeout: float = 10.0) -> None:
@@ -118,3 +118,50 @@ def test_a_typo_in_main_py_is_explained_when_the_robot_runs(rover: Path) -> None
     result = kd_run(rover, seconds=10)
     out = result.stdout + result.stderr
     assert "KD1213" in out and "did you mean `robot.lidar`?" in out, out
+
+
+@pytest.fixture
+def arm(tmp_path: Path) -> Path:
+    assert kd("new", "arm", "--template", "robot-arm", cwd=tmp_path).returncode == 0
+    return tmp_path / "arm"
+
+
+def test_a_servo_is_turned_by_its_angle(router, arm: Path) -> None:
+    robot = Robot(folder=arm, endpoint=router.endpoint)
+    assert robot.shoulder.kind == "servo"
+    assert (robot.shoulder.min_angle, robot.shoulder.max_angle) == (-90.0, 90.0)
+    assert robot.plate.min_angle is None
+    parts = Node("parts", endpoint=router.endpoint)
+    asked: list[Float64] = []
+    parts.subscriber("shoulder/angle", Float64, asked.append)
+    states = parts.publisher("joint_states", JointState)
+    # Before the first measure.
+    assert robot.shoulder.angle is None
+    assert robot.shoulder.asked is None
+
+    def turned() -> bool:
+        robot.shoulder.angle = 45
+        return bool(asked)
+
+    spin_until([robot, parts], turned)
+    assert asked[-1].data == pytest.approx(math.radians(45))
+    assert robot.shoulder.asked == 45.0
+
+    def measured() -> bool:
+        states.publish(JointState(name=["shoulder", "elbow"], position=[0.5, -0.25]))
+        return robot.shoulder.angle is not None
+
+    spin_until([robot, parts], measured)
+    assert robot.shoulder.angle == pytest.approx(math.degrees(0.5))
+    assert robot.elbow.angle == pytest.approx(math.degrees(-0.25))
+    with pytest.raises(PartError, match=r"`robot\.shoulder` is a servo"):
+        robot.plate.angle = 10
+
+
+def test_the_arm_moves_when_the_robot_runs(arm: Path) -> None:
+    result = kd_run(arm, seconds=8)
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "the robot stays where it is" in out, out
+    # main.py reads back the angles the simulator turned its servos to.
+    assert "[main] shoulder at " in out, out

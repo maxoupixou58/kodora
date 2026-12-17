@@ -1,0 +1,5 @@
+# The world of your arm: a room with the arm in its middle. Units: meters
+# and radians. x goes right, y goes up; yaw 0 faces +x, and turning left is
+# positive.
+size: [3, 2]                # walls all around
+start: [1.5, 1.0, 0.0]      # x, y, yaw of the arm's plate

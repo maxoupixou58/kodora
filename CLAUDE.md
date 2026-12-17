@@ -33,7 +33,8 @@ crates/kodora-sim    2D simulator, pure library (no network): world.rs (YAML
                      it is mounted), geometry.rs (the robot's outline: a
                      disc or a convex polygon), look.rs (the robot's blocks
                      of six forms, each with its own axes, and its topics,
-                     for the window), rng.rs
+                     for the window), servo.rs (servos turned at their
+                     speed, the parts on them posed), rng.rs
 crates/kodora-parts  The parts library, pure library (no network): part.rs
                      (a part: kind, specifications with unit and source,
                      ports, shape; its rules), library.rs (built-in parts
@@ -255,10 +256,27 @@ Key decisions:
   unknown part KD1213, a robot without parts KD1211. Before the robot
   runs, `scan.py` reads `robot.<part>.<member>` and the plan gives the
   node the topics of the parts it uses (`plan::member_topic`; keep it in
-  step with `_robot.py`), with a note for a part that cannot. The
-  mobile-robot template is a car of real parts with `main.py`; the empty
+  step with `_robot.py`), with a note for a part that cannot. Parts that
+  read the same topic share one subscriber (the servos' `/joint_states`).
+  The mobile-robot template is a car of real parts with `main.py`; the
+  robot-arm template three servos (`robot.shoulder.angle = 45`); the empty
   template has no parts (the Build tab starts from nothing; a round robot
   stands in meanwhile).
+- Servos (`kodora-sim/src/servo.rs`): a part on a servo's output turns
+  with it (its implicit revolute joint, `start:` its angle as built). Each
+  servo is a node listening to `/<servo>/angle` (`Float64`, radians, 0 in
+  the middle of its travel); the simulator turns it at the speed of its
+  `speed` specification (s/60°), clamped to its `travel`, says once when
+  asked beyond, and publishes every servo on `/joint_states` (`JointState`)
+  from `_sim`. A part is posed by the turnings of the servos that carry it,
+  innermost first, each about its axis as built (product of exponentials:
+  `Servos::pose`); `RobotLook` carries the servos and which ones move each
+  block, so the window poses the robot from `/joint_states`, and a lidar on
+  a servo (a turret) scans from where it is turned. A servo in a closed
+  loop is not turned (a note). Kinematic only: no gravity, no torque, no
+  collisions between parts. A robot that does not drive is `still` in its
+  topics: the window shows it up close, with its servos' angles, without
+  the keys that drive. Python handles take degrees; the wire, radians.
 - The Graph tab is a node editor, used like Blender's but with a look of
   its own: a space zoomed and moved by hand (`canvas.rs`, not
   `egui::Scene`, whose text blurs), nodes as cards that fold (outputs on

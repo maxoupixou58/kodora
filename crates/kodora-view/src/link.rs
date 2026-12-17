@@ -21,7 +21,7 @@ use eframe::egui;
 use kodora_core::diagnose::{self, Warning};
 use kodora_core::graph::{Graph, NodeInfo, TopicSummary, topics};
 use kodora_core::log::LogFeed;
-use kodora_core::msgs::{LaserScan, Message, Odometry, Pose, Twist};
+use kodora_core::msgs::{JointState, LaserScan, Message, Odometry, Pose, Twist};
 use kodora_core::{Inbox, Node, Publisher, Subscriber};
 use kodora_sim::SimInfo;
 use kodora_sim::geometry::Point;
@@ -59,6 +59,8 @@ pub struct Latest {
     /// was taken: the robot may have turned since, and the scan must be
     /// drawn from there.
     pub scans: Vec<Option<(Pose, LaserScan)>>,
+    /// Where its servos are (`/joint_states`), if it has some.
+    pub joints: Option<JointState>,
     /// Where the robot went, oldest first.
     pub trail: VecDeque<Point>,
     pub last_message: Option<Instant>,
@@ -79,6 +81,8 @@ struct SimTopics {
     odom: Option<u64>,
     /// One per lidar.
     scans: Vec<u64>,
+    /// `None`: the robot has no servos.
+    joints: Option<u64>,
 }
 
 /// What the window and its simulator thread share.
@@ -281,6 +285,10 @@ fn connect_simulator(node: &Node, shared: &Shared) -> Option<(Inbox, SimTopics)>
         Some(topic) => Some(node.subscriber(topic, Odometry::schema(), &inbox).ok()?),
         None => None,
     };
+    let joints = match &info.topics.joints {
+        Some(topic) => Some(node.subscriber(topic, JointState::schema(), &inbox).ok()?),
+        None => None,
+    };
     let mut scans = Vec::new();
     for scan in &info.topics.scans {
         scans.push(
@@ -292,9 +300,11 @@ fn connect_simulator(node: &Node, shared: &Shared) -> Option<(Inbox, SimTopics)>
         pose: pose.id(),
         odom: odom.as_ref().map(Subscriber::id),
         scans: scans.iter().map(Subscriber::id).collect(),
+        joints: joints.as_ref().map(Subscriber::id),
     };
     let mut subscribers = vec![pose];
     subscribers.extend(odom);
+    subscribers.extend(joints);
     subscribers.extend(scans);
     let teleop = node.publisher("cmd_vel/teleop", Twist::schema()).ok()?;
     *lock(&shared.sim) = Some(SimLink {
@@ -333,6 +343,8 @@ fn receive(inbox: &Inbox, ids: &SimTopics, latest: &Mutex<Latest>, ctx: &egui::C
         }
     } else if Some(received.subscriber) == ids.odom {
         latest.odometry = Odometry::from_value(&value);
+    } else if Some(received.subscriber) == ids.joints {
+        latest.joints = JointState::from_value(&value);
     } else if let Some(index) = ids.scans.iter().position(|id| *id == received.subscriber) {
         // The simulator publishes the pose just before each scan.
         let scan = LaserScan::from_value(&value);

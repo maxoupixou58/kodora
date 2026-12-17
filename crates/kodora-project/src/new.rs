@@ -15,11 +15,13 @@ pub enum Template {
     MobileRobot,
     /// A world and no robot yet: the robot is built in the Build tab.
     Empty,
+    /// An arm of three servos, and `main.py` that moves it.
+    RobotArm,
 }
 
 impl Template {
     /// Every template, in the order the app shows them.
-    pub const ALL: [Self; 3] = [Self::MobileRobot, Self::Hello, Self::Empty];
+    pub const ALL: [Self; 4] = [Self::MobileRobot, Self::RobotArm, Self::Hello, Self::Empty];
 
     /// Its name, as shown in the app.
     pub fn title(self) -> &'static str {
@@ -27,6 +29,7 @@ impl Template {
             Self::Hello => "Hello",
             Self::MobileRobot => "Mobile robot",
             Self::Empty => "Empty",
+            Self::RobotArm => "Robot arm",
         }
     }
 
@@ -38,6 +41,7 @@ impl Template {
                 "A car made of real parts, with a lidar, and code that avoids obstacles."
             }
             Self::Empty => "A world and no robot yet: build yours, part by part, in the Build tab.",
+            Self::RobotArm => "An arm of three servos made of real parts, and code that moves it.",
         }
     }
 }
@@ -129,12 +133,32 @@ const EMPTY: &[(&str, Content)] = &[
     ),
 ];
 
+const ROBOT_ARM: &[(&str, Content)] = &[
+    (
+        "robot.yaml",
+        Text(include_str!("../templates/robot-arm/robot.yaml")),
+    ),
+    (
+        "README.md",
+        Text(include_str!("../templates/robot-arm/README.md")),
+    ),
+    (
+        "main.py",
+        Text(include_str!("../templates/robot-arm/main.py")),
+    ),
+    (
+        "worlds/table.yaml",
+        Text(include_str!("../templates/robot-arm/worlds/table.yaml")),
+    ),
+];
+
 impl Template {
     fn files(self) -> impl Iterator<Item = &'static (&'static str, Content)> {
         let own = match self {
             Template::Hello => HELLO,
             Template::MobileRobot => MOBILE_ROBOT,
             Template::Empty => EMPTY,
+            Template::RobotArm => ROBOT_ARM,
         };
         COMMON.iter().chain(own)
     }
@@ -317,6 +341,36 @@ mod tests {
         let robot = Robot::load_from_dir(&dir).unwrap();
         assert!(robot.nodes.is_empty());
         assert_eq!(robot.simulator.unwrap().world_file, "worlds/room.yaml");
+    }
+
+    #[test]
+    fn creates_a_robot_arm_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("arm");
+        create(&dir, Template::RobotArm, None).unwrap();
+
+        let robot = Robot::load_from_dir(&dir).unwrap();
+        let names: Vec<&str> = robot.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["main"]);
+        // Three servos, one on the other: the arm stays where it is and
+        // its joints turn.
+        let parts = robot.parts.unwrap();
+        assert!(parts.drive.is_none());
+        let servos: Vec<&str> = parts
+            .servos
+            .servos
+            .iter()
+            .map(|servo| servo.name.as_str())
+            .collect();
+        assert_eq!(servos, ["shoulder", "elbow", "wrist"]);
+        assert!(parts.notes.is_empty(), "{:?}", parts.notes);
+        // Strong enough servos, powered as real ones would be.
+        let warnings = parts.checks();
+        assert!(warnings.is_empty(), "{warnings:#?}");
+        assert_eq!(robot.simulator.unwrap().world_file, "worlds/table.yaml");
+        // The hand turns with the three of them.
+        let look = parts.look();
+        assert!(look.moved_by.iter().any(|chain| chain.len() == 3));
     }
 
     #[test]

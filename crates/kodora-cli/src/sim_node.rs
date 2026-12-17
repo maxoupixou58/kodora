@@ -20,8 +20,10 @@
 //! has one node per part instead, named as in `parts:`: each lidar
 //! publishes its `/scan` at its own rate, the drive listens to `/cmd_vel`
 //! and publishes `/odom` if its motors have encoders, with the topics
-//! renamed by robot.yaml. The hidden node `_sim` keeps `/sim/pose`,
-//! `/sim/reset`, the world and the keyboard.
+//! renamed by robot.yaml, and each servo listens to `/<servo>/angle`
+//! (`Float64`, radians). The hidden node `_sim` keeps `/sim/pose`,
+//! `/sim/reset`, the world and the keyboard, and publishes where the servos
+//! are on `/joint_states` (`JointState`, 25 Hz).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +31,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kodora_core::log::{Level, LogBook};
-use kodora_core::msgs::{Empty, LaserScan, Message, Odometry, Pose, Twist};
+use kodora_core::msgs::{Empty, Float64, JointState, LaserScan, Message, Odometry, Pose, Twist};
 use kodora_core::{Inbox, Node, Offer, Publisher, Received, Service};
 use kodora_parts::Assembly;
 use kodora_sim::{RobotTopics, SimConfig, SimInfo, Simulation};
@@ -71,6 +73,12 @@ struct Running {
     /// `None`: the robot has no encoders.
     odom: Option<Publisher>,
     scans: Vec<Scan>,
+    /// The subscriber of each servo's angle, and the servo's index; where
+    /// the servos are (`None`: the robot has none).
+    servos: Vec<(u64, usize)>,
+    joints: Option<Publisher>,
+    /// The servos already told that they were asked too far.
+    told: Vec<usize>,
     prefix: String,
     log: Option<Arc<LogBook>>,
     reported_publish_error: bool,
@@ -119,6 +127,7 @@ impl SimNode {
         let mut subscribers = vec![];
         let mut nodes = Vec::new();
         let mut scans = Vec::new();
+        let mut servos = Vec::new();
         let odom = match parts {
             None => {
                 subscribers.push(main.subscriber("cmd_vel", Twist::schema(), &inbox)?);
@@ -159,12 +168,36 @@ impl SimNode {
                     });
                     nodes.push(node);
                 }
+                for (index, servo) in parts.servos.servos.iter().enumerate() {
+                    let Some(topic) = parts.servo_topic(&servo.name) else {
+                        continue;
+                    };
+                    // A servo that is also the drive's reference talks
+                    // through the same node.
+                    let found = nodes.iter().position(|node| node.name() == servo.name);
+                    let node = match found {
+                        Some(at) => &nodes[at],
+                        None => {
+                            nodes.push(connect(&servo.name)?);
+                            &nodes[nodes.len() - 1]
+                        }
+                    };
+                    let subscriber = node.subscriber(&topic, Float64::schema(), &inbox)?;
+                    servos.push((subscriber.id(), index));
+                    subscribers.push(subscriber);
+                }
                 odom
             }
         };
         // Declared last: without parts, `kd node list` shows `sim`'s topics
         // in the order of earlier versions (`/scan /odom /sim/pose`).
         let pose = main.publisher("sim/pose", Pose::schema())?;
+        let joints = match parts {
+            Some(parts) if !parts.servos.is_empty() => {
+                Some(main.publisher("joint_states", JointState::schema())?)
+            }
+            _ => None,
+        };
         subscribers.push(main.subscriber("cmd_vel/teleop", Twist::schema(), &inbox)?);
         nodes.push(main);
         let running = Running {
@@ -172,6 +205,9 @@ impl SimNode {
             pose,
             odom,
             scans,
+            servos,
+            joints,
+            told: Vec::new(),
             teleop: subscribers.last().map_or(0, |teleop| teleop.id()),
             _subscribers: subscribers,
             _reset: reset,
@@ -228,6 +264,15 @@ impl Running {
             {
                 self.publish(Which::Odom, &odometry.to_value());
             }
+            if steps.is_multiple_of(ODOM_EVERY) && self.joints.is_some() {
+                let state = JointState {
+                    name: (self.sim.config().servos.servos.iter())
+                        .map(|servo| servo.name.clone())
+                        .collect(),
+                    position: self.sim.servo_angles().to_vec(),
+                };
+                self.publish(Which::Joints, &state.to_value());
+            }
             for scan in 0..self.scans.len() {
                 let (index, every) = (self.scans[scan].index, self.scans[scan].every);
                 if steps.is_multiple_of(every)
@@ -257,7 +302,15 @@ impl Running {
             }
             match received.result {
                 Ok(value) => {
-                    if let Some(command) = Twist::from_value(&value) {
+                    let servo = self
+                        .servos
+                        .iter()
+                        .find(|(id, _)| *id == received.subscriber);
+                    if let Some(&(_, index)) = servo {
+                        if let Some(angle) = Float64::from_value(&value) {
+                            self.set_servo(index, angle.data);
+                        }
+                    } else if let Some(command) = Twist::from_value(&value) {
                         if received.subscriber == self.teleop {
                             self.sim.set_teleop(command);
                         } else {
@@ -267,6 +320,27 @@ impl Running {
                 }
                 Err(err) => self.say(&format!("error[{}]: {err}", err.code())),
             }
+        }
+    }
+
+    /// Turns the servo `index` to `angle` (radians); says once if it was
+    /// asked beyond its travel.
+    fn set_servo(&mut self, index: usize, angle: f64) {
+        let Some(reached) = self.sim.set_servo(index, angle) else {
+            return;
+        };
+        if (reached - angle).abs() > 1e-6 && !self.told.contains(&index) {
+            self.told.push(index);
+            let servo = &self.sim.config().servos.servos[index];
+            let line = format!(
+                "{}: asked {:.0}°, beyond its travel ({:.0}° to {:.0}°): it stops at {:.0}°",
+                servo.name,
+                angle.to_degrees(),
+                servo.min.to_degrees(),
+                servo.max.to_degrees(),
+                reached.to_degrees()
+            );
+            self.say(&line);
         }
     }
 
@@ -291,6 +365,7 @@ impl Running {
             Which::Scan(scan) => self.scans.get(scan).map(|scan| &scan.publisher),
             Which::Odom => self.odom.as_ref(),
             Which::Pose => Some(&self.pose),
+            Which::Joints => self.joints.as_ref(),
         };
         let Some(Err(err)) = publisher.map(|publisher| publisher.publish(value)) else {
             return;
@@ -321,6 +396,7 @@ enum Which {
     Scan(usize),
     Odom,
     Pose,
+    Joints,
 }
 
 /// Every how many physics steps something of `rate` Hz is published (a
@@ -435,5 +511,61 @@ mod tests {
             assert_eq!(running.publishers, planned.publishers, "{}", planned.name);
             assert_eq!(running.subscribers, planned.subscribers, "{}", planned.name);
         }
+    }
+
+    /// A servo turns to the angle asked on its topic, at its own speed, and
+    /// its angle comes back on `/joint_states`; the window gets its node as
+    /// planned.
+    #[test]
+    fn a_servo_turns_to_the_angle_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("w.yaml"), "size: [4, 3]\n").unwrap();
+        let robot = kodora_project::config::Robot::parse(
+            "name: turret\nsimulator: { world: w.yaml, noise: false }\nparts:\n  \
+             plate: { shape: box, size: [0.1, 0.1, 0.005] }\n  \
+             pan: { part: mg996r }\n  \
+             arm: { shape: box, size: [0.06, 0.01, 0.004], on: pan, at: [0.02, 0, 0] }\n",
+            dir.path(),
+        )
+        .unwrap();
+        let parts = robot.parts.as_ref().unwrap();
+        let router = Router::start_on_free_port().unwrap();
+        let config = robot.simulator.as_ref().unwrap();
+        let sim =
+            SimNode::start(config, Some(parts), router.endpoint(), String::new(), None).unwrap();
+        let tester = Node::connect("_test", router.endpoint()).unwrap();
+        let inbox = Inbox::new();
+        let _joints = tester
+            .subscriber("joint_states", JointState::schema(), &inbox)
+            .unwrap();
+        let angle = tester.publisher("pan/angle", Float64::schema()).unwrap();
+        let graph = Graph::watch(&tester).unwrap();
+        // 45°, asked until the servo is there: the first messages may be
+        // sent before the simulator listens.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let target = 45f64.to_radians();
+        loop {
+            angle.publish(&Float64 { data: target }.to_value()).unwrap();
+            let state = inbox
+                .recv_timeout(Duration::from_millis(200))
+                .and_then(|received| received.result.ok())
+                .and_then(|value| JointState::from_value(&value));
+            if let Some(state) = state {
+                assert_eq!(state.name, ["pan"]);
+                if (state.position[0] - target).abs() < 1e-6 {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "the servo did not turn");
+        }
+        let running = graph
+            .nodes()
+            .into_iter()
+            .find(|node| node.name == "pan")
+            .unwrap();
+        sim.stop();
+        let planned = kodora_project::plan::part_node(&parts.nodes[0]);
+        assert_eq!(planned.name, "pan");
+        assert_eq!(running.subscribers, planned.subscribers);
     }
 }

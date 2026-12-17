@@ -44,8 +44,10 @@ enum TemplateArg {
     Hello,
     /// A simulated mobile robot with a lidar, and a node that avoids obstacles
     MobileRobot,
-    /// A simulated mobile robot, with no nodes yet
+    /// A world and no robot yet: build it in the Build tab of the app
     Empty,
+    /// An arm of three servos made of real parts, and code that moves it
+    RobotArm,
 }
 
 impl From<TemplateArg> for new::Template {
@@ -54,6 +56,7 @@ impl From<TemplateArg> for new::Template {
             TemplateArg::Hello => new::Template::Hello,
             TemplateArg::MobileRobot => new::Template::MobileRobot,
             TemplateArg::Empty => new::Template::Empty,
+            TemplateArg::RobotArm => new::Template::RobotArm,
         }
     }
 }

@@ -416,6 +416,7 @@ block discovery), use the address that `kd run --network` prints:
 | `kd app` | Open the Kodora app: create, open and run projects without typing commands |
 | `kd new <name>` | Create a project with two example nodes |
 | `kd new <name> --template mobile-robot` | Create a simulated robot that avoids obstacles |
+| `kd new <name> --template robot-arm` | Create an arm of three servos that sweeps |
 | `kd run` | Start the simulator, its window and every node of `robot.yaml` (Ctrl+C to stop) |
 | `kd run --headless` | The same, without the window (Raspberry Pi, server) |
 | `kd run --network` | Also make the robot visible from the other computers of the network |

@@ -67,9 +67,10 @@ impl RobotTab {
     /// the robot runs (else, the world of robot.yaml is shown).
     pub fn show(&mut self, ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest, running: bool) {
         let three_d = self.three_d;
-        egui::Panel::top("robot_status").show(ui, |ui| status_bar(ui, latest, running, three_d));
+        egui::Panel::top("robot_status")
+            .show(ui, |ui| status_bar(ui, sim, latest, running, three_d));
         // Below the world, so that it never hides any of it.
-        egui::Panel::bottom("robot_legend").show(ui, |ui| self.footer(ui));
+        egui::Panel::bottom("robot_legend").show(ui, |ui| self.footer(ui, sim));
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if self.three_d {
                 self.scene_3d(ui, sim, latest);
@@ -86,7 +87,14 @@ impl RobotTab {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let screen = response.rect;
         let world = &sim.world;
-        let fit = || Camera::fit(world.width as f32, world.height as f32);
+        // The whole world, or a robot that stays where it is, up close.
+        let fit = || match close_up(sim) {
+            Some((center, radius)) => Camera::around(
+                Vec3::new(center.x as f32, center.y as f32, (radius / 3.0) as f32),
+                (radius * 1.4) as f32,
+            ),
+            None => Camera::fit(world.width as f32, world.height as f32),
+        };
         let camera = self.camera.get_or_insert_with(fit);
         if response.double_clicked() {
             *camera = fit();
@@ -140,7 +148,10 @@ impl RobotTab {
             || response.double_clicked()
             || (!self.moved_by_user && Some(screen) != self.last_screen);
         if refit {
-            self.view = Some(View::fit(world.width, world.height, screen));
+            self.view = Some(match close_up(sim) {
+                Some((center, radius)) => View::around(center, radius * 2.6, screen),
+                None => View::fit(world.width, world.height, screen),
+            });
             self.moved_by_user = false;
         }
         self.last_screen = Some(screen);
@@ -205,16 +216,24 @@ impl RobotTab {
                 false,
             ),
         };
+        let angles = sim.servo_angles(latest.joints.as_ref());
         if running {
             for (index, scan) in latest.scans.iter().enumerate() {
                 if let Some((scan_pose, scan)) = scan {
-                    let (origin, yaw) = scan_origin(sim, index, scan_pose);
+                    let (origin, yaw) = scan_origin(sim, index, scan_pose, &angles);
                     draw_scan(&painter, &view, origin, yaw, scan);
                 }
             }
         }
         match (&sim.robot, running) {
-            (Some(look), _) => draw_parts(&painter, &view, &pose, look),
+            (Some(look), _) => {
+                draw_parts(&painter, &view, &pose, &posed(look, &angles));
+                // Where it bumps and where it heads: nothing to show for
+                // a robot that stays where it is.
+                if !sim.topics.still {
+                    draw_outline(&painter, &view, &pose, look, Color32::WHITE);
+                }
+            }
             (None, true) => draw_robot(&painter, &view, &pose, radius, Some(ROBOT), Color32::WHITE),
             (None, false) => draw_robot(&painter, &view, &pose, radius, Some(OBSTACLE), MUTED),
         }
@@ -222,7 +241,7 @@ impl RobotTab {
 
     /// 2D or 3D, the scale bar (in 3D, what a frame costs), and the
     /// legend.
-    fn footer(&mut self, ui: &mut egui::Ui) {
+    fn footer(&mut self, ui: &mut egui::Ui, sim: &SimInfo) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.three_d, false, "2D")
                 .on_hover_text("the world seen from above");
@@ -240,12 +259,18 @@ impl RobotTab {
                 scale_bar(ui, view);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Right to left: the last entry comes first.
-                for (color, label) in [
-                    (LIDAR, "lidar"),
-                    (ODOMETRY, "odometry (where the wheels say it is)"),
-                    (ROBOT, "robot"),
-                ] {
+                // Right to left: the last entry comes first. Only what the
+                // robot has.
+                let legend = [
+                    (LIDAR, "lidar", !sim.topics.scans.is_empty()),
+                    (
+                        ODOMETRY,
+                        "odometry (where the wheels say it is)",
+                        sim.topics.odom.is_some(),
+                    ),
+                    (ROBOT, "robot", true),
+                ];
+                for (color, label, _) in legend.into_iter().filter(|entry| entry.2) {
                     ui.colored_label(MUTED, label);
                     ui.colored_label(color, "●");
                     ui.add_space(8.0);
@@ -255,7 +280,7 @@ impl RobotTab {
     }
 }
 
-fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool, three_d: bool) {
+fn status_bar(ui: &mut egui::Ui, sim: &SimInfo, latest: &Latest, running: bool, three_d: bool) {
     ui.horizontal(|ui| {
         let connected = latest
             .last_message
@@ -267,7 +292,7 @@ fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool, three_d: bool) 
         } else {
             ui.colored_label(MUTED, "○ waiting for the simulator…");
         }
-        if let Some(pose) = &latest.pose {
+        if let Some(pose) = latest.pose.as_ref().filter(|_| !sim.topics.still) {
             ui.separator();
             ui.label(format!(
                 "x {:.2} m   y {:.2} m   heading {:.0}°",
@@ -283,6 +308,10 @@ fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool, three_d: bool) 
                 odometry.twist.linear.x, odometry.twist.angular.z
             ));
         }
+        if let (Some(look), Some(joints)) = (&sim.robot, &latest.joints) {
+            ui.separator();
+            ui.label(servo_line(look, &sim.servo_angles(Some(joints))));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // In 3D, the keys of the view are written in it: they would
             // not fit here.
@@ -291,13 +320,32 @@ fn status_bar(ui: &mut egui::Ui, latest: &Latest, running: bool, three_d: bool) 
             } else {
                 "   zoom: wheel   move: drag   reset: double-click"
             };
-            if running {
+            if running && !sim.topics.still {
                 ui.colored_label(MUTED, format!("drive: arrows / WASD / ZQSD{view}"));
             } else {
                 ui.colored_label(MUTED, view.trim_start());
             }
         });
     });
+}
+
+/// Where each servo is, in degrees: `shoulder 12°   elbow -30°`.
+fn servo_line(look: &RobotLook, angles: &[f64]) -> String {
+    look.servos
+        .servos
+        .iter()
+        .zip(angles)
+        .map(|(servo, angle)| format!("{} {:.0}°", servo.name, angle.to_degrees()))
+        .collect::<Vec<_>>()
+        .join("   ")
+}
+
+/// For a robot that stays where it is (an arm on a table), the point to
+/// look at and the robot's radius (meters); `None` for a robot that
+/// drives: the whole world is shown.
+fn close_up(sim: &SimInfo) -> Option<(Point, f64)> {
+    sim.robot.as_ref().filter(|_| sim.topics.still)?;
+    Some((sim.world.start, sim.robot_radius.max(0.08)))
 }
 
 fn draw_world(painter: &Painter, view: &View, world: &World) {
@@ -359,7 +407,6 @@ fn draw_parts(painter: &Painter, view: &View, pose: &Pose, look: &RobotLook) {
             Stroke::new(0.5, BACKGROUND),
         ));
     }
-    draw_outline(painter, view, pose, look, Color32::WHITE);
 }
 
 /// The outline of a robot made of parts, and a line to where it heads.
@@ -386,11 +433,23 @@ fn on_robot(pose: &Pose, point: Point) -> Point {
 }
 
 /// Where the lidar number `index` was, and where its angle 0 pointed, when
-/// the robot was at `pose`.
-fn scan_origin(sim: &SimInfo, index: usize, pose: &Pose) -> (Point, f64) {
-    match sim.topics.scans.get(index) {
-        Some(scan) => (on_robot(pose, scan.at), pose.yaw() + scan.yaw),
+/// the robot was at `pose`, its servos at `angles` (a lidar on a turret).
+fn scan_origin(sim: &SimInfo, index: usize, pose: &Pose, angles: &[f64]) -> (Point, f64) {
+    match sim.lidar_place(index, angles) {
+        Some((at, yaw)) => (on_robot(pose, at), pose.yaw() + yaw),
         None => (Point::new(pose.position.x, pose.position.y), pose.yaw()),
+    }
+}
+
+/// The robot's look with its servos at `angles`: the parts on them
+/// turned.
+fn posed(look: &RobotLook, angles: &[f64]) -> RobotLook {
+    if look.servos.is_empty() {
+        return look.clone();
+    }
+    RobotLook {
+        blocks: look.posed(angles),
+        ..look.clone()
     }
 }
 
@@ -575,8 +634,9 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
             OBSTACLE,
         ),
     };
+    let angles = sim.servo_angles(latest.joints.as_ref());
     match &sim.robot {
-        Some(look) => parts_3d(scene, &pose, look),
+        Some(look) => parts_3d(scene, &pose, &posed(look, &angles)),
         None => disc_3d(scene, &pose, radius, color),
     }
 
@@ -592,7 +652,7 @@ fn robot_3d(scene: &mut Scene, sim: &SimInfo, latest: &Latest) {
             (Some(_), Some(topic)) => topic.height as f32,
             _ => body_height + 0.01 + lidar.1 / 2.0,
         };
-        let (origin, yaw) = scan_origin(sim, index, scan_pose);
+        let (origin, yaw) = scan_origin(sim, index, scan_pose, &angles);
         let start = Vec3::new(origin.x as f32, origin.y as f32, height);
         for (ray, range) in scan.ranges.iter().enumerate() {
             if !range.is_finite() {
@@ -880,6 +940,7 @@ mod tests {
                         Frame3::along([0.0, 0.09, 0.03], [0.0, 1.0, 0.0]),
                     ),
                 ],
+                ..RobotLook::default()
             }),
             topics: RobotTopics {
                 scans: vec![ScanTopic {
@@ -887,8 +948,12 @@ mod tests {
                     at: Point::new(0.05, 0.0),
                     yaw: 0.0,
                     height: 0.12,
+                    moved_by: Vec::new(),
+                    frame: Frame3::default(),
                 }],
                 odom: None,
+                joints: None,
+                still: false,
             },
         };
         // The robot at (2, 3), facing +y: its front is +y, its left -x.

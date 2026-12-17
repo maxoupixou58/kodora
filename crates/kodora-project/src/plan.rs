@@ -134,6 +134,7 @@ fn member_topic(member: &str) -> Option<(&'static str, &'static str, bool)> {
         "drive" | "stop" => Some(("cmd_vel", "Twist", true)),
         "odom" | "pose" => Some(("odom", "Odometry", false)),
         "scan" | "closest" | "distance" => Some(("scan", "LaserScan", false)),
+        "angle" => Some(("angle", "Float64", true)),
         _ => None,
     }
 }

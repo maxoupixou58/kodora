@@ -6,6 +6,7 @@ use std::f64::consts::{PI, TAU};
 use kodora_core::msgs::LaserScan;
 
 use crate::geometry::Point;
+use crate::look::Frame3;
 use crate::rng::Rng;
 use crate::world::World;
 
@@ -51,6 +52,11 @@ pub struct LidarMount {
     pub at: Point,
     /// Where its angle 0 points, from the robot's front (radians).
     pub yaw: f64,
+    /// On a servo (a turret): the turnings of the simulation's servos that
+    /// move it, the outer one first, and its frame as the robot was built
+    /// (`at` and `yaw` in 3D). Empty: it stays where it is.
+    pub moved_by: Vec<usize>,
+    pub frame: Frame3,
 }
 
 impl Default for LidarMount {
@@ -59,6 +65,8 @@ impl Default for LidarMount {
             config: LidarConfig::default(),
             at: Point::default(),
             yaw: 0.0,
+            moved_by: Vec::new(),
+            frame: Frame3::default(),
         }
     }
 }

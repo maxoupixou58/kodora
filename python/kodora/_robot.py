@@ -12,7 +12,7 @@ from typing import Any
 from kodora import _core
 from kodora._errors import PartError
 from kodora._node import Node, Publisher
-from kodora.msgs import LaserScan, Odometry, Pose, Twist
+from kodora.msgs import Float64, JointState, LaserScan, Odometry, Pose, Twist
 
 
 class Part:
@@ -36,8 +36,11 @@ class Part:
         #: drives it; ``None`` on the others.
         self.max_speed: float | None = description.get("max_speed")
         self.max_turn: float | None = description.get("max_turn")
+        #: How far a servo turns each way (degrees); ``None`` on the others.
+        self.min_angle: float | None = description.get("min_angle")
+        self.max_angle: float | None = description.get("max_angle")
+        self._asked: float | None = None
         self._topics: dict[str, str] = description["topics"]
-        self._latest: dict[str, Any] = {}
         self._publishers: dict[str, Publisher[Any]] = {}
 
     def __repr__(self) -> str:
@@ -62,16 +65,19 @@ class Part:
         return topic
 
     def _listen(self, name: str, msg_type: type, what: str) -> Any:
-        """The latest message of the topic ``name``; subscribes on first use."""
+        """The latest message of the topic ``name``; subscribes on first use,
+        once for every part that reads the same topic (the servos'
+        ``/joint_states``)."""
         topic = self._topic(name, what)
-        if name not in self._latest:
-            self._latest[name] = None
+        latest = self._robot._latest
+        if topic not in latest:
+            latest[topic] = None
 
             def keep(message: Any) -> None:
-                self._latest[name] = message
+                latest[topic] = message
 
             self._robot.subscriber(topic, msg_type, keep)
-        return self._latest[name]
+        return latest[topic]
 
     def _publish(self, name: str, msg_type: type, message: Any, what: str) -> None:
         topic = self._topic(name, what)
@@ -150,6 +156,31 @@ class Part:
         )
         return scan.ranges[index]
 
+    # -- servo ------------------------------------------------------------------
+
+    @property
+    def angle(self) -> float | None:
+        """Where the servo is (degrees, 0: the middle of its travel), or
+        ``None`` before the first measure. Set it to turn the servo:
+        ``robot.shoulder.angle = 45``; it gets there at its own speed, and
+        stops at the end of its travel (:attr:`min_angle`, :attr:`max_angle`).
+        """
+        state: JointState | None = self._listen("joint_states", JointState, "is a servo")
+        if state is None:
+            return None
+        angle = state.angle(self.name)
+        return None if angle is None else math.degrees(angle)
+
+    @angle.setter
+    def angle(self, degrees: float) -> None:
+        self._publish("angle", Float64, Float64(data=math.radians(degrees)), "is a servo")
+        self._asked = float(degrees)
+
+    @property
+    def asked(self) -> float | None:
+        """The last angle this code asked of the servo (degrees), or ``None``."""
+        return self._asked
+
 
 class Robot(Node):
     """Your robot, with one handle per part of ``robot.yaml``::
@@ -187,6 +218,8 @@ class Robot(Node):
         # node connects.
         handles = json.loads(_core.robot_parts(os.fspath(folder or os.getcwd())))
         super().__init__(name or "main", endpoint=endpoint)
+        # The latest message of each topic a part reads, by topic.
+        self._latest: dict[str, Any] = {}
         #: Every part, by its name in ``robot.yaml``.
         self.parts: dict[str, Part] = {}
         for handle in handles:
