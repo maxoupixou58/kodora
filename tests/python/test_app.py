@@ -106,12 +106,12 @@ def reddish(colors: Counter[bytes]) -> int:
 def test_the_code_tab_shows_a_syntax_error_at_its_line(tmp_path: Path) -> None:
     assert kd("new", "rover", "--template", "mobile-robot", cwd=tmp_path).returncode == 0
     project = tmp_path / "rover"
-    avoid = project / "nodes" / "avoid.py"
-    code = avoid.read_text(encoding="utf-8")
+    main = project / "main.py"
+    code = main.read_text(encoding="utf-8")
 
     def shot(name: str) -> Counter[bytes]:
         path = tmp_path / f"{name}.png"
-        args = ["--file", "nodes/avoid.py:20", "--screenshot", str(path), "--exit-after", "5"]
+        args = ["--file", "main.py:17", "--screenshot", str(path), "--exit-after", "5"]
         result = kd("app", str(project), *args, cwd=tmp_path, env=settings(tmp_path))
         assert result.returncode == 0, result.stdout + result.stderr
         width, height, colors = png_colors(path.read_bytes())
@@ -124,11 +124,9 @@ def test_the_code_tab_shows_a_syntax_error_at_its_line(tmp_path: Path) -> None:
 
     # A parenthesis left open: the error shows at its line, in red (the line
     # number, a mark, the message), and the file is left as it is.
-    broken = code.replace(
-        "cmd.publish(Twist.drive(0.0, 1.0))", "cmd.publish(Twist.drive(0.0, 1.0)", 1
-    )
+    broken = code.replace("robot.base.drive(0.0, 1.0)", "robot.base.drive(0.0, 1.0", 1)
     assert broken != code
-    avoid.write_text(broken, encoding="utf-8")
+    main.write_text(broken, encoding="utf-8")
     errors = reddish(shot("code-error"))
     assert errors > 300, errors
-    assert avoid.read_text(encoding="utf-8") == broken
+    assert main.read_text(encoding="utf-8") == broken

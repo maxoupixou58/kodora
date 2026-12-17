@@ -73,6 +73,10 @@ pub struct Scanned {
     /// Why the file could not be read: "line 3: invalid syntax".
     #[serde(default)]
     pub error: Option<String>,
+    /// With `robot = Robot()`: the parts it uses and what it does with
+    /// them (`robot.lidar.closest()`: `("lidar", "closest")`).
+    #[serde(default)]
+    pub robot: Option<Vec<(String, String)>>,
 }
 
 /// The graph of `robot`. `python` reads the scripts of the project; without
@@ -97,10 +101,13 @@ pub fn plan(robot: &Robot, python: Option<&Path>) -> Plan {
     let mut scanned = scanned.into_iter();
     let mut nodes = Vec::with_capacity(robot.nodes.len() + 1);
     for config in &robot.nodes {
-        let code = match &config.program {
+        let mut code = match &config.program {
             Program::Script { .. } => scanned.next().unwrap_or_default(),
             Program::ReadyMade(name) => from_card(name),
         };
+        if let Some(uses) = code.robot.take() {
+            robot_topics(&config.name, &uses, robot, &mut code, &mut notes);
+        }
         if let Some(error) = &code.error {
             notes.push(format!(
                 "{}: its topics are unknown ({}: {error})",
@@ -117,6 +124,63 @@ pub fn plan(robot: &Robot, python: Option<&Path>) -> Plan {
         }
     }
     Plan { nodes, notes }
+}
+
+/// What a member of a part of `Robot()` talks on (`robot.lidar.closest`):
+/// the standard name of its topic, its message type, and whether the code
+/// publishes it (else it listens to it).
+fn member_topic(member: &str) -> Option<(&'static str, &'static str, bool)> {
+    match member {
+        "drive" | "stop" => Some(("cmd_vel", "Twist", true)),
+        "odom" | "pose" => Some(("odom", "Odometry", false)),
+        "scan" | "closest" | "distance" => Some(("scan", "LaserScan", false)),
+        _ => None,
+    }
+}
+
+/// Adds to `code` the topics of the parts that the node `name` uses
+/// through `Robot()`, as `uses` says; what cannot work goes to `notes`.
+fn robot_topics(
+    name: &str,
+    uses: &[(String, String)],
+    robot: &Robot,
+    code: &mut Scanned,
+    notes: &mut Vec<String>,
+) {
+    let Some(parts) = &robot.parts else {
+        notes.push(format!(
+            "{name}: `Robot()` needs a robot made of parts, and robot.yaml has no `parts:`"
+        ));
+        return;
+    };
+    let handles = parts.handles();
+    for (part, member) in uses {
+        let Some(handle) = handles.iter().find(|handle| &handle.name == part) else {
+            notes.push(format!(
+                "{name}: the robot has no part `{part}` (`robot.{part}`)"
+            ));
+            continue;
+        };
+        let Some((standard, type_name, publishes)) = member_topic(member) else {
+            continue;
+        };
+        let Some(topic) = handle.topics.get(standard) else {
+            notes.push(format!(
+                "{name}: `robot.{part}.{member}`: `{part}` ({}) cannot do this",
+                handle.part
+            ));
+            continue;
+        };
+        let list = if publishes {
+            &mut code.publishers
+        } else {
+            &mut code.subscribers
+        };
+        let entry = (topic.clone(), type_name.to_owned());
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
+    }
 }
 
 /// Reads the Python files `files` without running them, with `python`.
@@ -170,6 +234,7 @@ fn from_card(name: &str) -> Scanned {
             .collect(),
         services: Vec::new(),
         error: None,
+        robot: None,
     }
 }
 
@@ -496,6 +561,60 @@ def double(request: Chatter) -> Chatter:
         assert_eq!(topics(&lidar.publishers), [("/front/scan", "LaserScan")]);
         assert!(!lidar.publishers[0].signature.is_empty());
         assert_eq!(lidar.id, "planned/lidar");
+    }
+
+    #[test]
+    fn the_parts_a_robot_uses_are_its_topics() {
+        let Some(python) = some_python() else {
+            return;
+        };
+        let code = r#"
+from kodora import Robot
+
+robot = Robot()
+robot.param("speed", 0.3)
+
+@robot.every(seconds=0.1)
+def step() -> None:
+    if robot.lidar.closest(60) < 0.5 and robot.base.pose is not None:
+        robot.base.drive(0.0, 1.0)
+    else:
+        robot.base.stop()
+    robot.pi.drive(1.0)
+    robot.lidr.scan
+"#;
+        let tmp = project(&[
+            (
+                "robot.yaml",
+                "name: rover\nsimulator: { world: worlds/room.yaml }\nparts:\n  \
+                 base: { part: chassis-2wd-acrylic }\n  \
+                 motor_left: { part: jga25-370-encoder, at: motor_left }\n  \
+                 motor_right: { part: jga25-370-encoder, at: motor_right }\n  \
+                 wheel_left: { part: wheel-65mm, on: motor_left }\n  \
+                 wheel_right: { part: wheel-65mm, on: motor_right }\n  \
+                 pi: { part: raspberry-pi-4b }\n  \
+                 lidar: { part: rplidar-a1, topics: { scan: front/scan } }\nnodes:\n  \
+                 main:\n    run: main.py\n",
+            ),
+            ("main.py", code),
+            ("worlds/room.yaml", "size: [8, 6]\n"),
+        ]);
+        let robot = Robot::load_from_dir(tmp.path()).unwrap();
+        let plan = plan(&robot, Some(&python));
+        let main = &plan.nodes[0];
+        assert_eq!(topics(&main.publishers), [("/cmd_vel", "Twist")]);
+        assert_eq!(
+            topics(&main.subscribers),
+            [("/front/scan", "LaserScan"), ("/odom", "Odometry")]
+        );
+        assert_eq!(main.params["speed"], 0.3);
+        assert_eq!(
+            plan.notes,
+            [
+                "main: `robot.pi.drive`: `pi` (raspberry-pi-4b) cannot do this",
+                "main: the robot has no part `lidr` (`robot.lidr`)",
+            ]
+        );
     }
 
     #[test]

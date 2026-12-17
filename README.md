@@ -82,8 +82,8 @@ The app opens on its home screen:
    your `Documents\Kodora` folder. Click **Create the project**.
 2. The project opens. Click **▶ Start**. The first time, Kodora prepares the
    project (*preparing the Python environment…*): it can take a minute.
-3. The robot drives around and turns away from obstacles. The red lines are
-   its lidar.
+3. The robot, a car made of real parts, drives around and turns away from
+   obstacles. The red lines are its lidar.
 
 ![The project window: the Projects, Start, Stop and Restart buttons at the top, and the simulated robot with its lidar rays in a room with boxes and cylinders](docs/images/first-robot.png)
 
@@ -96,8 +96,8 @@ The app opens on its home screen:
 
 ### Change it
 
-Click the **Code** tab: the files of the project, with `nodes/avoid.py`
-open, the robot's behavior. Click `robot.yaml`, change `speed: 0.3` to
+Click the **Code** tab: the files of the project, with `main.py` open, the
+robot's behavior. Click `robot.yaml`, change `speed: 0.3` to
 `speed: 0.5`, and save with **Ctrl+S**. The app notices the change:
 
 ![The project window with the banner "Files changed since the robot started: restart it to apply them" and its Restart button](docs/images/app-changed.png)
@@ -127,12 +127,12 @@ hits something. In the **Graph** tab:
 
 1. Press **Shift+A** (or right-click the background): the Add menu opens
    under the mouse. Type `safety` and press Enter: `safety_stop` appears.
-2. Draw a wire from the `/cmd_vel` output of `avoid` (on the right of its
-   card) to the `/cmd_vel/in` input of `safety_stop`: `avoid` now sends its
+2. Draw a wire from the `/cmd_vel` output of `main` (on the right of its
+   card) to the `/cmd_vel/in` input of `safety_stop`: `main` now sends its
    commands through `safety_stop`.
 3. Click **↻ Restart**.
 
-![The Graph tab: the cards of the simulator, avoid and safety_stop, wired by their topics, with each topic's rate and latest value, and the parameters of the nodes as fields](docs/images/tutorial-safety.png)
+![The Graph tab: the cards of the parts, main and safety_stop, wired by their topics, with each topic's rate and latest value, and the parameters of the nodes as fields](docs/images/tutorial-safety.png)
 
 Drag a parameter's field to change it while the robot runs: the node takes
 the new value at once, and it is saved in `robot.yaml`. Ctrl+Z undoes any
@@ -154,9 +154,12 @@ kd run
 
 ```text
 kodora 0.4.0 · robot `my_robot` · 1 node(s) + simulator · router 127.0.0.1:53012
-[sim  ] world worlds/room.yaml (8 × 6 m), robot at (1.0, 1.0)
-[view ] opening the window (drive: arrows / WASD / ZQSD)
-[avoid] started (nodes/avoid.py)
+[sim ] world worlds/room.yaml (8 × 6 m), robot at (1.0, 1.0)
+[sim ] base: top speed 0.33 m/s, turns at up to 3.7 rad/s
+[sim ]   because 7.2 V from the battery `battery` less 1.8 V lost in the L298N dual motor driver (board) = 5.4 V on 6 V motors: 97 rpm × π × 0.065 m = 0.33 m/s
+[sim ] lidar: Slamtec RPLIDAR A1 on /scan, 5.5 Hz, 1455 rays, 0.15 to 12 m
+[view] opening the window (drive: arrows / WASD / ZQSD)
+[main] started (main.py)
 Press Ctrl+C to stop.
 ```
 
@@ -166,7 +169,8 @@ the [commands](#commands).
 ## What is in a project
 
 A project is a `robot.yaml`, a few Python scripts (the nodes) and, for a
-simulated robot, a world:
+simulated robot, a world. The robot is made of real parts, each fixed on
+another (the first one by default):
 
 ```yaml
 # robot.yaml
@@ -174,50 +178,62 @@ name: my_robot
 simulator:
   world: worlds/room.yaml   # or worlds/maze.yaml, a world drawn as an image
   noise: true               # false: perfect lidar and wheels
+parts:
+  # The first part is the reference: the others are fixed on it.
+  base:        { part: chassis-2wd-acrylic }
+  motor_left:  { part: jga25-370-encoder, at: motor_left, power: driver }
+  motor_right: { part: jga25-370-encoder, at: motor_right, power: driver }
+  wheel_left:  { part: wheel-65mm, on: motor_left }
+  wheel_right: { part: wheel-65mm, on: motor_right }
+  caster:      { part: ball-caster, at: caster }
+  lidar:       { part: rplidar-a1, at: [0.055, 0, 0] }
+  pi:          { part: raspberry-pi-4b, at: [-0.05, 0.035, 0] }
+  driver:      { part: l298n, at: [-0.06, -0.045, 0], power: battery }
+  battery:     { part: holder-2x18650, at: [-0.035, 0, -0.003], turn: [180, 0, 0] }
 nodes:
-  avoid:
-    run: nodes/avoid.py
+  main:
+    run: main.py
     params:
       speed: 0.3            # m/s
       safe_distance: 0.5    # m
 ```
 
-A node runs your script (`run: nodes/avoid.py`) or a ready-made node
+A node runs your script (`run: main.py`) or a ready-made node
 (`use: wall_follower`; `kd catalog` lists them). `topics:` renames a topic
 of a node without touching its code (`cmd_vel: cmd_vel/in`): that is what a
 wire drawn in the Graph tab writes.
 
-The example node reads the lidar and drives the robot:
+`main.py` gets one handle per part, named as in `robot.yaml`:
 
 ```python
-# nodes/avoid.py
-from kodora import Node
-from kodora.msgs import LaserScan, Twist
+# main.py
+from kodora import Robot
 
-node = Node("avoid")
-cmd = node.publisher("cmd_vel", Twist)
-node.param("speed", 0.3)          # set in robot.yaml, can change while it runs
-node.param("safe_distance", 0.5)
+robot = Robot()
+robot.param("speed", 0.3)          # set in robot.yaml, can change while it runs
+robot.param("safe_distance", 0.5)
 
-@node.subscribe("scan")
-def on_scan(scan: LaserScan) -> None:
-    front = min(scan.ranges_between(-0.5, 0.5))  # in front, ±30° (radians)
-    if front < node.params["safe_distance"]:
-        cmd.publish(Twist.drive(0.0, 1.0))       # turn left on the spot
+@robot.every(seconds=0.1)
+def drive() -> None:
+    if robot.lidar.closest(60) < robot.params["safe_distance"]:  # within 60°
+        robot.base.drive(0.0, 1.0)              # turn left on the spot
     else:
-        cmd.publish(Twist.drive(node.params["speed"], 0.0))  # go straight
+        robot.base.drive(robot.params["speed"])  # go straight
 
-node.spin()
+robot.spin()
 ```
 
-The simulated robot uses the usual ROS topic names:
+`robot.base.pose` is where the encoders say the robot is,
+`robot.lidar.distance(90)` what the lidar sees on its left. The robot is a
+node like the others: a node can also use topics directly, as ROS does
+(`Node`, below). The parts that talk are nodes, named as in `robot.yaml`:
 
-| Topic      | Message     | What it is                                                       |
-|------------|-------------|------------------------------------------------------------------|
-| `cmd_vel`  | `Twist`     | publish to drive: `Twist.drive(speed, turn)` in m/s and rad/s     |
-| `scan`     | `LaserScan` | the lidar, 10 times per second: 180 distances all around, in m    |
-| `odom`     | `Odometry`  | where the wheels say the robot is (it drifts, as on a real robot) |
-| `sim/pose` | `Pose`      | where the robot really is (only in the simulator)                 |
+| Topic      | Message     | Node    | What it is                                                    |
+|------------|-------------|---------|---------------------------------------------------------------|
+| `cmd_vel`  | `Twist`     | `base`  | the speed to drive at: `Twist.drive(speed, turn)`             |
+| `odom`     | `Odometry`  | `base`  | where the encoders say the robot is (it drifts, as for real)  |
+| `scan`     | `LaserScan` | `lidar` | the lidar: about 5.5 turns per second, distances in m         |
+| `sim/pose` | `Pose`      | -       | where the robot really is (only in the simulator)             |
 
 The robot stops by itself if it receives no command for half a second, as a
 real robot should.
@@ -326,20 +342,21 @@ running system, in tabs, even without a simulator:
   follow the one dragged, and the status bar shows the mechanism's
   mobility and degree of hyperstatism.
 
-![The Graph tab: the cards of the simulator and the avoid node, wired by their topics, with each topic's rate and latest value, and the parameters of avoid as fields](docs/images/debug-window.png)
+![The Graph tab: the cards of the parts and the main node, wired by their topics, with each topic's rate and latest value, and the parameters of main as fields](docs/images/debug-window.png)
 
 The same from a terminal, in the project folder, while the robot runs
 (started by the app or by `kd run`):
 
 ```console
 > kd node list
-NODE   PROGRAM         PUBLISHES              LISTENS TO                SERVICES
-avoid  nodes/avoid.py  /cmd_vel               /scan                     -
-sim    simulator       /scan /odom /sim/pose  /cmd_vel /cmd_vel/teleop  /sim/reset
+NODE   PROGRAM                                PUBLISHES  LISTENS TO
+base   drive: jga25-370-encoder + wheel-65mm  /odom      /cmd_vel
+lidar  part: rplidar-a1                       /scan      -
+main   main.py                                /cmd_vel   /scan
 > kd topic echo odom                      # any message, decoded and readable
 > kd topic hz scan                        # messages per second
 > kd topic pub cmd_vel "{linear: {x: 0.2}}"   # the type comes from the nodes
-> kd param set avoid.speed 0.5            # the robot speeds up, robot.yaml is unchanged
+> kd param set main.speed 0.5             # the robot speeds up, robot.yaml is unchanged
 > kd service call sim/reset
 ```
 

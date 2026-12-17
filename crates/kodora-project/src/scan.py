@@ -60,14 +60,14 @@ def first_parameter_type(function: ast.FunctionDef | ast.AsyncFunctionDef) -> st
     return UNKNOWN
 
 
-def node_names(tree: ast.Module) -> set[str]:
-    """The variables that hold a node: `node = Node("avoid")`."""
+def node_names(tree: ast.Module, kinds: tuple[str, ...] = ("Node", "Robot")) -> set[str]:
+    """The variables that hold a node: `node = Node("avoid")`, `robot = Robot()`."""
     names = set()
     for item in ast.walk(tree):
         if (
             isinstance(item, ast.Assign)
             and isinstance(item.value, ast.Call)
-            and type_name(item.value.func) == "Node"
+            and type_name(item.value.func) in kinds
         ):
             for target in item.targets:
                 if isinstance(target, ast.Name):
@@ -75,10 +75,37 @@ def node_names(tree: ast.Module) -> set[str]:
     return names
 
 
+def robot_uses(tree: ast.Module) -> list | None:
+    """What the code does with the parts of a robot: `robot.lidar.closest()`
+    gives ["lidar", "closest"]. None without `robot = Robot()`."""
+    robots = node_names(tree, ("Robot",))
+    if not robots:
+        return None
+    found = [
+        item
+        for item in ast.walk(tree)
+        if isinstance(item, ast.Attribute)
+        and isinstance(item.value, ast.Attribute)
+        and isinstance(item.value.value, ast.Name)
+        and item.value.value.id in robots
+    ]
+    # In the order of the code (`ast.walk` goes level by level).
+    found.sort(key=lambda item: (item.lineno, item.col_offset))
+    uses = []
+    for item in found:
+        use = [item.value.attr, item.attr]
+        if use not in uses:
+            uses.append(use)
+    return uses
+
+
 def scan(source: str, filename: str) -> dict:
     tree = ast.parse(source, filename)
     nodes = node_names(tree)
     found: dict = {"publishers": [], "subscribers": [], "params": [], "services": []}
+    uses = robot_uses(tree)
+    if uses is not None:
+        found["robot"] = uses
 
     def method(call: ast.AST) -> str | None:
         """`publisher` for `node.publisher(...)` on a node of this file."""

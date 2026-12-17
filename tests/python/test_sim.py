@@ -187,8 +187,8 @@ def test_mobile_robot_template_avoids_obstacles(tmp_path: Path, world: str) -> N
     assert kd("new", "rover", "--template", "mobile-robot", cwd=tmp_path).returncode == 0
     robot = tmp_path / "rover"
     robot_yaml = (robot / "robot.yaml").read_text().replace("worlds/room.yaml", world)
-    (robot / "robot.yaml").write_text(robot_yaml + "  moved:\n    run: nodes/moved.py\n")
-    (robot / "nodes" / "moved.py").write_text(MOVED)
+    (robot / "robot.yaml").write_text(robot_yaml + "  moved:\n    run: moved.py\n")
+    (robot / "moved.py").write_text(MOVED)
 
     result = kd_run(robot, seconds=15)
     out = result.stdout

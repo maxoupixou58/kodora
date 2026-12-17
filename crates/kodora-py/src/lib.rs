@@ -33,12 +33,44 @@ fn standard_fingerprints() -> std::collections::HashMap<String, u64> {
         .collect()
 }
 
+/// The parts of the robot of `folder` (its robot.yaml's `parts:`), as the
+/// code sees them: a JSON list of `kodora_parts::Handle`.
+#[pyfunction]
+fn robot_parts(py: Python<'_>, folder: &str) -> PyResult<String> {
+    let failed = |err: kodora_project::Error| {
+        let message = match &err.fix {
+            Some(fix) => format!("{}\nFix: {fix}", err.message),
+            None => err.message.clone(),
+        };
+        errors::kodora_error(py, err.code, message)
+    };
+    let robot = kodora_project::config::Robot::load_from_dir(std::path::Path::new(folder))
+        .map_err(failed)?;
+    let Some(parts) = &robot.parts else {
+        return Err(failed(
+            kodora_project::Error::new(
+                "KD1211",
+                format!(
+                    "`Robot()` needs a robot made of parts, and robot.yaml in {folder} has no `parts:`"
+                ),
+            )
+            .with_fix(
+                "build your robot in the Build tab of the window (or write `parts:` in \
+                 robot.yaml), or use `Node` and topics for a robot without parts",
+            ),
+        ));
+    };
+    // Serializing names, numbers and text cannot fail.
+    Ok(serde_json::to_string(&parts.handles()).unwrap_or_default())
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", kodora_core::VERSION)?;
     m.add_function(wrap_pyfunction!(cli_main, m)?)?;
     m.add_function(wrap_pyfunction!(default_endpoint, m)?)?;
     m.add_function(wrap_pyfunction!(standard_fingerprints, m)?)?;
+    m.add_function(wrap_pyfunction!(robot_parts, m)?)?;
     m.add_class::<schema::PySchema>()?;
     m.add_class::<node::PyNode>()?;
     m.add_class::<node::PyPublisher>()?;

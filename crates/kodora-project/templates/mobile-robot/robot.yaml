@@ -1,12 +1,25 @@
-# Your robot: a simulated mobile robot and the nodes that drive it.
+# Your robot: a car made of real parts, in a simulated world, and the code
+# that drives it (main.py). See and change its parts in the Build tab.
 # Start it with the Start button of the Kodora app (or `kd run` in a terminal).
 name: {{name}}
 simulator:
   world: worlds/room.yaml   # or worlds/maze.yaml, a world drawn as an image
   noise: true               # false: perfect lidar and wheels
+parts:
+  # The first part is the reference: the others are fixed on it.
+  base:        { part: chassis-2wd-acrylic }
+  motor_left:  { part: jga25-370-encoder, at: motor_left, power: driver }
+  motor_right: { part: jga25-370-encoder, at: motor_right, power: driver }
+  wheel_left:  { part: wheel-65mm, on: motor_left }
+  wheel_right: { part: wheel-65mm, on: motor_right }
+  caster:      { part: ball-caster, at: caster }
+  lidar:       { part: rplidar-a1, at: [0.055, 0, 0] }
+  pi:          { part: raspberry-pi-4b, at: [-0.05, 0.035, 0] }
+  driver:      { part: l298n, at: [-0.06, -0.045, 0], power: battery }
+  battery:     { part: holder-2x18650, at: [-0.035, 0, -0.003], turn: [180, 0, 0] }
 nodes:
-  avoid:
-    run: nodes/avoid.py
+  main:
+    run: main.py
     params:
       speed: 0.3            # m/s
       safe_distance: 0.5    # m

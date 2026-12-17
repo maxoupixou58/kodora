@@ -233,3 +233,36 @@ each other in a loop, KD1209 a `joint:` that cannot be (a part on a
 servo that slides, a `start:` outside its `range:`, values that are not
 one per motion), KD1210 a `link:` that cannot be (a part linked to
 itself, a `pitch:` on a joint that is not a screw).
+
+## In the code: `Robot()`
+
+`main.py` gets one handle per part, named as in `parts:`:
+
+```python
+from kodora import Robot
+
+robot = Robot()  # a node, named `main` by robot.yaml
+
+
+@robot.every(seconds=0.1)
+def drive() -> None:
+    if robot.lidar.closest(60) < 0.5:  # m, within 60 degrees in front
+        robot.base.drive(0.0, 1.0)  # turn left on the spot (rad/s)
+    else:
+        robot.base.drive(0.3)  # m/s
+
+
+robot.spin()
+```
+
+| Part                      | Handle                                                                 |
+|---------------------------|------------------------------------------------------------------------|
+| the reference, when it drives | `drive(speed, turn)`, `stop()`, `pose`, `odom`, `max_speed`, `max_turn` |
+| a lidar                   | `closest(width, towards)`, `distance(angle)`, `scan` (angles in degrees) |
+| every part                | `name`, `part`, `kind`                                                 |
+
+A handle listens or publishes when it is first used: messages go straight
+from the part's node to the robot's. Mistakes have a code: KD1211
+`Robot()` in a project without `parts:`, KD1212 a part asked what it
+cannot do (`robot.pi.drive()`: the message names the part that can),
+KD1213 an unknown part (`robot.lidr`: did you mean `robot.lidar`?).

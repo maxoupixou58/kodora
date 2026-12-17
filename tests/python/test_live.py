@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from test_cli import kd
+from test_cli import disc_rover, kd
 
 # Where the world of the mobile-robot template puts the robot.
 START = (1.0, 1.0)
@@ -58,10 +58,8 @@ def wait_for(project: Path, *args: str, expected: str) -> str:
 
 @pytest.fixture(scope="module")
 def rover(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """A mobile-robot project, running for all the tests of this module."""
-    root = tmp_path_factory.mktemp("rover")
-    assert kd("new", "rover", "--template", "mobile-robot", cwd=root).returncode == 0
-    project = root / "rover"
+    """A project with the round robot, running for all the tests of this module."""
+    project = disc_rover(tmp_path_factory.mktemp("rover"))
     with running(project):
         wait_for(project, "node", "list", expected="avoid")
         yield project

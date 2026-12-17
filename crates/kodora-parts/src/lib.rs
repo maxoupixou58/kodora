@@ -27,7 +27,7 @@ mod mechanism;
 mod part;
 mod shape;
 
-pub use assembly::{Assembly, At, Drive, Entry, Lidar, PartNode, Placed};
+pub use assembly::{Assembly, At, Drive, Entry, Handle, Lidar, PartNode, Placed};
 pub use error::PartError;
 pub use joint::{JointKind, JointSpec, LinkSpec, Motion, Numbers, PITCH, SLIDE, TURN, axes_along};
 pub use library::{Library, Origin, PROJECT_FOLDER, parse};

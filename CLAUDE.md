@@ -92,9 +92,11 @@ crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
 crates/kodora-py     PyO3 extension `kodora._core` (links kodora-cli, so the
                      Python package ships the CLI)
 python/kodora        User-facing Python API: @msg (_msg.py), Node (_node.py:
-                     topics, timers, services, parameters), standard messages
-                     (msgs.py), exceptions (_errors.py), nodes/ (the
-                     ready-made nodes and their cards, catalog.yaml)
+                     topics, timers, services, parameters), Robot
+                     (_robot.py: a node with one handle per part),
+                     standard messages (msgs.py), exceptions (_errors.py),
+                     nodes/ (the ready-made nodes and their cards,
+                     catalog.yaml)
 tests/python         pytest: API tests, and end to end `kd new`, `kd run`, the
                      commands, the window and the app (screenshots), and the
                      network
@@ -230,6 +232,21 @@ Key decisions:
   blocks and the topics of its lidars and odometry, so the window draws the
   parts and follows renamed topics. A project without `parts:` keeps the
   disc robot and the `sim` node.
+- `Robot()` (`python/kodora/_robot.py`) is a node (named `main` unless
+  robot.yaml names it) with one handle per part of robot.yaml:
+  `robot.lidar.closest(60)`, `robot.base.drive(0.2, 0.5)`,
+  `robot.base.pose`. The parts come from `_core.robot_parts(folder)`
+  (`Assembly::handles`: each part's kind and its topics, renamed by
+  robot.yaml); a handle subscribes or publishes when first used, and
+  messages go straight from the parts' nodes to it. A part asked what it
+  cannot do raises `PartError` (KD1212) naming the part that can; an
+  unknown part KD1213, a robot without parts KD1211. Before the robot
+  runs, `scan.py` reads `robot.<part>.<member>` and the plan gives the
+  node the topics of the parts it uses (`plan::member_topic`; keep it in
+  step with `_robot.py`), with a note for a part that cannot. The
+  mobile-robot template is a car of real parts with `main.py`; the empty
+  template has no parts (the Build tab starts from nothing; a round robot
+  stands in meanwhile).
 - The Graph tab is a node editor, used like Blender's but with a look of
   its own: a space zoomed and moved by hand (`canvas.rs`, not
   `egui::Scene`, whose text blurs), nodes as cards that fold (outputs on

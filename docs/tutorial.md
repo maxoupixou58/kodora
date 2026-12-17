@@ -649,57 +649,125 @@ Click **◀ Projects** to go back to the home screen. Choose **Mobile robot**,
 name it `rover`, click **Create the project**, then **▶ Start** (in a
 terminal: `kd new rover --template mobile-robot`, `cd rover`, `kd run`).
 
-The app shows the **Robot** tab: a robot with a lidar (the rays) drives in a
-room and turns away from obstacles. The node `avoid` (`nodes/avoid.py`)
-drives it.
+The app shows the **Robot** tab: a car with a lidar (the rays) drives in a
+room and turns away from obstacles. It is made of real parts: a 2WD acrylic
+chassis, two gear motors with encoders and their wheels, a motor driver,
+two 18650 batteries, a Raspberry Pi 4 and an RPLIDAR A1. Its top speed, its
+lidar's range and rate come from their specifications. `main.py` drives it.
 
 - The arrow keys (or WASD, ZQSD) drive the robot: the keyboard takes over
-  from the nodes while a key is pressed.
+  from the code while a key is pressed.
 - Drag to move the view, scroll to zoom, double-click to see the whole
   world.
-- **3D**, at the bottom left, shows the world in 3D: drag to turn around
-  it, right-drag to move, scroll to zoom. The simulation stays flat: the
-  lidar sees in a plane, and the obstacles get a height only to be shown.
+- **3D**, at the bottom left, shows the world and the parts in 3D: drag to
+  turn around it, right-drag to move, scroll to zoom. The simulation stays
+  flat: the lidar sees in a plane, and the obstacles get a height only to
+  be shown.
+- The **Build** tab shows the robot's parts: click one to see its card
+  (where it is, its specifications and their sources), drag it to move it,
+  drop new ones from the library on the left. Chapter 9 builds a robot
+  from nothing.
 
-The simulator is a node, `sim`, that talks through topics like any other:
+`robot.yaml` lists the parts under `parts:`, each `on:` another (the first
+one, `base`, by default) and `at:` a point of it:
 
-| Topic      | Message     | What it is                                                        |
-|------------|-------------|-------------------------------------------------------------------|
-| `cmd_vel`  | `Twist`     | publish to drive: `Twist.drive(speed, turn)` in m/s and rad/s      |
-| `scan`     | `LaserScan` | the lidar, 10 times per second: 180 distances all around, in m     |
-| `odom`     | `Odometry`  | where the wheels say the robot is (it drifts, as on a real robot)  |
-| `sim/pose` | `Pose`      | where the robot really is (only in the simulator)                  |
+```yaml
+parts:
+  # The first part is the reference: the others are fixed on it.
+  base:        { part: chassis-2wd-acrylic }
+  motor_left:  { part: jga25-370-encoder, at: motor_left, power: driver }
+  motor_right: { part: jga25-370-encoder, at: motor_right, power: driver }
+  wheel_left:  { part: wheel-65mm, on: motor_left }
+  wheel_right: { part: wheel-65mm, on: motor_right }
+  caster:      { part: ball-caster, at: caster }
+  lidar:       { part: rplidar-a1, at: [0.055, 0, 0] }
+  pi:          { part: raspberry-pi-4b, at: [-0.05, 0.035, 0] }
+  driver:      { part: l298n, at: [-0.06, -0.045, 0], power: battery }
+  battery:     { part: holder-2x18650, at: [-0.035, 0, -0.003], turn: [180, 0, 0] }
+```
+
+`main.py` gets one handle per part: `robot.lidar`, `robot.base`...
+
+```python
+from kodora import Robot
+
+robot = Robot()
+robot.param("speed", 0.3)  # m/s
+robot.param("safe_distance", 0.5)  # m
+
+
+@robot.every(seconds=0.1)
+def drive() -> None:
+    # The closest obstacle in front of the lidar, within 60 degrees.
+    if robot.lidar.closest(60) < robot.params["safe_distance"]:
+        robot.base.drive(0.0, 1.0)  # turn left on the spot (1 rad/s)
+    else:
+        robot.base.drive(robot.params["speed"])  # go straight
+
+
+robot.spin()
+```
+
+| Code                                   | What it does                                                      |
+|----------------------------------------|-------------------------------------------------------------------|
+| `robot.base.drive(0.3, 0.5)`           | drive at 0.3 m/s while turning left at 0.5 rad/s                  |
+| `robot.base.stop()`                    | stop                                                              |
+| `robot.base.pose`                      | where the wheels say the robot is: `.x`, `.y` (m), `.yaw` (rad)   |
+| `robot.base.max_speed`                 | its top speed, from its battery, motors and wheels (m/s)          |
+| `robot.lidar.closest(60)`              | the closest thing in front of the lidar, within 60 degrees (m)    |
+| `robot.lidar.closest(60, towards=90)`  | the same on its left                                              |
+| `robot.lidar.distance(-90)`            | what the lidar sees on its right (m)                              |
+| `robot.lidar.scan`                     | its latest turn: a `LaserScan`                                    |
+
+A part that cannot do what the code asks says which one can:
+
+```text
+[main] kodora._errors.PartError: [KD1212] `robot.pi` is a raspberry-pi-4b (computer): it cannot do this.
+Fix: `robot.base` drives the robot
+```
+
+The robot is a node, `main`: `robot.every`, `robot.param` and
+`robot.subscribe` work as on any node. The parts that talk are nodes too,
+named as in `robot.yaml`, and the messages go straight from them to `main`:
+
+| Topic      | Message     | Node    | What it is                                                    |
+|------------|-------------|---------|---------------------------------------------------------------|
+| `cmd_vel`  | `Twist`     | `base`  | the speed to drive at: `Twist.drive(speed, turn)`             |
+| `odom`     | `Odometry`  | `base`  | where the encoders say the robot is (it drifts, as for real)  |
+| `scan`     | `LaserScan` | `lidar` | the lidar: about 5.5 turns per second, distances in m         |
+| `sim/pose` | `Pose`      | -       | where the robot really is (only in the simulator)             |
 
 From a terminal, in the `rover` folder:
 
 ```console
 > kd node list
-NODE   PROGRAM         PUBLISHES              LISTENS TO                SERVICES
-avoid  nodes/avoid.py  /cmd_vel               /scan                     -
-sim    simulator       /scan /odom /sim/pose  /cmd_vel /cmd_vel/teleop  /sim/reset
+NODE   PROGRAM                                PUBLISHES  LISTENS TO
+base   drive: jga25-370-encoder + wheel-65mm  /odom      /cmd_vel
+lidar  part: rplidar-a1                       /scan      -
+main   main.py                                /cmd_vel   /scan
 > kd topic echo scan --once
---- /scan (LaserScan from sim)
+--- /scan (LaserScan from lidar)
 angle_min: -3.141592653589793
-angle_max: 3.106686068549907
-range_min: 0.05
-range_max: 6.0
-ranges: [2.6221628560894583, 2.7009363437845053, 2.761111105310128, 2.78538368535574, 2.669610607670213, 2.565993512103887, 2.473193582963966, 2.4076677472872885, 2.340659663093181, 2.2596438273044677, ... (180 items)]
+angle_max: 3.1372743131724876
+range_min: 0.15
+range_max: 12.0
+ranges: [2.022316826595738, 1.9670862965481042, 2.004791731398507, 1.995893701485076, 2.025114760549862, 1.9965855491055111, 2.064953215173763, 2.035488603344156, 2.0102455796386707, 2.018389297089471, ... (1455 items)]
 ```
 
 Angles are in radians: 0 is straight ahead, positive angles are to the left.
 Make the robot faster, then put it back at its start:
 
 ```console
-> kd param set avoid.speed 0.5
-avoid.speed: 0.3 → 0.5
+> kd param set main.speed 0.5
+main.speed: 0.3 → 0.5
 (changed while the robot runs: robot.yaml is not modified)
 > kd service call sim/reset
-Called /sim/reset: done (`sim` answered Empty).
+Called /sim/reset: done (`_sim` answered Empty).
 > kd topic echo sim/pose --once
---- /sim/pose (Pose from sim)
+--- /sim/pose (Pose from _sim)
 position:
-  x: 1.0
-  y: 1.0
+  x: 1.0218423225974975
+  y: 1.014943136868622
   z: 0.0
 orientation:
   x: 0.0
@@ -707,32 +775,39 @@ orientation:
   z: 0.6000000000000001
 ```
 
-(`orientation.z` is the heading, the *yaw*, in radians.)
+(`orientation.z` is the heading, the *yaw*, in radians. `_sim` is the
+simulator's own node: hidden, `kd node list --all` shows it.) The robot
+cannot go faster than its parts: `kd run` says why.
+
+```text
+[sim ] base: top speed 0.33 m/s, turns at up to 3.7 rad/s
+[sim ]   because 7.2 V from the battery `battery` less 1.8 V lost in the L298N dual motor driver (board) = 5.4 V on 6 V motors: 97 rpm × π × 0.065 m = 0.33 m/s
+```
 
 ### Add a ready-made node
 
 Kodora comes with ready-made nodes: avoid obstacles, follow a wall, go to a
 point, patrol, wander, and a safety stop. The safety stop lets the speed
 commands through, but stops the robot when an obstacle is too close where
-it drives. Let's put it between `avoid` and the robot.
+it drives. Let's put it between `main` and the robot.
 
 In the **Graph** tab, press **Shift+A**, type `safety` and press Enter.
 `safety_stop` appears, with a warning: nobody publishes `/cmd_vel/in`,
-which it listens to. Draw a wire from the `/cmd_vel` output of `avoid` (on
+which it listens to. Draw a wire from the `/cmd_vel` output of `main` (on
 the right of its card) to the `/cmd_vel/in` input of `safety_stop`. A wire
 is a topic, so Kodora renames one: as `safety_stop` publishes `/cmd_vel`
-itself, `avoid` moves to `/cmd_vel/in`, and the app says so:
+itself, `main` moves to `/cmd_vel/in`, and the app says so:
 
 ```text
-✔ `avoid` now publishes on /cmd_vel/in (instead of /cmd_vel), and no longer reaches `sim`: restart to apply
+✔ `main` now publishes on /cmd_vel/in (instead of /cmd_vel), and no longer reaches `base`: restart to apply
 ```
 
 `robot.yaml` now has:
 
 ```yaml
 nodes:
-  avoid:
-    run: nodes/avoid.py
+  main:
+    run: main.py
     params:
       speed: 0.3            # m/s
       safe_distance: 0.5    # m
@@ -745,18 +820,18 @@ nodes:
 `use: safety_stop` runs the ready-made node, and `topics:` renames a topic
 of a node without touching its code. Click **↻ Restart**.
 
-`avoid` turns away at 0.5 m, before the safety stop has to act. To see it
-act, click the `safe_distance` field of `avoid`, type `0.2` and press
-Enter: `avoid` now drives too close, and `safety_stop` stops it.
+`main` turns away at 0.5 m, before the safety stop has to act. To see it
+act, click the `safe_distance` field of `main`, type `0.2` and press
+Enter: `main` now drives too close, and `safety_stop` stops it.
 
-![The Graph tab of the rover: avoid publishes on /cmd_vel/in, safety_stop listens to it and to /scan, and publishes /cmd_vel for the simulator](images/tutorial-safety.png)
+![The Graph tab of the rover: main publishes on /cmd_vel/in, safety_stop listens to it and to /scan, and publishes /cmd_vel for the base](images/tutorial-safety.png)
 
 ```text
-[avoid      ] parameter `safe_distance` changed to 0.2
+[main       ] parameter `safe_distance` changed to 0.2
 [safety_stop] stopped: obstacle at 0.34 m
 ```
 
-The robot may still turn on the spot, which lets `avoid` get it away.
+The robot may still turn on the spot, which lets `main` get it away.
 Press Ctrl+Z to put `safe_distance` back to 0.5.
 
 To read or change the code of a ready-made node, select it and press N:
@@ -790,21 +865,19 @@ To change its code, copy it into your project: kd catalog safety_stop --copy
 
 ### Make it smarter
 
-`nodes/avoid.py` always turns left when something is in front. In the Code
-tab, make it turn toward the side with more room:
+`main.py` always turns left when something is in front. In the Code tab,
+make it turn toward the side with more room:
 
 ```python
-@node.subscribe("scan")
-def on_scan(scan: LaserScan) -> None:
-    front = min(scan.ranges_between(-0.5, 0.5))
-    if front < node.params["safe_distance"]:
+@robot.every(seconds=0.1)
+def drive() -> None:
+    if robot.lidar.closest(60) < robot.params["safe_distance"]:
         # Turn toward the side with more room: left is positive.
-        left = min(scan.ranges_between(0.5, 1.5))
-        right = min(scan.ranges_between(-1.5, -0.5))
-        turn = 1.0 if left > right else -1.0
-        cmd.publish(Twist.drive(0.0, turn))
+        left = robot.lidar.closest(60, towards=60)
+        right = robot.lidar.closest(60, towards=-60)
+        robot.base.drive(0.0, 1.0 if left > right else -1.0)
     else:
-        cmd.publish(Twist.drive(node.params["speed"], 0.0))
+        robot.base.drive(robot.params["speed"])
 ```
 
 Restart the robot and watch it turn both ways. When the robot hits
@@ -815,7 +888,7 @@ something, the simulator says so in the logs:
 ```
 
 Try smaller values of `safe_distance` and `stop_distance` in the Graph tab,
-and keep an eye on the Logs tab: who stops the robot first, `avoid`,
+and keep an eye on the Logs tab: who stops the robot first, `main`,
 `safety_stop` or a wall?
 
 ### Change the world
@@ -825,10 +898,10 @@ walls, then restart. In `robot.yaml`, `world: worlds/maze.yaml` loads a world
 drawn as an image (`worlds/maze.png`, dark pixels are obstacles): draw your
 own with any paint program.
 
-> **Ideas**: slow down when an obstacle gets close; replace `avoid` with the
-> ready-made `wall_follower` or `wander`; compare `odom` with `sim/pose` to
-> see the drift of the wheels; write a node that drives the robot back to
-> its start.
+> **Ideas**: slow down when an obstacle gets close (`robot.base.max_speed`
+> is its top speed); replace `main` with the ready-made `wall_follower` or
+> `wander`; compare `robot.base.pose` with `sim/pose` to see the drift of
+> the wheels; drive the robot back to its start.
 
 ## 8. Several computers
 
@@ -855,14 +928,15 @@ needed:
 ROBOT  ADDRESS       VERSION       NODES                  COMPUTER
 rover  192.168.1.20  kodora 0.0.1  1 node(s) + simulator  raspberrypi
 > kd node list --robot rover
-NODE   PROGRAM         PUBLISHES              LISTENS TO                SERVICES
-avoid  nodes/avoid.py  /cmd_vel               /scan                     -
-sim    simulator       /scan /odom /sim/pose  /cmd_vel /cmd_vel/teleop  /sim/reset
+NODE   PROGRAM                                PUBLISHES  LISTENS TO
+base   drive: jga25-370-encoder + wheel-65mm  /odom      /cmd_vel
+lidar  part: rplidar-a1                       /scan      -
+main   main.py                                /cmd_vel   /scan
 > kd view --robot rover
 ```
 
 `--robot` works with every command that looks at a running robot: `kd topic
-echo scan --robot rover`, `kd param set avoid.speed 0.4 --robot rover`, and
+echo scan --robot rover`, `kd param set main.speed 0.4 --robot rover`, and
 so on.
 
 - Anyone on the network can see and control the robot: use `--network` on

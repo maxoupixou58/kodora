@@ -55,6 +55,14 @@ class ParamTypeError(ParamError, TypeError):
     """A value is not of the same kind as the parameter."""
 
 
+class RobotError(KodoraError):
+    """The robot of robot.yaml has no parts, or no part of this name."""
+
+
+class PartError(RobotError, AttributeError):
+    """A part of the robot cannot do this: ``robot.pi.drive(...)``."""
+
+
 _CLASSES: dict[str, type[KodoraError]] = {
     "KD01": MessageError,  # invalid message definition
     "KD02": MessageError,  # encoding / decoding
@@ -68,6 +76,7 @@ _CLASSES: dict[str, type[KodoraError]] = {
     "KD0902": ServiceTimeoutError,
     "KD0906": UnknownParamError,
     "KD0907": ParamTypeError,
+    "KD1211": RobotError,
 }
 
 

@@ -254,6 +254,23 @@ pub struct PartNode {
     pub subscribers: Vec<(String, String)>,
 }
 
+/// A part as the code of `main.py` sees it (`robot.lidar`): what it is
+/// and the topics it talks on, by their standard names.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Handle {
+    /// Its key in `parts:`.
+    pub name: String,
+    /// Its part in the library (`rplidar-a1`), or its shape (`box`).
+    pub part: String,
+    pub kind: Kind,
+    /// Its topics: the standard name (`scan`, `cmd_vel`, `odom`) and the
+    /// topic it is on, renamed by robot.yaml (`/front/scan`).
+    pub topics: IndexMap<String, String>,
+    /// Its top speed (m/s) and turn (rad/s), when it drives the robot.
+    pub max_speed: Option<f64>,
+    pub max_turn: Option<f64>,
+}
+
 /// A robot made of parts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Assembly {
@@ -638,6 +655,36 @@ impl Assembly {
             noise,
             seed: None,
         }
+    }
+
+    /// Every part as the code sees it, in the order of robot.yaml.
+    pub fn handles(&self) -> Vec<Handle> {
+        self.parts
+            .iter()
+            .map(|placed| {
+                let mut topics = IndexMap::new();
+                let (mut max_speed, mut max_turn) = (None, None);
+                if let Some(drive) = self.drive.as_ref().filter(|drive| drive.key == placed.key) {
+                    topics.insert("cmd_vel".to_owned(), drive.topic("cmd_vel"));
+                    if drive.encoder_step.is_some() {
+                        topics.insert("odom".to_owned(), drive.topic("odom"));
+                    }
+                    max_speed = Some(drive.max_speed);
+                    max_turn = Some(drive.max_turn);
+                }
+                if let Some(lidar) = self.lidars.iter().find(|lidar| lidar.key == placed.key) {
+                    topics.insert("scan".to_owned(), lidar.topic("scan"));
+                }
+                Handle {
+                    name: placed.key.clone(),
+                    part: placed.part.id.clone(),
+                    kind: placed.part.kind,
+                    topics,
+                    max_speed,
+                    max_turn,
+                }
+            })
+            .collect()
     }
 
     /// The topics the window follows.
@@ -1614,6 +1661,31 @@ wheel_right: { part: wheel-65mm, on: motor_right }
         );
         assert!(close(config.noise_relative, 0.01));
         assert_eq!(config.field_of_view, TAU);
+    }
+
+    #[test]
+    fn each_part_is_a_handle_for_the_code() {
+        let robot = build(ROBOT).unwrap();
+        let handles = robot.handles();
+        let names: Vec<&str> = handles.iter().map(|handle| handle.name.as_str()).collect();
+        assert_eq!(
+            names,
+            robot.entries.keys().map(String::as_str).collect::<Vec<_>>()
+        );
+        let base = &handles[0];
+        assert_eq!(base.part, "chassis-2wd-acrylic");
+        assert_eq!(base.topics["cmd_vel"], "/cmd_vel");
+        assert_eq!(base.topics["odom"], "/odom");
+        assert!(base.max_speed.unwrap() > 0.1);
+        let lidar = handles
+            .iter()
+            .find(|handle| handle.name == "lidar")
+            .unwrap();
+        assert_eq!(lidar.kind, Kind::Lidar);
+        assert_eq!(lidar.topics["scan"], "/front/scan");
+        let pi = handles.iter().find(|handle| handle.name == "pi").unwrap();
+        assert_eq!(pi.kind, Kind::Computer);
+        assert!(pi.topics.is_empty() && pi.max_speed.is_none());
     }
 
     #[test]

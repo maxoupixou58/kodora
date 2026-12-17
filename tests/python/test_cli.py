@@ -28,6 +28,61 @@ def kd(
     )
 
 
+# The robot of the mobile-robot template before it was made of parts: the
+# simulator's round robot, and a node `avoid` that uses topics. The tests of
+# the commands look at its node `sim`.
+DISC_ROVER = """\
+name: rover
+simulator:
+  world: worlds/room.yaml
+  noise: true
+nodes:
+  avoid:
+    run: nodes/avoid.py
+    params:
+      speed: 0.3            # m/s
+      safe_distance: 0.5    # m
+"""
+
+AVOID = """\
+\"\"\"Drives the robot straight ahead, and turns away from what the lidar sees.\"\"\"
+
+from kodora import Node
+from kodora.msgs import LaserScan, Twist
+
+node = Node("avoid")
+cmd = node.publisher("cmd_vel", Twist)
+# Parameters, set in robot.yaml. Change them while the robot runs, for
+# example: kd param set avoid.speed 0.5
+node.param("speed", 0.3)  # m/s
+node.param("safe_distance", 0.5)  # m
+
+
+@node.subscribe("scan")
+def on_scan(scan: LaserScan) -> None:
+    # The closest obstacle in front: angles in radians, 0.5 rad is about 30°.
+    front = min(scan.ranges_between(-0.5, 0.5))
+    if front < node.params["safe_distance"]:
+        cmd.publish(Twist.drive(0.0, 1.0))  # turn left on the spot (1 rad/s)
+    else:
+        cmd.publish(Twist.drive(node.params["speed"], 0.0))  # go straight
+
+
+node.spin()
+"""
+
+
+def disc_rover(root: Path) -> Path:
+    """A project `rover` with the round robot and the node `avoid`."""
+    assert kd("new", "rover", "--template", "mobile-robot", cwd=root).returncode == 0
+    project = root / "rover"
+    (project / "robot.yaml").write_text(DISC_ROVER, encoding="utf-8")
+    (project / "nodes").mkdir()
+    (project / "nodes" / "avoid.py").write_text(AVOID, encoding="utf-8")
+    (project / "main.py").unlink()
+    return project
+
+
 def kd_run(
     project: Path,
     seconds: float,

@@ -248,8 +248,14 @@ stranger. The blocks that remain become:
     shows the mobility and the degree of hyperstatism, from the rank of
     the links' equations; the card links a part and picks the point on
     the robot.
-- **R4.** `main.py` and the `robot` object; the mobile robot template
-  becomes a robot of parts, and a new project can start empty.
+- **R4, done.** `main.py` and the `robot` object: `robot = Robot()` gives
+  one handle per part of robot.yaml (`robot.lidar.closest(60)`,
+  `robot.base.drive(0.3)`, `robot.base.pose`); a part asked what it
+  cannot do says which part can. The graph shows the topics of the parts
+  `main.py` uses before the robot runs. The mobile robot template is a car
+  of real parts (chassis kit, motors with encoders, driver, batteries,
+  Raspberry Pi, RPLIDAR A1) driven by `main.py`; the empty template starts
+  from nothing, built in the Build tab.
 - **R5.** The checks and the shopping list, with the servos' torque (each
   holds what it carries, at its distance) and the masses of the materials.
 - **R6.** Servos moved in the simulator (kinematic joints: no gravity, no

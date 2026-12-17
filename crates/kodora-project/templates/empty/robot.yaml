@@ -1,5 +1,6 @@
-# Your robot: a simulated mobile robot, with no nodes yet.
-# Drive it with the keyboard in the window, then add nodes under `nodes:`.
+# Your robot, to build from nothing: open the Build tab of the Kodora app and
+# drop a first part (a chassis kit, or a plate of the Shapes), then the others
+# on it. They are written under `parts:`. Until then, a round robot stands in.
 # Start it with the Start button of the Kodora app (or `kd run` in a terminal).
 name: {{name}}
 simulator:

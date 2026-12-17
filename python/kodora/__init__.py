@@ -18,6 +18,8 @@ from kodora._errors import (
     KodoraError,
     MessageError,
     ParamError,
+    PartError,
+    RobotError,
     RouterUnreachableError,
     ServiceError,
     ServiceTimeoutError,
@@ -26,13 +28,18 @@ from kodora._errors import (
 )
 from kodora._msg import f32, f64, i8, i16, i32, i64, msg, u8, u16, u32, u64
 from kodora._node import Node, Publisher
+from kodora._robot import Part, Robot
 
 __all__ = [
     "KodoraError",
     "MessageError",
     "Node",
     "ParamError",
+    "Part",
+    "PartError",
     "Publisher",
+    "Robot",
+    "RobotError",
     "RouterUnreachableError",
     "ServiceError",
     "ServiceTimeoutError",

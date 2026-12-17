@@ -10,10 +10,10 @@ pub enum Template {
     /// Two nodes that exchange messages.
     #[default]
     Hello,
-    /// A simulated mobile robot with a lidar, and a node that avoids
+    /// A car made of real parts with a lidar, and `main.py` that avoids
     /// obstacles.
     MobileRobot,
-    /// A simulated mobile robot, with no nodes yet.
+    /// A world and no robot yet: the robot is built in the Build tab.
     Empty,
 }
 
@@ -35,9 +35,9 @@ impl Template {
         match self {
             Self::Hello => "Two nodes that exchange messages: the basics of Kodora.",
             Self::MobileRobot => {
-                "A simulated robot with a lidar, and a node that avoids obstacles."
+                "A car made of real parts, with a lidar, and code that avoids obstacles."
             }
-            Self::Empty => "A simulated robot with no nodes yet: drive it, then add yours.",
+            Self::Empty => "A world and no robot yet: build yours, part by part, in the Build tab.",
         }
     }
 }
@@ -97,8 +97,8 @@ const MOBILE_ROBOT: &[(&str, Content)] = &[
         Text(include_str!("../templates/mobile-robot/README.md")),
     ),
     (
-        "nodes/avoid.py",
-        Text(include_str!("../templates/mobile-robot/nodes/avoid.py")),
+        "main.py",
+        Text(include_str!("../templates/mobile-robot/main.py")),
     ),
     (
         "worlds/room.yaml",
@@ -287,7 +287,15 @@ mod tests {
 
         let robot = Robot::load_from_dir(&dir).unwrap();
         let names: Vec<&str> = robot.nodes.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, ["avoid"]);
+        assert_eq!(names, ["main"]);
+        // A car made of parts: it drives, sees with its lidar, and knows
+        // where it is from its encoders.
+        let parts = robot.parts.unwrap();
+        let drive = parts.drive.unwrap();
+        assert_eq!(drive.key, "base");
+        assert!(drive.encoder_step.is_some());
+        assert_eq!(parts.lidars[0].key, "lidar");
+        assert!(parts.notes.is_empty(), "{:?}", parts.notes);
         let simulator = robot.simulator.unwrap();
         assert_eq!(simulator.world_file, "worlds/room.yaml");
         assert!(simulator.noise);
@@ -332,10 +340,11 @@ mod tests {
         }
     }
 
-    /// What `nodes/avoid.py` of the mobile-robot template does.
+    /// What `main.py` of the mobile-robot template does.
     fn avoid(scan: &LaserScan) -> Twist {
+        let half = 30f64.to_radians();
         let front = (0..scan.ranges.len())
-            .filter(|&i| (-0.5..=0.5).contains(&scan.angle(i)))
+            .filter(|&i| (-half..=half).contains(&scan.angle(i)))
             .map(|i| scan.ranges[i])
             .fold(f64::INFINITY, f64::min);
         if front < 0.5 {
@@ -355,18 +364,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("rover");
         create(&dir, Template::MobileRobot, None).unwrap();
+        let parts = Robot::load_from_dir(&dir).unwrap().parts.unwrap();
         for world_file in ["worlds/room.yaml", "worlds/maze.yaml"] {
             for seed in 0..4 {
                 let world = World::load(&dir.join(world_file)).unwrap();
                 let config = SimConfig {
                     seed: Some(seed),
-                    ..SimConfig::default()
+                    ..parts.sim_config(true)
                 };
                 let mut sim = Simulation::new(world, config).unwrap();
                 let start = sim.pose();
                 let mut farthest: f64 = 0.0;
-                // The scan is published 10 times per second; the command
-                // comes back 40 ms later (slower than the real node).
+                // The node looks at the latest scan 10 times per second;
+                // the command comes back 40 ms later (slower than the real
+                // node).
                 let mut pending: Option<(usize, Twist)> = None;
                 for step in 0..(SECONDS / DT) as usize {
                     if step % 5 == 0 {

@@ -3,7 +3,7 @@ nodes do not talk to each other gets an explicit message."""
 
 from pathlib import Path
 
-from test_cli import kd, kd_run
+from test_cli import AVOID, kd, kd_run
 
 # A `Chatter` with other fields than the one of the hello template.
 OTHER_CHATTER = """
@@ -101,18 +101,19 @@ def test_each_problem_is_explained_once(tmp_path: Path) -> None:
 def test_typos_in_the_mobile_robot_are_found(tmp_path: Path) -> None:
     assert kd("new", "rover", "--template", "mobile-robot", cwd=tmp_path).returncode == 0
     project = tmp_path / "rover"
-    avoid = project / "nodes" / "avoid.py"
-    code = avoid.read_text()
-    assert '"scan"' in code and '"cmd_vel"' in code
-    avoid.write_text(code.replace('"scan"', '"scna"').replace('"cmd_vel"', '"cmd_vell"'))
+    # The node of the car, with topics instead of `Robot()`.
+    (project / "main.py").write_text(
+        AVOID.replace('"scan"', '"scna"').replace('"cmd_vel"', '"cmd_vell"'), encoding="utf-8"
+    )
 
     out = kd_run(project, seconds=10).stdout
+    # The drive waits for its commands: the warning is on its side.
     assert sorted(warnings(out)) == [
-        "warning[KD1101]: node `avoid` listens to /scna, but nobody publishes it",
-        "warning[KD1101]: node `avoid` publishes /cmd_vell, but nobody listens to it",
+        "warning[KD1101]: node `base` listens to /cmd_vel, but nobody publishes it",
+        "warning[KD1101]: node `main` listens to /scna, but nobody publishes it",
     ], out
-    assert "  did you mean /scan? (published by `sim`)" in out, out
-    assert "  did you mean /cmd_vel? (`sim` listens to it)" in out, out
+    assert "  did you mean /scan? (published by `lidar`)" in out, out
+    assert "  did you mean /cmd_vell? (published by `main`)" in out, out
 
 
 def test_a_healthy_robot_has_no_warning(tmp_path: Path) -> None:
