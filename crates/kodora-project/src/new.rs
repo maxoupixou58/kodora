@@ -291,11 +291,14 @@ mod tests {
         // A car made of parts: it drives, sees with its lidar, and knows
         // where it is from its encoders.
         let parts = robot.parts.unwrap();
-        let drive = parts.drive.unwrap();
+        let drive = parts.drive.as_ref().unwrap();
         assert_eq!(drive.key, "base");
         assert!(drive.encoder_step.is_some());
         assert_eq!(parts.lidars[0].key, "lidar");
         assert!(parts.notes.is_empty(), "{:?}", parts.notes);
+        // Wired as a real one would be: no warning.
+        let warnings = parts.checks();
+        assert!(warnings.is_empty(), "{warnings:#?}");
         let simulator = robot.simulator.unwrap();
         assert_eq!(simulator.world_file, "worlds/room.yaml");
         assert!(simulator.noise);

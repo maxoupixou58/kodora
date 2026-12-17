@@ -39,6 +39,7 @@ def test_each_part_is_a_handle(router, rover: Path) -> None:
         "pi",
         "driver",
         "battery",
+        "regulator",
     ]
     assert robot.lidar.part == "rplidar-a1"
     assert robot.lidar.kind == "lidar"

@@ -142,6 +142,9 @@ def test_a_robot_made_of_parts_moves_as_its_parts_allow(tmp_path: Path) -> None:
     # Asked for 2 m/s, the robot goes no faster than its motors.
     speed = float(out.split("[probe] speed ")[1].split(" m/s")[0])
     assert 0.7 < speed < 0.9, out
+    # The simulated robot runs, but the real one would need power.
+    assert "warning[KD1252]: nothing powers `motor_left`" in out, out
+    assert "robot: " in out and " kg, about " in out, out
 
 
 def test_simulator_alone_runs_until_stopped(tmp_path: Path) -> None:

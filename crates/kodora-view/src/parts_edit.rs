@@ -189,12 +189,15 @@ pub(crate) fn changes(key: &str, old: &Entry, new: &Entry) -> Vec<Change> {
 }
 
 /// The kinds of parts that can power a part of `kind`: a motor's driver,
-/// a driver's battery or regulator, a servo's servo driver.
+/// a driver's battery or regulator, a servo's servo driver (or a
+/// regulator, a battery), a computer's regulator, a regulator's battery.
 pub(crate) fn power_sources(kind: Kind) -> &'static [Kind] {
     match kind {
         Kind::Motor => &[Kind::Driver],
-        Kind::Driver => &[Kind::Battery, Kind::Regulator],
-        Kind::Servo => &[Kind::ServoDriver],
+        Kind::Driver | Kind::ServoDriver => &[Kind::Battery, Kind::Regulator],
+        Kind::Servo => &[Kind::ServoDriver, Kind::Regulator, Kind::Battery],
+        Kind::Computer | Kind::Microcontroller => &[Kind::Regulator, Kind::Battery],
+        Kind::Regulator => &[Kind::Battery],
         _ => &[],
     }
 }

@@ -186,10 +186,11 @@ parts:
   wheel_left:  { part: wheel-65mm, on: motor_left }
   wheel_right: { part: wheel-65mm, on: motor_right }
   caster:      { part: ball-caster, at: caster }
-  lidar:       { part: rplidar-a1, at: [0.055, 0, 0] }
-  pi:          { part: raspberry-pi-4b, at: [-0.05, 0.035, 0] }
-  driver:      { part: l298n, at: [-0.06, -0.045, 0], power: battery }
+  lidar:       { part: rplidar-a1, at: [0.055, 0, 0], port: pi.usb }
+  pi:          { part: raspberry-pi-4b, at: [-0.05, 0.035, 0], power: regulator }
+  driver:      { part: l298n, at: [-0.06, -0.045, 0], power: battery, port: pi.gpio }
   battery:     { part: holder-2x18650, at: [-0.035, 0, -0.003], turn: [180, 0, 0] }
+  regulator:   { part: lm2596, at: [0.0, -0.055, -0.003], turn: [180, 0, 0], power: battery, voltage: 5.1 }
 nodes:
   main:
     run: main.py
@@ -426,7 +427,7 @@ block discovery), use the address that `kd run --network` prints:
 | `kd service list \| call` | See and call the services |
 | `kd param list \| get \| set` | See and change the parameters while the robot runs |
 | `kd catalog [<node>]` | The ready-made nodes, used in `robot.yaml` with `use:`; `--copy` puts one's code into the project |
-| `kd parts [<part>]` | The real parts a robot is built from (boards, sensors, motors…), with their values and sources; `--search` finds one |
+| `kd parts [<part>]` | The real parts a robot is built from (boards, sensors, motors…), with their values and sources; `--search` finds one; `--check` says what would go wrong with the real robot; `--shopping-list` what to buy |
 | `kd view` | Open the window of a running robot |
 | `kd robots` | The robots of the local network (started with `--network`) |
 

@@ -414,15 +414,21 @@ fn free_mount(
         .map(|(name, _)| name.clone())
 }
 
-/// What powers a part of `kind` dropped on `robot`, when the robot has
-/// only one part that can: a motor's driver, a driver's battery, a
-/// servo's servo driver.
+/// What powers a part of `kind` dropped on `robot`: of the kinds of
+/// parts that can, in order (a servo's servo driver, then a regulator,
+/// then a battery), the first the robot has, if it has only one of it.
 fn power_for(robot: &Assembly, kind: Kind) -> Option<String> {
     let sources = parts_edit::power_sources(kind);
-    let mut found = robot
-        .parts
+    let have = |source: Kind| {
+        robot
+            .parts
+            .iter()
+            .filter(move |placed| placed.part.kind == source)
+    };
+    let source = sources
         .iter()
-        .filter(|placed| sources.contains(&placed.part.kind));
+        .find(|source| have(**source).next().is_some())?;
+    let mut found = have(*source);
     match (found.next(), found.next()) {
         (Some(only), None) => Some(only.key.clone()),
         _ => None,

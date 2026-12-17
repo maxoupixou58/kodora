@@ -337,6 +337,13 @@ fn start_simulator(
         anstream::println!("{sim_prefix}{text}");
         publish(log, sim_node::NAME, text, Level::Info);
     }
+    // What would go wrong with the real robot: the simulated one runs.
+    if let Some(parts) = &robot.parts {
+        for warning in parts.checks() {
+            diagnose::print_part(&warning);
+            publish(log, RUN_LABEL, &warning.to_string(), Level::Warning);
+        }
+    }
     Ok(Some(sim))
 }
 
@@ -375,6 +382,7 @@ fn parts_lines(parts: &kodora_parts::Assembly) -> Vec<String> {
             lidar.config.range_max
         ));
     }
+    lines.push(format!("robot: {}", parts.budget().text()));
     // What the robot does not do as it may seem: wheels that do not
     // drive, a lidar that leans.
     lines.extend(parts.notes.iter().map(|note| format!("note: {note}")));
@@ -1121,8 +1129,10 @@ mod tests {
             lines[0],
             "the robot does not drive: it needs wheels on motors on both sides"
         );
+        // What it weighs and costs, then why.
+        assert_eq!(lines[1], "robot: 0.15 kg, about 17 EUR");
         assert!(
-            lines[1].starts_with("note: the wheels on motors (`wheel`) are on one side only"),
+            lines[2].starts_with("note: the wheels on motors (`wheel`) are on one side only"),
             "{lines:?}"
         );
     }

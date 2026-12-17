@@ -9,7 +9,7 @@ checked: false
 sources:
   datasheet: https://tams.informatik.uni-hamburg.de/lehre/2023ss/vorlesung/es/doc/sg90.pdf
 specs:
-  supply_voltage: { value: 4.8, unit: V, source: datasheet, note: "many sellers say 4.8 to 6 V" }
+  supply_voltage: { min: 4.8, max: 6, unit: V, estimated: true, note: "the datasheet gives 4.8 V; sellers and users run it at 4.8 to 6 V" }
   current: { value: 0.1, unit: A, estimated: true, note: moving without load }
   current_peak: { value: 0.65, unit: A, estimated: true, note: blocked }
   stall_torque: { value: 1.8, unit: kg·cm, source: datasheet, note: at 4.8 V }

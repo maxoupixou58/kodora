@@ -2,7 +2,7 @@
 
 A simulated car made of real parts with [Kodora](https://github.com/maxoupixou58/kodora):
 a 2WD acrylic chassis, two gear motors with encoders, a motor driver, two
-18650 batteries, a Raspberry Pi 4 and an RPLIDAR A1.
+18650 batteries, a 5 V regulator, a Raspberry Pi 4 and an RPLIDAR A1.
 
 Open it in the Kodora app and click **Start**. After a change to a file,
 click **Restart**. The **Build** tab shows its parts in 3D: click one to see

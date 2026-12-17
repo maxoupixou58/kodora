@@ -163,6 +163,16 @@ enum Command {
         /// Only the parts whose name, category or maker contain this text
         #[arg(long, conflicts_with = "part")]
         search: Option<String>,
+        /// Check the robot of robot.yaml: voltages, currents, ports, I²C
+        /// addresses, servos' torque, battery life
+        #[arg(long, conflicts_with_all = ["part", "search", "shopping_list"])]
+        check: bool,
+        /// The parts to buy for the robot of robot.yaml, and their prices
+        #[arg(long, conflicts_with_all = ["part", "search"])]
+        shopping_list: bool,
+        /// With --shopping-list: print it as CSV (for a spreadsheet)
+        #[arg(long, requires = "shopping_list")]
+        csv: bool,
         /// Print the parts in JSON.
         #[arg(long, hide = true)]
         json: bool,
@@ -437,14 +447,29 @@ fn execute(command: Command) -> Result<i32, CliError> {
                 json,
             },
         ),
-        Command::Parts { part, search, json } => parts::run(
-            Path::new("."),
-            &parts::PartsOptions {
-                id: part.as_deref(),
-                search: search.as_deref(),
-                json,
-            },
-        ),
+        Command::Parts {
+            part,
+            search,
+            check,
+            shopping_list,
+            csv,
+            json,
+        } => {
+            if check {
+                parts::check(Path::new("."))
+            } else if shopping_list {
+                parts::shopping_list(Path::new("."), csv)
+            } else {
+                parts::run(
+                    Path::new("."),
+                    &parts::PartsOptions {
+                        id: part.as_deref(),
+                        search: search.as_deref(),
+                        json,
+                    },
+                )
+            }
+        }
         Command::Node { command, robot } => match command {
             NodeCommand::List { all, json } => nodes::list(&robot.target(), all, json),
         },

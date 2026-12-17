@@ -652,8 +652,9 @@ terminal: `kd new rover --template mobile-robot`, `cd rover`, `kd run`).
 The app shows the **Robot** tab: a car with a lidar (the rays) drives in a
 room and turns away from obstacles. It is made of real parts: a 2WD acrylic
 chassis, two gear motors with encoders and their wheels, a motor driver,
-two 18650 batteries, a Raspberry Pi 4 and an RPLIDAR A1. Its top speed, its
-lidar's range and rate come from their specifications. `main.py` drives it.
+two 18650 batteries, a 5 V regulator, a Raspberry Pi 4 and an RPLIDAR A1.
+Its top speed, its lidar's range and rate come from their specifications.
+`main.py` drives it.
 
 - The arrow keys (or WASD, ZQSD) drive the robot: the keyboard takes over
   from the code while a key is pressed.
@@ -665,8 +666,9 @@ lidar's range and rate come from their specifications. `main.py` drives it.
   be shown.
 - The **Build** tab shows the robot's parts: click one to see its card
   (where it is, its specifications and their sources), drag it to move it,
-  drop new ones from the library on the left. Chapter 9 builds a robot
-  from nothing.
+  drop new ones from the library on the left. Its status bar says what
+  the robot weighs and costs, and whether the real one would work (see
+  [Would the real robot work?](#would-the-real-robot-work) below).
 
 `robot.yaml` lists the parts under `parts:`, each `on:` another (the first
 one, `base`, by default) and `at:` a point of it:
@@ -680,10 +682,11 @@ parts:
   wheel_left:  { part: wheel-65mm, on: motor_left }
   wheel_right: { part: wheel-65mm, on: motor_right }
   caster:      { part: ball-caster, at: caster }
-  lidar:       { part: rplidar-a1, at: [0.055, 0, 0] }
-  pi:          { part: raspberry-pi-4b, at: [-0.05, 0.035, 0] }
-  driver:      { part: l298n, at: [-0.06, -0.045, 0], power: battery }
+  lidar:       { part: rplidar-a1, at: [0.055, 0, 0], port: pi.usb }
+  pi:          { part: raspberry-pi-4b, at: [-0.05, 0.035, 0], power: regulator }
+  driver:      { part: l298n, at: [-0.06, -0.045, 0], power: battery, port: pi.gpio }
   battery:     { part: holder-2x18650, at: [-0.035, 0, -0.003], turn: [180, 0, 0] }
+  regulator:   { part: lm2596, at: [0.0, -0.055, -0.003], turn: [180, 0, 0], power: battery, voltage: 5.1 }
 ```
 
 `main.py` gets one handle per part: `robot.lidar`, `robot.base`...
@@ -783,6 +786,58 @@ cannot go faster than its parts: `kd run` says why.
 [sim ] base: top speed 0.33 m/s, turns at up to 3.7 rad/s
 [sim ]   because 7.2 V from the battery `battery` less 1.8 V lost in the L298N dual motor driver (board) = 5.4 V on 6 V motors: 97 rpm × π × 0.065 m = 0.33 m/s
 ```
+
+### Would the real robot work?
+
+The simulator runs whatever the parts are, even a Raspberry Pi on a 7.2 V
+battery. `kd parts --check` reads the parts as an electronics teacher
+would: voltages, currents, ports, I²C addresses, servos strong enough,
+how long the battery lasts. The rover is wired as a real one should be:
+
+```console
+> kd parts --check
+robot: 0.74 kg, about 225 EUR, `battery` lasts about 1.5 h (1.7 A)
+No problem found: wired like this, the real robot should work.
+```
+
+In `robot.yaml`, power the Pi straight from the battery (`pi: { …, power:
+battery }`) and check again:
+
+```console
+> kd parts --check
+warning[KD1250]: `pi` (Raspberry Pi 4 Model B) gets 7.2 V from the battery `battery`, more than 5.1 V: it may burn
+  fix: power it through a regulator set to 5.1 V (an LM2596, `voltage:`)
+robot: 0.74 kg, about 225 EUR, `battery` lasts about 1.4 h (1.9 A)
+1 problem: the simulated robot runs, the real one may not.
+```
+
+`kd run` prints the same warnings when it starts, and the **Build** tab
+shows them in its status bar and on the card of the part (put
+`power: regulator` back). `power:` says what powers a part, `port:` which
+board it talks to (`pi.usb`, `pi.i2c`, `pi.gpio`…): both are on the
+card. Then the list of what to buy:
+
+```console
+> kd parts --shopping-list
+QTY  PART                 NAME                                              EACH     TOTAL
+1    chassis-2wd-acrylic  2WD acrylic chassis (robot car kit)               ~12 EUR  ~12 EUR
+2    jga25-370-encoder    JGA25-370 gear motor with encoder (6 V, 108 rpm)  ~12 EUR  ~24 EUR
+2    wheel-65mm           65 mm rubber wheel                                ~2 EUR   ~4 EUR
+1    ball-caster          Ball caster with a 3/4" metal ball (Pololu)       ~4 EUR   ~4 EUR
+1    rplidar-a1           Slamtec RPLIDAR A1                                ~99 EUR  ~99 EUR
+1    raspberry-pi-4b      Raspberry Pi 4 Model B                            ~60 EUR  ~60 EUR
+1    l298n                L298N dual motor driver (board)                   ~4 EUR   ~4 EUR
+1    holder-2x18650       2×18650 Li-ion pack (2S)                          ~15 EUR  ~15 EUR
+1    lm2596               LM2596 step-down converter (board)                ~3 EUR   ~3 EUR
+
+Total: about 225 EUR (indicative prices; `~`: estimated).
+`kd parts --shopping-list --csv > shopping-list.csv` makes a file for a spreadsheet.
+```
+
+(The Build tab's **🛒 Shopping list** button writes `shopping-list.csv` in
+the project.) The values come from the parts' files, with their sources;
+`kd parts raspberry-pi-4b` shows them. The codes are listed in
+[parts/README.md](../parts/README.md#checks-and-the-shopping-list).
 
 ### Add a ready-made node
 

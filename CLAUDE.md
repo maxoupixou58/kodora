@@ -40,6 +40,8 @@ crates/kodora-parts  The parts library, pure library (no network): part.rs
                      and a project's own), assembly.rs (robot.yaml's
                      `parts:`, parts on parts → the simulator's robot,
                      its drive found, its look, a node per part),
+                     checks.rs (KD1250-1262: what would go wrong with
+                     the real robot, its budget, its shopping list),
                      joint.rs (`joint:` and `link:`, the eleven joints
                      of ISO 3952) + mechanism.rs (the parts moved by
                      their joints, loops closed by a solver, mobility),
@@ -232,6 +234,16 @@ Key decisions:
   blocks and the topics of its lidars and odometry, so the window draws the
   parts and follows renamed topics. A project without `parts:` keeps the
   disc robot and the `sim` node.
+- The checks (`kodora-parts/src/checks.rs`, KD1250 to KD1262) are
+  warnings, never errors: the simulated robot always runs. They read
+  `power:` (voltage through regulators and drivers, less a driver's drop),
+  `port:` (`<board>.<usb|uart|i2c|gpio|csi>`: a board's ports, I²C
+  addresses, logic levels) and the parts' specifications; currents are
+  estimates (a motor at a quarter of the way from no-load to stall), a
+  servo's torque the worst case (its arm stretched out, held under half
+  of its stall torque). `kd parts --check`, `kd run` and the Build tab
+  show the same `Warning`s; `Assembly::budget` (mass, price, battery
+  life) and `shopping_list` (`csv`) come from the same parts.
 - `Robot()` (`python/kodora/_robot.py`) is a node (named `main` unless
   robot.yaml names it) with one handle per part of robot.yaml:
   `robot.lidar.closest(60)`, `robot.base.drive(0.2, 0.5)`,
@@ -306,8 +318,8 @@ Key decisions:
   does not move on the screen: where it is and how it is turned (mm and
   degrees), its joint (type, axis, pivot, a slider per motion, limits),
   its link (the part, its type, axis and point, picked with a click on
-  the robot), a shape's sizes, material and colour, its `power:`, its
-  specifications with their sources; the robot follows a field while it
+  the robot), a shape's sizes, material and colour, its `power:` and `port:`,
+  its warnings, its specifications with their sources; the robot follows a field while it
   is dragged, and robot.yaml is written when it is let go
   (`Change::SetPartField`, `RemovePartField`). X removes the part and the
   parts on it (`RemovePart`, those on it first), R turns it on its own z

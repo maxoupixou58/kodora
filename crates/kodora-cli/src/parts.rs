@@ -47,6 +47,71 @@ pub fn run(project: &Path, options: &PartsOptions) -> Result<i32, CliError> {
     Ok(0)
 }
 
+/// The robot of robot.yaml in `project`, made of parts.
+fn assembly(project: &Path) -> Result<kodora_parts::Assembly, CliError> {
+    let robot = kodora_project::config::Robot::load_from_dir(project)?;
+    robot.parts.ok_or_else(|| {
+        CliError::new("KD1211", "robot.yaml has no `parts:`").with_fix(
+            "build the robot in the Build tab of the window, or write `parts:` in robot.yaml",
+        )
+    })
+}
+
+/// `kd parts --check`: what would go wrong with the real robot.
+pub fn check(project: &Path) -> Result<i32, CliError> {
+    let parts = assembly(project)?;
+    let warnings = parts.checks();
+    for warning in &warnings {
+        crate::diagnose::print_part(warning);
+    }
+    for note in &parts.notes {
+        println!("note: {note}");
+    }
+    println!("robot: {}", parts.budget().text());
+    match warnings.len() {
+        0 => println!("No problem found: wired like this, the real robot should work."),
+        1 => println!("1 problem: the simulated robot runs, the real one may not."),
+        count => println!("{count} problems: the simulated robot runs, the real one may not."),
+    }
+    Ok(0)
+}
+
+/// `kd parts --shopping-list`: the parts to buy, and their prices.
+pub fn shopping_list(project: &Path, csv: bool) -> Result<i32, CliError> {
+    let parts = assembly(project)?;
+    let lines = parts.shopping_list();
+    if csv {
+        print!("{}", kodora_parts::csv(&lines));
+        return Ok(0);
+    }
+    let rows: Vec<Vec<String>> = lines
+        .iter()
+        .map(|line| {
+            let price = |value: f64| {
+                let about = if line.estimated { "~" } else { "" };
+                format!("{about}{value:.0} EUR")
+            };
+            vec![
+                line.quantity.to_string(),
+                line.part.clone(),
+                line.name.clone(),
+                line.price.map_or_else(|| "made".to_owned(), price),
+                line.price
+                    .map_or_else(String::new, |each| price(each * line.quantity as f64)),
+            ]
+        })
+        .collect();
+    let mut out = format_table(&["QTY", "PART", "NAME", "EACH", "TOTAL"], &rows);
+    let budget = parts.budget();
+    out.push_str(&format!(
+        "\nTotal: about {:.0} EUR (indicative prices; `~`: estimated).\n\
+         `kd parts --shopping-list --csv > shopping-list.csv` makes a file for a spreadsheet.\n",
+        budget.price
+    ));
+    anstream::print!("{out}");
+    Ok(0)
+}
+
 /// Every part, one per line, by category.
 fn list(parts: &[&Part]) -> String {
     let rows: Vec<Vec<String>> = parts

@@ -256,8 +256,14 @@ stranger. The blocks that remain become:
   of real parts (chassis kit, motors with encoders, driver, batteries,
   Raspberry Pi, RPLIDAR A1) driven by `main.py`; the empty template starts
   from nothing, built in the Build tab.
-- **R5.** The checks and the shopping list, with the servos' torque (each
-  holds what it carries, at its distance) and the masses of the materials.
+- **R5, done.** The checks (KD1250 to KD1262): voltages through
+  regulators and drivers, what powers each part, currents of drivers,
+  batteries and regulators, a driver's outputs, ports, I²C addresses,
+  logic levels, a computer for the parts that talk, each servo's torque
+  against what it carries at its distance (the masses of the materials
+  count), battery life. `kd parts --check`, `kd run` and the Build tab
+  (status bar, the part's card, a `port:` list) show them; `kd parts
+  --shopping-list` (`--csv`) and the Build tab's button list what to buy.
 - **R6.** Servos moved in the simulator (kinematic joints: no gravity, no
   forces, no 3D collisions), a turret and a gripper, the world editor,
   more sensors.

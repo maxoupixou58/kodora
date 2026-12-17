@@ -219,10 +219,13 @@ it, Shift+D copies it and M adds its mirror image on the other side
   drives, listens to `/cmd_vel` and, with encoders, publishes `/odom`.
   `topics:` renames them, as for a node. A part and a node cannot have
   the same name: both are nodes.
-- `power:` names the battery, regulator or driver that powers a part;
-  `voltage:` sets an adjustable regulator; `port:` (`pi.usb`) is written
-  down for the checks to come. A project without `parts:` keeps the
-  simulated robot of earlier versions: a disc.
+- **Wires.** `power:` names the battery, regulator, driver or servo
+  driver that powers a part; `voltage:` sets an adjustable regulator;
+  `port:` connects a part to a board, as `<board>.<port>`: `pi.usb`,
+  `pi.uart`, `pi.i2c`, `pi.gpio` (pins, PWM and analog inputs alike),
+  `pi.csi`. A part on a board's USB port is powered by it. The checks
+  below read them; the simulator does not need them. A project without
+  `parts:` keeps the simulated robot of earlier versions: a disc.
 
 Mistakes have a code: KD1203 an unknown part, KD1204 an entry that is
 not valid (its name, neither a part nor a shape, a shape without its
@@ -233,6 +236,47 @@ each other in a loop, KD1209 a `joint:` that cannot be (a part on a
 servo that slides, a `start:` outside its `range:`, values that are not
 one per motion), KD1210 a `link:` that cannot be (a part linked to
 itself, a `pitch:` on a joint that is not a screw).
+
+## Checks and the shopping list
+
+The simulated robot runs even when the real one would not: a Pi on a
+7.4 V battery, a motor without a driver, two sensors at the same I²C
+address. `kd parts --check` (in the project's folder) says what would go
+wrong, part by part, with a fix; `kd run` prints the same warnings when
+it starts, and the Build tab counts them in its status bar (each one on
+the card of its part):
+
+```text
+warning[KD1250]: `pi` (Raspberry Pi 4 Model B) gets 7.2 V from the battery `battery`, more than 5.1 V: it may burn
+  fix: power it through a regulator set to 5.1 V (an LM2596, `voltage:`)
+robot: 0.74 kg, about 225 EUR, `battery` lasts about 1.4 h (1.9 A)
+1 problem: the simulated robot runs, the real one may not.
+```
+
+| Code   | What is checked                                                                  |
+|--------|----------------------------------------------------------------------------------|
+| KD1250 | a part gets more than its supply voltage (a motor: more than 1.25 × its rated one) |
+| KD1251 | a part gets less than its supply voltage                                         |
+| KD1252 | nothing powers a motor, a servo, a driver or a computer (`power:`)                |
+| KD1253 | an adjustable regulator powers parts, but its `voltage:` is not set               |
+| KD1254 | a driver gives a motor more than it can; a battery or a regulator, at peak, more than it can |
+| KD1255 | more motors or servos on a driver than it has outputs                             |
+| KD1256 | a port that is not a board's, that the part cannot use, or more parts than the board has ports |
+| KD1257 | two parts at the same I²C address on a bus                                       |
+| KD1258 | logic levels that do not match (a 5 V sensor on a 3.3 V board)                   |
+| KD1259 | a part that talks without a board (`port:`), or a robot without a computer        |
+| KD1260 | a servo that cannot hold what it carries, at worst (arm stretched out, 50% of its stall torque) |
+| KD1261 | a battery that lasts less than a quarter of an hour                              |
+| KD1262 | a motor straight on a battery: nothing controls its speed or direction           |
+
+The values are those of the parts' files, so the checks are as good as
+they are (`checked: false` until a person compared them with the
+datasheet). Currents are estimates: a motor draws a quarter of the way
+from its no-load current to its stall current while it drives.
+
+`kd parts --shopping-list` lists each part, how many, and its indicative
+price; `--csv` writes it for a spreadsheet (the Build tab's "Shopping
+list" button writes `shopping-list.csv` in the project).
 
 ## In the code: `Robot()`
 

@@ -127,14 +127,14 @@ jobs:
           # While it runs, as from a second terminal. The first run prepares
           # the Python environment first.
           for i in $(seq 1 120); do
-            if kd node list 2>/dev/null | grep -q "^avoid"; then break; fi
+            if kd node list 2>/dev/null | grep -q "^main"; then break; fi
             sleep 1
           done
           kd node list
           kd topic echo scan --once > scan.txt
           head -n 3 scan.txt
-          grep -q "^--- /scan (LaserScan from sim)" scan.txt
-          kd param set avoid.speed 0.4
+          grep -q "^--- /scan (LaserScan from lidar)" scan.txt
+          kd param set main.speed 0.4
           kd service call sim/reset
           kd restart
           for i in $(seq 1 30); do
@@ -146,8 +146,9 @@ jobs:
           wait
           cat run.log
           grep -q "world worlds/room.yaml" run.log
-          test "$(grep -c "\[avoid\] started" run.log)" -eq 2
-          if grep -q "bump!" run.log; then exit 1; fi
+          test "$(grep -c "\[main\] started" run.log)" -eq 2
+          # Wired as a real car would be: no warning about its parts.
+          kd parts --check | grep -q "No problem found"
           kd doctor
       - name: Check that the robot really ran on a 32-bit Python
         if: matrix.python32
@@ -277,7 +278,7 @@ jobs:
           cd rover
           kd run --headless --exit-after 20 > run.log 2>&1
           cat run.log
-          grep -q "\[avoid\] started" run.log
+          grep -q "\[main\] started" run.log
       - name: Uninstall silently
         timeout-minutes: 5
         run: |

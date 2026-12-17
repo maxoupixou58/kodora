@@ -1402,6 +1402,7 @@ fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
                     }
                     ui.colored_label(MUTED, text);
                     mobility_label(ui, parts);
+                    budget_label(ui, parts);
                     // Why it does not drive, or lean: the first note, all
                     // of them under the pointer.
                     if let Some(first) = parts.notes.first() {
@@ -1433,6 +1434,18 @@ fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
             {
                 edit.undo(false);
             }
+            let has_parts = edit
+                .robot()
+                .is_some_and(|robot| robot.parts.as_ref().is_some_and(|p| !p.parts.is_empty()));
+            if ui
+                .add_enabled(has_parts, egui::Button::new("🛒 Shopping list"))
+                .on_hover_text(
+                    "write shopping-list.csv in the project: each part, how many, its price",
+                )
+                .clicked()
+            {
+                edit.message = Some(write_shopping_list(edit));
+            }
             if edit.message.is_some() && ui.small_button("✕").on_hover_text("hide").clicked() {
                 edit.message = None;
             }
@@ -1449,6 +1462,48 @@ fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
             }
         });
     });
+}
+
+/// What the robot weighs, costs and how long its battery lasts, then
+/// how many problems the real robot would have (`kd parts --check`),
+/// each under the pointer.
+fn budget_label(ui: &mut egui::Ui, robot: &Assembly) {
+    if robot.parts.is_empty() {
+        return;
+    }
+    ui.colored_label(MUTED, format!("· {}", robot.budget().text()));
+    let warnings = robot.checks();
+    if warnings.is_empty() {
+        ui.colored_label(GOOD, "✔ no problem found")
+            .on_hover_text("voltages, currents, ports, addresses, servos and battery checked");
+        return;
+    }
+    let count = warnings.len();
+    let text = if count == 1 {
+        "⚠ 1 problem".to_owned()
+    } else {
+        format!("⚠ {count} problems")
+    };
+    let list: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    ui.colored_label(WARNING, text)
+        .on_hover_text(list.join("\n\n"));
+}
+
+/// Writes the robot's shopping list in `shopping-list.csv`, in the
+/// project folder: what the status bar says, done or why not.
+fn write_shopping_list(edit: &ProjectGraph) -> Result<String, String> {
+    let (Some(root), Some(robot)) = (
+        edit.root(),
+        edit.robot().and_then(|robot| robot.parts.as_ref()),
+    ) else {
+        return Err("no parts in robot.yaml: nothing to buy".to_owned());
+    };
+    let lines = robot.shopping_list();
+    let path = root.join("shopping-list.csv");
+    std::fs::write(&path, kodora_parts::csv(&lines))
+        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+    let count: usize = lines.iter().map(|line| line.quantity).sum();
+    Ok(format!("wrote shopping-list.csv ({count} parts)"))
 }
 
 /// How free the robot is to move, once it has joints: its mobility and,
@@ -2326,5 +2381,54 @@ nodes:
         // One step back.
         window.key(&mut edit, Key::Z, Modifiers::COMMAND);
         assert_eq!(robot_yaml(&tmp), FOUR_BAR);
+    }
+
+    #[test]
+    fn the_status_bar_counts_problems_and_writes_the_shopping_list() {
+        let (tmp, mut edit) = project(ROVER);
+        // Nothing powers the motors yet.
+        let warnings = assembly(&edit).checks();
+        assert!(
+            warnings.iter().any(|warning| warning.code == "KD1252"),
+            "{warnings:?}"
+        );
+        // The status bar and its problems are drawn.
+        let _window = Window::new(&mut edit);
+        assert_eq!(
+            write_shopping_list(&edit),
+            Ok("wrote shopping-list.csv (5 parts)".to_owned())
+        );
+        let csv = std::fs::read_to_string(tmp.path().join("shopping-list.csv")).unwrap();
+        assert!(
+            csv.lines()
+                .any(|line| line.starts_with("tt-motor-1-48,") && line.contains(",2,")),
+            "{csv}"
+        );
+    }
+
+    #[test]
+    fn a_part_is_connected_to_the_ports_its_boards_have() {
+        let (_tmp, edit) = project(
+            "name: r
+parts:
+  base: { shape: box, size: [0.2, 0.15, 0.003] }
+  pi: { part: raspberry-pi-4b }
+  lidar: { part: rplidar-a1, at: [0.05, 0] }
+  imu: { part: mpu-6050, at: [-0.05, 0] }
+  arduino: { part: arduino-uno-r3, at: [0, 0.05] }
+nodes:
+  brain:
+    use: avoid
+",
+        );
+        let robot = assembly(&edit);
+        let choices = |key: &str| {
+            let placed = robot.placed(key).unwrap();
+            build_card::port_choices(&robot, key, &placed.part)
+        };
+        assert_eq!(choices("lidar"), ["pi.usb"]);
+        assert_eq!(choices("imu"), ["pi.i2c", "arduino.i2c"]);
+        assert_eq!(choices("arduino"), ["pi.usb"]);
+        assert_eq!(choices("pi"), Vec::<String>::new());
     }
 }

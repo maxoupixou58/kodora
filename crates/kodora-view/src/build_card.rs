@@ -120,6 +120,17 @@ pub(crate) fn card(
     if let Some(problem) = problem {
         ui.colored_label(ERROR, problem);
     }
+    // What would go wrong with the real part: the checks of `kd parts
+    // --check` that name it.
+    for warning in robot
+        .checks()
+        .into_iter()
+        .filter(|warning| warning.parts.iter().any(|part| part == key))
+    {
+        ui.colored_label(WARNING, format!("⚠ {}", warning.message))
+            .on_hover_text(warning.code);
+        ui.colored_label(MUTED, format!("fix: {}", warning.fix));
+    }
     ui.separator();
 
     let mut done = false;
@@ -135,6 +146,7 @@ pub(crate) fn card(
             shape_fields(ui, entry, &mut done);
         }
         power_field(ui, robot, part, entry, &mut done);
+        port_field(ui, robot, key, part, entry, &mut done);
         specs(ui, part);
     });
     if done && action.is_none() {
@@ -690,6 +702,81 @@ fn power_field(
     }
     if picked != power {
         entry.power = picked;
+        *done = true;
+    }
+    ui.add_space(6.0);
+}
+
+/// The ports of the boards of `robot` (its computers and
+/// microcontrollers) that `part`, the part `key`, can be connected to:
+/// `pi.usb`, `pi.i2c`, one for each way it talks that the board has.
+pub(crate) fn port_choices(robot: &Assembly, key: &str, part: &Part) -> Vec<String> {
+    let needs = &part.interface;
+    let mut choices = Vec::new();
+    for board in &robot.parts {
+        let has = &board.part.ports;
+        if board.key == key || has.is_empty() {
+            continue;
+        }
+        let kinds = [
+            ("usb", needs.usb > 0 && has.usb > 0),
+            ("uart", needs.uart > 0 && has.uart > 0),
+            ("i2c", !needs.i2c.is_empty() && has.i2c > 0),
+            (
+                "gpio",
+                needs.gpio + needs.pwm + needs.analog > 0 && has.gpio + has.pwm + has.analog > 0,
+            ),
+            ("csi", needs.csi > 0 && has.csi > 0),
+        ];
+        for (kind, fits) in kinds {
+            if fits {
+                choices.push(format!("{}.{kind}", board.key));
+            }
+        }
+    }
+    choices
+}
+
+/// Which board and which of its ports a sensor, a driver or a servo is
+/// connected to (`port: pi.usb`), for the checks of ports, addresses and
+/// logic levels.
+fn port_field(
+    ui: &mut egui::Ui,
+    robot: &Assembly,
+    key: &str,
+    part: &Part,
+    entry: &mut Entry,
+    done: &mut bool,
+) {
+    if part.interface.is_empty() {
+        return;
+    }
+    let mut choices = port_choices(robot, key, part);
+    let port = entry.port.clone();
+    // A port written by hand stays a choice, even one the checks refuse.
+    if let Some(port) = &port
+        && !choices.contains(port)
+    {
+        choices.push(port.clone());
+    }
+    let mut picked = port.clone();
+    ui.label(RichText::new("Connection").strong());
+    ui.horizontal(|ui| {
+        ui.label("port");
+        egui::ComboBox::from_id_salt("kodora_card_port")
+            .selected_text(port.as_deref().unwrap_or("none"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut picked, None, "none");
+                for choice in &choices {
+                    ui.selectable_value(&mut picked, Some(choice.clone()), choice);
+                }
+            });
+    });
+    if choices.is_empty() {
+        ui.colored_label(MUTED, "add a computer or a microcontroller to connect it");
+    }
+    if picked != port {
+        entry.port = picked;
         *done = true;
     }
     ui.add_space(6.0);
