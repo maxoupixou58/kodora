@@ -12,7 +12,9 @@ step, no workspace to source.
 > `robot.shoulder.angle = 45`; the simulator moves its wheels, servos and
 > sensors. Also: the Windows installer, the app with its code editor and
 > its node editor, Python nodes, ready-made nodes and the debugging tools.
-> Next, v0.6: talk to ROS 2. See the [roadmap](ROADMAP.md) and the
+> v0.6 has started: `ros: true` in robot.yaml bridges the robot's topics
+> to ROS 2 through rmw_zenoh ([Talk to ROS 2](docs/ros2.md); not tried
+> with a real ROS 2 yet). See the [roadmap](ROADMAP.md) and the
 > [vision](VISION.md).
 
 ## Install
@@ -471,8 +473,9 @@ same order, same types).
 - Every node describes itself (topics with their types, services,
   parameters): the commands and the window read these descriptions, so a
   robot on another computer is debugged like a local one.
-- Messages are encoded in CDR, the ROS 2 wire format, to prepare direct ROS 2
-  interoperability.
+- Messages are encoded in CDR, the ROS 2 wire format. With `ros: true` in
+  robot.yaml, `kd run` also bridges the robot's topics to ROS 2 through
+  rmw_zenoh, ROS 2's Zenoh middleware: see [Talk to ROS 2](docs/ros2.md).
 
 ## Contributing
 

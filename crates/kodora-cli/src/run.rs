@@ -42,6 +42,7 @@ use kodora_core::{Node, Offer, Router};
 use crate::diagnose::{self, Warning};
 use crate::error::CliError;
 use crate::interrupt::Interrupts;
+use crate::ros_bridge::{self, RosBridge};
 use crate::sim_node::{self, SimNode};
 use kodora_project::children;
 use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
@@ -155,8 +156,10 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
             anstream::println!("{view_prefix}no screen found: running without the window");
         }
     }
+    let ros = start_ros(&robot, &endpoint, &mut prefixes, &log)?;
     let mut started = Started {
         simulator,
+        ros,
         nodes: start_nodes(&robot, &python, &endpoint, &mut prefixes, &log)?,
     };
     // The app, which runs `kd run` for its buttons, has no Ctrl+C to press.
@@ -211,8 +214,10 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
             // process keeps the color it had.
             prefixes.next(WINDOW_LABEL);
         }
+        let ros = start_ros(&robot, &endpoint, &mut prefixes, &log)?;
         started = Started {
             simulator,
+            ros,
             nodes: start_nodes(&robot, &python, &endpoint, &mut prefixes, &log)?,
         };
     }
@@ -283,6 +288,9 @@ impl Prefixes {
         if robot.simulator.is_some() {
             names.push(sim_node::NAME);
         }
+        if robot.ros.is_some() {
+            names.push(ros_bridge::LABEL);
+        }
         if window {
             names.push(WINDOW_LABEL);
         }
@@ -299,6 +307,21 @@ impl Prefixes {
         let width = self.width;
         format!("{style}[{name:<width$}]{style:#} ")
     }
+}
+
+/// Starts the bridge to ROS 2, if robot.yaml has a `ros:` section.
+fn start_ros(
+    robot: &Robot,
+    endpoint: &str,
+    prefixes: &mut Prefixes,
+    log: &Log,
+) -> Result<Option<RosBridge>, CliError> {
+    let Some(config) = &robot.ros else {
+        return Ok(None);
+    };
+    let prefix = prefixes.next(ros_bridge::LABEL);
+    let frames = (robot.parts.as_ref()).map_or_else(Vec::new, ros_bridge::sensor_frames);
+    RosBridge::start(config, frames, endpoint, prefix, log.clone()).map(Some)
 }
 
 /// Starts the simulated robot, if robot.yaml has a `simulator:` section.
@@ -415,6 +438,7 @@ fn start_nodes(
 /// restarts.
 struct Started {
     simulator: Option<SimNode>,
+    ros: Option<RosBridge>,
     nodes: Vec<RunningNode>,
 }
 
@@ -422,6 +446,9 @@ impl Started {
     /// Stops the simulator once the nodes have stopped. Returns whether a
     /// node crashed.
     fn end(&mut self) -> bool {
+        if let Some(ros) = self.ros.take() {
+            ros.stop();
+        }
         if let Some(simulator) = self.simulator.take() {
             simulator.stop();
         }

@@ -94,7 +94,8 @@ crates/kodora-view   The window (egui/eframe): app.rs (home screen or project,
                      saving, editing keys, colors), topics_tab.rs +
                      watch.rs (rates), logs_tab.rs
 crates/kodora-cli    `kodora` / `kd` command: run.rs (+ interrupt.rs),
-                     sim_node.rs (simulator thread of `kd run`), app.rs
+                     sim_node.rs (simulator thread of `kd run`),
+                     ros_bridge.rs (the bridge to ROS 2, `ros:`), app.rs
                      (`kd app`), view.rs (`kd view`), live.rs (finding the
                      running robot, `--robot`), control.rs (`kd stop`,
                      `kd restart`), nodes.rs, topic.rs, service.rs,
@@ -388,6 +389,21 @@ Key decisions:
   RedirectionGuard is off: uv inherits it and could not use the junction
   it makes for Python (error 448). Projects find the wheel through
   `direct_url.json` (PEP 610) until Kodora is on PyPI.
+- ROS 2 (v0.6, `ros:` in robot.yaml, `kodora-cli/src/ros_bridge.rs`,
+  docs/ros2.md): a bridge, not Kodora nodes speaking ROS 2. A hidden node
+  `_ros` follows the graph; every topic of a standard message with a ROS 2
+  type (`kodora_ros::convert::MAPPINGS`, same name and fingerprint) that a
+  Kodora node publishes goes to ROS 2, every one it listens to comes from
+  ROS 2, through a Zenoh session (client) to rmw_zenoh's router
+  (`rmw_zenohd`, 127.0.0.1:7447 by default), with rmw_zenoh's keys,
+  attachment and liveliness tokens (the ROS 2 node `/kodora`). Its own
+  messages never come back (`_ros` as publisher on Kodora's side, its GIDs
+  on ROS 2's). `/odom` also gives `odom` → `base_link` on `/tf`, and the
+  sensors' frames (their parts' names) are sent in `base_link` ten times a
+  second. `/cmd_vel/teleop` and `/sim/…` stay Kodora's. Without ROS 2's
+  router the robot runs and the bridge tries again every 3 s. Messages
+  from ROS 2 are heard whatever their type hash (a wrong one is reported).
+  Not yet tried with a running ROS 2.
 - Tools (CLI commands, the window) connect as hidden nodes: names starting
   with `_` (`_run`, `_view`, `_kd_<command>_<pid>`) are left out of lists
   unless `--all`.

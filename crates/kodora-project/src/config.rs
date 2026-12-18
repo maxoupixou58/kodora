@@ -8,6 +8,7 @@
 //!   base: { part: chassis-2wd-acrylic }   # the first: the others go on it
 //!   lidar: { part: rplidar-a1, at: [0.04, 0, 0.05] }
 //! network: true           # optional: visible from the local network
+//! ros: true               # optional: talk to ROS 2 (see RosConfig)
 //! nodes:
 //!   talker:
 //!     run: nodes/talker.py  # a script of the project
@@ -48,6 +49,90 @@ pub struct Robot {
     /// `network: true`: visible from the other computers of the local
     /// network, as with `kd run --network`.
     pub network: bool,
+    /// `ros:`: the robot talks to ROS 2 nodes.
+    pub ros: Option<RosConfig>,
+}
+
+/// Where ROS 2's router (`rmw_zenohd`) listens by default: on this
+/// computer (WSL2 and Docker's `-p 7447:7447` make it reachable there too).
+pub const ROS_ROUTER: &str = "127.0.0.1:7447";
+
+/// The `ros:` section of `robot.yaml`: the robot's topics are also ROS 2
+/// topics, through the router of rmw_zenoh, ROS 2's Zenoh middleware.
+///
+/// ```yaml
+/// ros: true                     # ROS 2 on this computer, domain 0
+/// ros:
+///   router: 192.168.1.20:7447   # where `ros2 run rmw_zenoh_cpp rmw_zenohd` runs
+///   domain: 3                   # ROS_DOMAIN_ID
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RosConfig {
+    /// Where ROS 2's router listens: `host:port`.
+    pub router: String,
+    /// ROS 2's `ROS_DOMAIN_ID`: nodes of another domain are not heard.
+    pub domain: u32,
+}
+
+impl Default for RosConfig {
+    fn default() -> Self {
+        RosConfig {
+            router: ROS_ROUTER.to_owned(),
+            domain: 0,
+        }
+    }
+}
+
+/// Reads `ros:`: `true`, `false`, or its settings.
+fn ros_section<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RosConfig>, D::Error> {
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Settings {
+        router: Option<String>,
+        #[serde(default)]
+        domain: u32,
+    }
+
+    struct Section;
+
+    impl<'de> Visitor<'de> for Section {
+        type Value = Option<RosConfig>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("`true`, or `router:` and `domain:` (`ros: { router: 127.0.0.1:7447 }`)")
+        }
+
+        fn visit_bool<E>(self, on: bool) -> Result<Self::Value, E> {
+            Ok(on.then(RosConfig::default))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            let settings = Settings::deserialize(MapAccessDeserializer::new(map))?;
+            let router = match settings.router {
+                None => ROS_ROUTER.to_owned(),
+                Some(router) => {
+                    // `tcp/host:port`, as ROS 2's documents write it, or
+                    // `host` alone: the router's port is 7447.
+                    let router = router.trim().trim_start_matches("tcp/").to_owned();
+                    if router.contains(':') {
+                        router
+                    } else {
+                        format!("{router}:7447")
+                    }
+                }
+            };
+            Ok(Some(RosConfig {
+                router,
+                domain: settings.domain,
+            }))
+        }
+    }
+
+    deserializer.deserialize_any(Section)
 }
 
 /// The `simulator:` section of `robot.yaml`.
@@ -132,6 +217,8 @@ struct RawRobot {
     parts: IndexMap<String, kodora_parts::Entry>,
     #[serde(default)]
     network: bool,
+    #[serde(default, deserialize_with = "ros_section")]
+    ros: Option<RosConfig>,
     #[serde(default)]
     nodes: IndexMap<String, RawNode>,
 }
@@ -285,6 +372,7 @@ impl Robot {
             simulator,
             parts,
             network: raw.network,
+            ros: raw.ros,
         })
     }
 }
@@ -464,6 +552,40 @@ nodes:
         )
         .unwrap();
         assert!(robot.network);
+    }
+
+    #[test]
+    fn ros_is_on_with_true_or_its_settings() {
+        let dir = project(&["nodes/talker.py"]);
+        let parse = |ros: &str| {
+            Robot::parse(
+                &format!("name: rover\n{ros}nodes:\n  talker:\n    run: nodes/talker.py\n"),
+                dir.path(),
+            )
+        };
+        assert_eq!(parse("").unwrap().ros, None);
+        assert_eq!(parse("ros: false\n").unwrap().ros, None);
+        assert_eq!(
+            parse("ros: true\n").unwrap().ros,
+            Some(RosConfig::default())
+        );
+        assert_eq!(
+            parse("ros:\n  router: tcp/192.168.1.20:7447\n  domain: 3\n")
+                .unwrap()
+                .ros,
+            Some(RosConfig {
+                router: "192.168.1.20:7447".into(),
+                domain: 3
+            })
+        );
+        assert_eq!(
+            parse("ros: { router: wsl }\n").unwrap().ros.unwrap().router,
+            "wsl:7447"
+        );
+        let err = parse("ros: { domian: 3 }\n").unwrap_err().to_string();
+        assert!(err.contains("domian"), "{err}");
+        let err = parse("ros: yes please\n").unwrap_err().to_string();
+        assert!(err.contains("router:"), "{err}");
     }
 
     #[test]

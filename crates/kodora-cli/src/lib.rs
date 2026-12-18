@@ -15,6 +15,7 @@ pub mod nodes;
 pub mod param;
 pub mod parts;
 pub mod robots;
+pub mod ros_bridge;
 pub mod run;
 pub mod service;
 pub mod sim_node;

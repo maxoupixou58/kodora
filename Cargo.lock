@@ -2433,12 +2433,14 @@ dependencies = [
  "kodora-core",
  "kodora-parts",
  "kodora-project",
+ "kodora-ros",
  "kodora-sim",
  "kodora-view",
  "serde",
  "serde-saphyr",
  "serde_json",
  "tempfile",
+ "zenoh",
 ]
 
 [[package]]

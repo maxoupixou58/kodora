@@ -18,6 +18,7 @@ path = "src/main.rs"
 kodora-core.workspace = true
 kodora-sim.workspace = true
 kodora-parts.workspace = true
+kodora-ros.workspace = true
 kodora-project.workspace = true
 kodora-view.workspace = true
 clap.workspace = true
@@ -28,6 +29,8 @@ indexmap.workspace = true
 ctrlc.workspace = true
 anstream.workspace = true
 anstyle.workspace = true
+# The bridge to ROS 2 opens its own session to ROS 2's router (rmw_zenoh).
+zenoh.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

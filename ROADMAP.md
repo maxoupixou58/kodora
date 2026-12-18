@@ -399,6 +399,19 @@ running ROS 2 node. The choice is a bridge in Kodora (its messages stay
 simple, ROS 2's are made on the way), not Kodora nodes speaking
 rmw_zenoh themselves.
 
+Step 2, the bridge, is done: `ros: true` in robot.yaml (or `router:` and
+`domain:`) makes `kd run` bridge the robot's topics to ROS 2's router
+(docs/ros2.md). Tested with a stand-in for ROS 2's router and a Zenoh
+session that speaks as rmw_zenoh does: `/odom` and `/tf` arrive in ROS
+2's types with their attachment, the bridge is in ROS 2's graph as the
+node `/kodora`, and `/cmd_vel` from ROS 2 reaches the robot.
+
+Next: try it with ROS 2 Jazzy in WSL2 or Docker (`ros2 topic echo`,
+RViz), then the Nav2 example; the robot's sensors on servos on `/tf`;
+services; Humble's `Range`; the conflict on port 7447 when `kd run
+--network` runs on the same computer as ROS 2's router (Kodora then
+takes another port: to check).
+
 - Exchange topics and services with ROS 2 nodes (Humble, Jazzy, Kilted).
 - Mapping between Kodora messages and standard ROS 2 types
   (`geometry_msgs`, `sensor_msgs`, `nav_msgs`).
