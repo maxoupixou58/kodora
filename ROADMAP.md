@@ -408,9 +408,9 @@ node `/kodora`, and `/cmd_vel` from ROS 2 reaches the robot.
 
 Next: try it with ROS 2 Jazzy in WSL2 or Docker (`ros2 topic echo`,
 RViz), then the Nav2 example; the robot's sensors on servos on `/tf`;
-services; Humble's `Range`; the conflict on port 7447 when `kd run
---network` runs on the same computer as ROS 2's router (Kodora then
-takes another port: to check).
+services; Humble's `Range`. Solved: with `ros:` and `kd run --network`
+on the same computer as ROS 2's router, Kodora's router leaves port 7447
+to it, even when it starts first.
 
 - Exchange topics and services with ROS 2 nodes (Humble, Jazzy, Kilted).
 - Mapping between Kodora messages and standard ROS 2 types
@@ -434,7 +434,7 @@ Research notes (December 2026):
 - Attachment of every message: sequence number (8 bytes), timestamp
   (8 bytes), then the 16-byte GID preceded by its length (1 byte).
 - A router is required: `rmw_zenohd`, on port **7447**, the same as
-  `kd run --network`: a conflict to solve. Sessions are in peer mode.
+  `kd run --network`: solved, Kodora leaves it to ROS 2 (`ros:`). Sessions are in peer mode.
 - Kodora's standard messages differ from ROS: `Pose` uses roll, pitch, yaw
   instead of a quaternion; `LaserScan` has no header. Types need a mapping,
   even with wire compatibility.

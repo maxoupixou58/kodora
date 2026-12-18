@@ -401,7 +401,9 @@ Key decisions:
   on ROS 2's). `/odom` also gives `odom` → `base_link` on `/tf`, and the
   sensors' frames (their parts' names) are sent in `base_link` ten times a
   second. `/cmd_vel/teleop` and `/sim/…` stay Kodora's. Without ROS 2's
-  router the robot runs and the bridge tries again every 3 s. Messages
+  router the robot runs and the bridge tries again every 3 s. With
+  `--network`, Kodora's router leaves the port of ROS 2's router on this
+  computer free (`Router::start_network_except`). Messages
   from ROS 2 are heard whatever their type hash (a wrong one is reported).
   Not yet tried with a running ROS 2.
 - Tools (CLI commands, the window) connect as hidden nodes: names starting

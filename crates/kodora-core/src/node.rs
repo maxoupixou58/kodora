@@ -77,8 +77,16 @@ impl Router {
     /// It never connects to the other routers it sees: two robots on the
     /// same network stay separate.
     pub fn start_network() -> Result<Self> {
-        let port = if port_is_free(crate::discovery::NETWORK_PORT) {
-            crate::discovery::NETWORK_PORT
+        Self::start_network_except(None)
+    }
+
+    /// Like [`Router::start_network`], but never on the port `taken`:
+    /// one that another program of this computer listens on, or will
+    /// (ROS 2's router, on the same port as Kodora's).
+    pub fn start_network_except(taken: Option<u16>) -> Result<Self> {
+        let wanted = crate::discovery::NETWORK_PORT;
+        let port = if taken != Some(wanted) && port_is_free(wanted) {
+            wanted
         } else {
             free_local_port()?
         };

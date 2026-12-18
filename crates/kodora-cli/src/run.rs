@@ -45,7 +45,7 @@ use crate::interrupt::Interrupts;
 use crate::ros_bridge::{self, RosBridge};
 use crate::sim_node::{self, SimNode};
 use kodora_project::children;
-use kodora_project::config::{FILE_NAME, NodeConfig, Robot};
+use kodora_project::config::{FILE_NAME, NodeConfig, Robot, RosConfig};
 use kodora_project::running;
 
 /// How long nodes get to stop by themselves before being killed.
@@ -93,7 +93,7 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     };
 
     let network = options.network || robot.network;
-    let router = start_router(network)?;
+    let router = start_router(network, ros_port(robot.ros.as_ref()))?;
     let endpoint = router.endpoint().to_owned();
     // Lets `kd node list`, `kd topic echo`… find this robot. Removed when
     // `kd run` ends.
@@ -106,6 +106,11 @@ pub fn run(options: RunOptions) -> Result<i32, CliError> {
     );
     if network {
         print_network(&robot.name, router.port());
+        if let Some(port) = ros_port(robot.ros.as_ref()).filter(|&port| port == NETWORK_PORT) {
+            anstream::println!(
+                "         port {port} is left to ROS 2's router (`ros:` in {FILE_NAME})"
+            );
+        }
     }
 
     // `kd run`'s own connection: it publishes the output of the nodes,
@@ -644,13 +649,27 @@ fn supervise(
     }
 }
 
+/// The port of ROS 2's router when it is on this computer (`ros:` in
+/// robot.yaml). Kodora's router leaves it free: else, started first, it
+/// would take it, and the bridge would find Kodora's router there instead
+/// of ROS 2's.
+fn ros_port(ros: Option<&RosConfig>) -> Option<u16> {
+    let (host, port) = ros?.router.rsplit_once(':')?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let here = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+    if here { port.parse().ok() } else { None }
+}
+
 /// Starts the router: on `127.0.0.1` only, or visible from the local
-/// network.
-fn start_router(network: bool) -> Result<Router, CliError> {
+/// network, on another port than `ros` (ROS 2's router on this computer).
+fn start_router(network: bool, ros: Option<u16>) -> Result<Router, CliError> {
     if !network {
         return Router::start_on_free_port().map_err(CliError::from);
     }
-    Router::start_network().map_err(|err| {
+    Router::start_network_except(ros).map_err(|err| {
         let details = match err {
             kodora_core::Error::RouterStart { details, .. } => details,
             other => other.to_string(),
@@ -1049,6 +1068,24 @@ fn forward(stream: impl Read + Send + 'static, output: Output) -> thread::JoinHa
 mod tests {
     use super::*;
     use kodora_core::log::LogFeed;
+
+    #[test]
+    fn the_network_router_leaves_ros_2_s_port_on_this_computer() {
+        let port = |router: &str| {
+            ros_port(Some(&RosConfig {
+                router: router.to_owned(),
+                domain: 0,
+            }))
+        };
+        assert_eq!(ros_port(None), None);
+        assert_eq!(port("127.0.0.1:7447"), Some(7447));
+        assert_eq!(port("localhost:7450"), Some(7450));
+        assert_eq!(port("[::1]:7447"), Some(7447));
+        // ROS 2 on another computer: this one's port 7447 is free for
+        // Kodora.
+        assert_eq!(port("192.168.1.20:7447"), None);
+        assert_eq!(port("wsl:7447"), None);
+    }
 
     #[test]
     fn the_project_uses_the_python_where_kodora_is_installed() {

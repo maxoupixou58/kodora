@@ -68,6 +68,16 @@ bridge waits for it:
 [ros ] waiting for ROS 2's router at 127.0.0.1:7447: nothing answers there yet. Start it with `ros2 run rmw_zenoh_cpp rmw_zenohd`, or set `router:` under `ros:` in robot.yaml
 ```
 
+With `kd run --network` (or `network: true`), Kodora's own router leaves
+port 7447 to ROS 2's router on the same computer, even when it starts
+first:
+
+```text
+network: anyone on the local network can see and control this robot (address 192.0.2.2:39349)
+         from another computer: `kd robots`, `kd view --robot rosrun`, or `--robot 192.0.2.2:39349`
+         port 7447 is left to ROS 2's router (`ros:` in robot.yaml)
+```
+
 ROS 2 on another computer, or another domain (`ROS_DOMAIN_ID`):
 
 ```yaml

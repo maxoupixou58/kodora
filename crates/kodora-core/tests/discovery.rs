@@ -104,3 +104,11 @@ fn a_router_that_is_not_a_robot_has_no_description() {
         None
     );
 }
+
+#[test]
+fn a_network_router_leaves_a_taken_port_free() {
+    // ROS 2's router listens on the same port as Kodora's network router.
+    let router = Router::start_network_except(Some(kodora_core::discovery::NETWORK_PORT)).unwrap();
+    assert_ne!(router.port(), kodora_core::discovery::NETWORK_PORT);
+    assert_ne!(router.port(), 0);
+}
