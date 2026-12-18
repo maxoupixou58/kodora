@@ -189,6 +189,9 @@ enum Action {
 pub struct BuildTab {
     /// The 3D camera, once the tab was shown.
     camera: Option<Camera>,
+    /// Whether the camera was framed on robot.yaml's robot (once it was
+    /// first read).
+    framed: bool,
     /// The text typed in the library's search field.
     search: String,
     /// The types of parts opened in the library: `Sensors/Lidars`.
@@ -255,6 +258,7 @@ impl BuildTab {
         // the camera and the card change.
         let Self {
             camera,
+            framed,
             search,
             open,
             built,
@@ -339,7 +343,9 @@ impl BuildTab {
             picking: picking.as_deref(),
         };
         let asked = egui::CentralPanel::no_frame()
-            .show(ui, |ui| scene(ui, camera, posing, edit, library, view))
+            .show(ui, |ui| {
+                scene(ui, (camera, framed), posing, edit, library, view)
+            })
             .inner;
         actions.extend(asked);
         for action in actions {
@@ -734,6 +740,50 @@ struct View<'a> {
     picking: Option<&'a str>,
 }
 
+/// The camera that shows all of `robot`, standing on the middle of the
+/// floor, from the front and a little to its right: as close as a car
+/// needs for its parts to be seen, farther and aimed at its middle for a
+/// bigger robot (an arm stretched out).
+fn see_all(robot: Option<&Assembly>) -> Camera {
+    let middle = FLOOR_SIZE / 2.0;
+    let mut target = Vec3::new(middle, middle, 0.05);
+    let close = FLOOR_SIZE * 0.6;
+    let mut size = close;
+    let points: Vec<[f64; 3]> = robot
+        .map(|robot| {
+            robot
+                .look()
+                .blocks
+                .iter()
+                .flat_map(Block3::points)
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(&first) = points.first() {
+        let (mut low, mut high) = (first, first);
+        for point in &points {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(point[axis]);
+                high[axis] = high[axis].max(point[axis]);
+            }
+        }
+        let extent = (0..3)
+            .map(|axis| high[axis] - low[axis])
+            .fold(0.0, f64::max) as f32
+            * 1.3;
+        // A robot that the close view holds keeps it, so that the view
+        // does not jump while it is being built.
+        if extent > close {
+            let center = |axis: usize| ((low[axis] + high[axis]) / 2.0) as f32;
+            target = Vec3::new(middle + center(0), middle + center(1), center(2));
+            size = extent;
+        }
+    }
+    let mut camera = Camera::around(target, size);
+    camera.pitch = 0.6;
+    camera
+}
+
 /// Parts being added or moved under the pointer, as they would be
 /// written.
 struct Adding {
@@ -764,7 +814,7 @@ fn owners(robot: &Assembly) -> Vec<&str> {
 /// for.
 fn scene(
     ui: &mut egui::Ui,
-    camera: &mut Option<Camera>,
+    (camera, framed): (&mut Option<Camera>, &mut bool),
     posing: &mut Option<Posing>,
     edit: &ProjectGraph,
     library: Option<&Library>,
@@ -776,19 +826,15 @@ fn scene(
     // The robot stands in the middle of the floor, facing +x.
     let middle = f64::from(FLOOR_SIZE) / 2.0;
     let pose = Pose::planar(middle, middle, 0.0);
-    // The robot from the front, a little to its right, close enough
-    // for its parts to be seen.
-    let fit = || {
-        let mut camera = Camera::fit(FLOOR_SIZE, FLOOR_SIZE);
-        camera.target.z = 0.05;
-        camera.yaw += 0.6;
-        camera.pitch = 0.6;
-        camera.distance *= 0.6;
-        camera
-    };
-    let camera = camera.get_or_insert_with(fit);
+    // The whole robot, framed again once robot.yaml's robot is first
+    // known, and on a double-click.
+    if !*framed && view.robot.is_some() {
+        *framed = true;
+        *camera = None;
+    }
+    let camera = camera.get_or_insert_with(|| see_all(view.robot));
     if response.double_clicked() {
-        *camera = fit();
+        *camera = see_all(view.robot);
     }
     // A drag that starts on the part selected moves its joint, or moves
     // it (Ctrl, or when it has no joint); elsewhere it turns the view.
@@ -1385,39 +1431,6 @@ fn shape_row(ui: &mut egui::Ui, name: &'static str) {
 /// robot.yaml's problem, or what the last change did.
 fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
     ui.horizontal(|ui| {
-        let robot = edit.planned().map(|planned| &planned.robot);
-        match robot {
-            Some(Err(err)) => {
-                let text = err.to_string();
-                let first = text.lines().next().unwrap_or_default().to_owned();
-                ui.colored_label(ERROR, format!("✖ robot.yaml: {first}"))
-                    .on_hover_text(text);
-            }
-            Some(Ok(robot)) => match &robot.parts {
-                Some(parts) => {
-                    let count = parts.entries.len();
-                    let mut text = format!("{count} entries in `parts:`");
-                    if let Some(drive) = &parts.drive {
-                        text.push_str(&format!(" · top speed {:.2} m/s", drive.max_speed));
-                    }
-                    ui.colored_label(MUTED, text);
-                    mobility_label(ui, parts);
-                    budget_label(ui, parts);
-                    // Why it does not drive, or lean: the first note, all
-                    // of them under the pointer.
-                    if let Some(first) = parts.notes.first() {
-                        ui.colored_label(WARNING, format!("⚠ {first}"))
-                            .on_hover_text(parts.notes.join("\n"));
-                    }
-                }
-                None => {
-                    ui.colored_label(MUTED, "no `parts:` in robot.yaml");
-                }
-            },
-            None => {
-                ui.colored_label(MUTED, "reading robot.yaml…");
-            }
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (can_undo, can_redo) = edit.can_undo();
             if ui
@@ -1460,6 +1473,44 @@ fn status_bar(ui: &mut egui::Ui, edit: &mut ProjectGraph) {
                 }
                 None => {}
             }
+            // What the robot is, in the width the buttons leave: cut
+            // where it does not fit, whole under the pointer.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let robot = edit.planned().map(|planned| &planned.robot);
+                match robot {
+                    Some(Err(err)) => {
+                        let text = err.to_string();
+                        let first = text.lines().next().unwrap_or_default().to_owned();
+                        ui.colored_label(ERROR, format!("✖ robot.yaml: {first}"))
+                            .on_hover_text(text);
+                    }
+                    Some(Ok(robot)) => match &robot.parts {
+                        Some(parts) => {
+                            let count = parts.entries.len();
+                            let mut text = format!("{count} entries in `parts:`");
+                            if let Some(drive) = &parts.drive {
+                                text.push_str(&format!(" · top speed {:.2} m/s", drive.max_speed));
+                            }
+                            ui.colored_label(MUTED, text);
+                            mobility_label(ui, parts);
+                            budget_label(ui, parts);
+                            // Why it does not drive, or lean: the first note, all
+                            // of them under the pointer.
+                            if let Some(first) = parts.notes.first() {
+                                ui.colored_label(WARNING, format!("⚠ {first}"))
+                                    .on_hover_text(parts.notes.join("\n"));
+                            }
+                        }
+                        None => {
+                            ui.colored_label(MUTED, "no `parts:` in robot.yaml");
+                        }
+                    },
+                    None => {
+                        ui.colored_label(MUTED, "reading robot.yaml…");
+                    }
+                }
+            });
         });
     });
 }
