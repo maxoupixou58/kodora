@@ -4,6 +4,7 @@ members = [
     "crates/kodora-core",
     "crates/kodora-sim",
     "crates/kodora-parts",
+    "crates/kodora-ros",
     "crates/kodora-project",
     "crates/kodora-view",
     "crates/kodora-cli",
@@ -22,6 +23,7 @@ kodora-core = { path = "crates/kodora-core", version = "0.5.0" }
 kodora-cli = { path = "crates/kodora-cli", version = "0.5.0" }
 kodora-sim = { path = "crates/kodora-sim", version = "0.5.0" }
 kodora-parts = { path = "crates/kodora-parts", version = "0.5.0" }
+kodora-ros = { path = "crates/kodora-ros", version = "0.5.0" }
 kodora-project = { path = "crates/kodora-project", version = "0.5.0" }
 kodora-view = { path = "crates/kodora-view", version = "0.5.0" }
 clap = { version = "4.6", features = ["derive"] }
@@ -42,6 +44,9 @@ eframe = "0.38"
 # Native "open a folder" dialogs of the app (Windows, and the desktop portal
 # on Linux).
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# SHA-256, for the type hashes of ROS 2 (RIHS01) that rmw_zenoh puts in
+# its keys.
+sha2 = "0.10"
 pyo3 = { version = "0.30", features = ["abi3-py311"] }
 
 [workspace.lints.rust]

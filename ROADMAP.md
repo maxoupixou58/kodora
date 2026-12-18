@@ -383,6 +383,22 @@ robot behaves like its parts (top speed, lidar range and rate).
 
 ## v0.6 — ROS 2 interoperability
 
+**Status: started, without a ROS 2 to try it on.** Step 1, ROS 2's wire
+format, is done: the new crate `kodora-ros` (no network) knows ROS 2's
+types as written in their `.msg` files, their type hash (`RIHS01_…`),
+their bytes in CDR (fixed-size arrays included), rmw_zenoh's keys and
+liveliness tokens, the attachment of every message, and converts
+Kodora's standard messages to ROS 2's and back (`Twist`, `Vector3`,
+`Pose`, `Float64`, `Odometry`, `LaserScan`, `Range`, `Imu`,
+`JointState`, and the robot's transform on `/tf`). What is checked: the
+hash of `std_msgs/String` and the keys and tokens against the examples
+of rmw_zenoh's design document; the hashes of `Float32`, `Int32`,
+`Range`, `Imu` and `rcl_interfaces/Log` against values published as
+seen on a running ROS 2 Jazzy. What is not: a conversation with a
+running ROS 2 node. The choice is a bridge in Kodora (its messages stay
+simple, ROS 2's are made on the way), not Kodora nodes speaking
+rmw_zenoh themselves.
+
 - Exchange topics and services with ROS 2 nodes (Humble, Jazzy, Kilted).
 - Mapping between Kodora messages and standard ROS 2 types
   (`geometry_msgs`, `sensor_msgs`, `nav_msgs`).

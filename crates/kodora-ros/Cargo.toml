@@ -1,0 +1,16 @@
+[package]
+name = "kodora-ros"
+description = "Kodora's side of ROS 2: its message types, their type hashes, rmw_zenoh's keys and the conversions of Kodora's messages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kodora-core.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -49,6 +49,13 @@ crates/kodora-parts  The parts library, pure library (no network): part.rs
                      their joints, loops closed by a solver, mobility),
                      shape.rs (basic shapes and their materials),
                      build.rs (builds `parts/` into the program)
+crates/kodora-ros    ROS 2 without ROS 2, pure library (no network):
+                     interface.rs (ROS 2 types as in their .msg files),
+                     hash.rs (their type hash, RIHS01), cdr.rs (ROS 2
+                     messages in CDR, fixed-size arrays), keys.rs
+                     (rmw_zenoh's keys and liveliness tokens),
+                     attachment.rs (rmw_zenoh's attachment), convert.rs
+                     (Kodora's standard messages as ROS 2's, and back)
 crates/kodora-project Robot projects, shared by the CLI and the window:
                      config.rs (robot.yaml), new.rs (+ templates/), edit.rs
                      (changes to robot.yaml that keep its comments),
@@ -127,7 +134,8 @@ Key decisions:
   connection, KD04xx type checks, KD05xx robot.yaml, KD06xx `kd new`,
   KD07xx `kd run` and `kd view`, KD08xx simulator and worlds, KD09xx
   services and parameters, KD10xx network, KD11xx diagnosis warnings,
-  KD12xx parts and assembly. Never reuse a code for a different error.
+  KD12xx parts and assembly, KD13xx ROS 2. Never reuse a code for a
+  different error.
 - Standard messages are defined twice, identically: in Rust (msgs.rs, the
   simulator publishes them) and in Python (msgs.py). A test checks that their
   fingerprints are equal.
